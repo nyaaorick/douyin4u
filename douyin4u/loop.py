@@ -61,10 +61,20 @@ PAGE_STATES = (
     PAGE_LOADING, PAGE_CHAT_NOT_RENDERED, PAGE_UNREADABLE,
 )
 
-# Poll cadence while the page is not usable. Deliberately slow: there is
-# nothing to do but wait for a human, and a tight loop against a page that
-# just challenged us is the last thing this client should be doing.
+# Poll cadence while the page waits for a person: logged out or challenged.
+# Deliberately slow: there is nothing to do but wait for a human, and a tight
+# loop against a page that just challenged us is the last thing this client
+# should be doing. Every other state that is not ready passes by itself, or
+# is repaired, and is checked on the ready cadence.
 _BLOCKED_TICK_SECONDS = 30.0
+_WAITING_FOR_A_PERSON = (PAGE_LOGGED_OUT, PAGE_CHALLENGE)
+
+# A read of one of these after another state is read again this soon, and
+# only the second read counts: one "loading" between two ready reads is a
+# re-render, not a state worth a history entry or a 30 s pause (plan S20).
+_TRANSIENT_STATES = (PAGE_LOADING, PAGE_CHAT_NOT_RENDERED, PAGE_UNREADABLE)
+_RECHECK_MIN_SECONDS = 1.0
+_RECHECK_MAX_SECONDS = 2.0
 
 # How often the idle wait between ticks looks for a queued send; it also
 # looks once before its first wait. The scan's own cadence stays jittered and
@@ -79,10 +89,10 @@ _COMMAND_POLL_MS = 50
 # See InboundScanMixin.catch_up_open_conversation.
 _FAST_READ_MS = 1000
 
-# How long a tab may sit off the chat page before it is navigated back. Under
-# one blocked tick, so the return happens on the check after the one that
-# first noticed -- the operator shares this browser, and a glance at the
-# follower list should not be yanked away mid-click.
+# How long a tab may sit off the chat page before it is navigated back: the
+# return happens on the first check past it -- the operator shares this
+# browser, and a glance at the follower list should not be yanked away
+# mid-click.
 _WRONG_PAGE_GRACE_SECONDS = 20.0
 # After a return that failed or was redirected elsewhere, wait this long
 # before trying again.
@@ -190,6 +200,9 @@ class PageLoop:
         navigating at either would be the bot-shaped move this client avoids.
         """
         state = self._detect_page_state()
+        if state in _TRANSIENT_STATES and state != self._page_state:
+            self._chat.wait(sample_tick_ms(_RECHECK_MIN_SECONDS, _RECHECK_MAX_SECONDS))
+            state = self._detect_page_state()
         self._note_page_state(state)
         if state == PAGE_WRONG_PAGE and self._should_return_to_chat(time.time()):
             self._return_to_chat_page()
@@ -379,11 +392,11 @@ class PageLoop:
 
         Resampled every tick rather than fixed: polling on an exactly constant
         beat is a bot signature in its own right, independent of anything the
-        client types. While the page is unusable the cadence drops to a
-        deliberately slow constant -- there is nothing to do but wait for a
+        client types. While the page waits for a person the cadence drops to
+        a deliberately slow constant -- there is nothing to do but wait for a
         human, and precision buys nothing.
         """
-        if self._page_state != PAGE_READY:
+        if self._page_state in _WAITING_FOR_A_PERSON:
             return int(_BLOCKED_TICK_SECONDS * 1000)
         return sample_tick_ms(self._tick_min_seconds, self._tick_max_seconds)
 

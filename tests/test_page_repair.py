@@ -45,7 +45,6 @@ def _client(page, clock=None):
 
 
 # ------------------------------------------------ transient states (F31)
-@pytest.mark.xfail(strict=True, reason="F31: every state that is not ready sleeps 30 s")
 @pytest.mark.parametrize("state", ["loading", "chat_not_rendered", "page_unreadable", "wrong_page"])
 def test_a_page_that_is_not_ready_for_a_reason_that_passes_is_checked_again_within_seconds(state):
     """30 s is for logged_out and challenge, where only a person can help."""
@@ -55,7 +54,6 @@ def test_a_page_that_is_not_ready_for_a_reason_that_passes_is_checked_again_with
     assert dy._next_tick_ms() <= 5000
 
 
-@pytest.mark.xfail(strict=True, reason="F31: a single transient read counts at once")
 def test_one_transient_read_does_not_count_until_a_recheck_after_one_to_two_seconds_confirms_it():
     page = ChangingPage(READY, LOADING, READY)
     dy, heard = _client(page)
@@ -69,7 +67,6 @@ def test_one_transient_read_does_not_count_until_a_recheck_after_one_to_two_seco
     assert len(page.waits) == 1 and 1000 <= page.waits[0] <= 2000
 
 
-@pytest.mark.xfail(strict=True, reason="F31: a single transient read counts at once")
 def test_a_transient_state_the_recheck_confirms_counts():
     page = ChangingPage(READY, NOT_RENDERED)
     dy, heard = _client(page)
@@ -80,3 +77,18 @@ def test_a_transient_state_the_recheck_confirms_counts():
 
     assert heard == [("ready", None), ("chat_not_rendered", None)]
     assert len(page.waits) == 1 and 1000 <= page.waits[0] <= 2000
+
+
+@pytest.mark.parametrize("state", [READY | {"logged_out": True}, READY | {"challenge": True}])
+def test_a_logout_or_a_challenge_counts_at_once_and_is_checked_every_30_s(state):
+    """Fail closed: all work stops at the first read, and the page is left
+    alone for a person."""
+    page = ChangingPage(READY, state)
+    dy, heard = _client(page)
+    dy._tick()
+    page.waits.clear()
+
+    dy._tick()
+
+    assert heard[-1][0] in ("logged_out", "challenge") and page.waits == []
+    assert dy._next_tick_ms() == 30_000
