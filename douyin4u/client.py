@@ -11,8 +11,9 @@ through the interface ``wcferry`` made familiar:
 
 * ``start()`` attaches (starting the debug browser first if nothing listens),
 * ``enable_receiving_msg()`` + ``get_msg()`` hand out each new message once,
-  as a :class:`~douyin4u.dymsg.DyMsg` shaped like ``WxMsg``,
-* ``send_text()`` is callable from any thread and returns a status,
+  as a :class:`~douyin4u.dymsg.DyMsg`,
+* ``submit_text()`` queues a reply from any thread and returns a handle;
+  ``send_text()`` submits and waits for its ``SendResult``,
 * ``get_contacts()`` is the conversation roster last seen on screen,
 * ``cleanup()`` detaches without closing the operator's browser.
 
@@ -49,8 +50,8 @@ probe that established them):
 **Threading.** Playwright's sync API is bound to the thread that started it,
 so this client runs one dedicated thread for its whole life and that thread is
 the *only* one that ever touches ``self._page``. Everything public is safe
-from any other thread: ``send_text`` queues a command for the page thread and
-waits for its result, the way ``Wcf.send_text`` waits for spy.dll's.
+from any other thread: ``submit_text`` queues a send for the page thread, and
+``send_text`` waits for its result, the way ``Wcf.send_text`` waits for spy.dll's.
 
 **Pacing is not decoration.** On 2026-09-15 the test account was logged out
 by risk control, a bot-verification widget having appeared first. The
