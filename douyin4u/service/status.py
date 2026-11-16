@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 HEARTBEAT_STALE_MS = 90_000
 # How long chat_not_rendered and page_unreadable may last before the reload.
 REPAIR_AFTER_MS = 60_000
+# The container's window manager (Chrome's window is maximized on it).
+WINDOW_MANAGER = "openbox"
 
 NEXT_ACTION_MESSAGES = {
     "none": "Nothing to do.",
@@ -183,6 +185,7 @@ def account_status(*, account_id: str, page: PageStatus, derived: Derived, state
         seen = ms_to_timestamp(page.checked_at_ms) if page.checked_at_ms else "never"
         detail = f"the page thread is not checking the page (last check: {seen})"
     browser = page.browser
+    display_up = readiness_block["inspect"]["ready"]  # configured, not probed (douyin-mcp.md)
     restriction = None
     if derived.state == "restricted":
         restriction = {"scope": "all", "detected_at": ms_to_timestamp(page_since_ms),
@@ -202,9 +205,9 @@ def account_status(*, account_id: str, page: PageStatus, derived: Derived, state
         "readiness": readiness_block,
         "runtime": {
             "managed": True,
-            "display": "up" if readiness_block["inspect"]["ready"] else "down",
+            "display": "up" if display_up else "down",
             "accessibility": "not_applicable",
-            "window_manager": "not_applicable",
+            "window_manager": WINDOW_MANAGER if display_up else None,
             "client_process": browser.process,
             "client_pid": browser.pid,
             "client_started_at": None if browser.started_at_ms is None else ms_to_timestamp(browser.started_at_ms),

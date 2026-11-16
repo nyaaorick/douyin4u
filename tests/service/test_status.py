@@ -92,7 +92,7 @@ def test_a_ready_page_reports_the_heartbeat_as_observed_at(service, channel):
     assert status["evidence"]["source"] == "browser_page"
     assert status["page"] == {"state": "ready", "detail": None}
     assert status["runtime"]["accessibility"] == "not_applicable"
-    assert status["runtime"]["window_manager"] == "not_applicable"
+    assert status["runtime"]["window_manager"] == "openbox"
     assert status["runtime"]["client_process"] == "running" and status["runtime"]["client_pid"] == 4242
     assert status["browser"] == {"name": "Google Chrome", "version": None}
     assert "client" not in status
@@ -166,7 +166,6 @@ def test_a_page_history_write_that_fails_is_logged(tmp_path, caplog):
     assert any("page history" in r.getMessage() for r in caplog.records)  # ... but says why
 
 
-@pytest.mark.xfail(strict=True, reason="contract 002ff0f: window_manager names the container's, openbox")
 def test_the_window_manager_is_openbox_with_a_display_and_null_without(service, tmp_path, channel):
     from douyin4u.service.app import Service
     from douyin4u.service.config import Settings
