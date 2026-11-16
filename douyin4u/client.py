@@ -88,6 +88,7 @@ from douyin4u.browser import (
     valid_chat_url,
 )
 from douyin4u.browser import on_chat_page as _on_chat_page
+from douyin4u.humanize import parse_daily_window
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.ingest import Sink
 from douyin4u.loop import PageLoop
@@ -246,7 +247,8 @@ class Douyin(PageLoop, InboundScanMixin):
                  browser_path: str = "", profile_dir: str = "", marks_path: Optional[str] = None,
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
-                 sink: Optional[Sink] = None, first_start_ms: Optional[int] = None):
+                 sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
+                 active_hours: Optional[str] = None):
         """``sink`` is where read messages go and where each fan's position is
         read back from (``ingest.Sink``); a host that names one reads from
         start to stop with no switch for receiving. Without one, messages go
@@ -259,6 +261,13 @@ class Douyin(PageLoop, InboundScanMixin):
         message created at or after it handed out, and nothing older or
         without a time. None: everything on screen at a fan's first sight is
         history.
+
+        ``active_hours`` is the creator's active hours, ``"HH:MM-HH:MM"`` in
+        this process's local time (a window may wrap past midnight), and the
+        only time a conversation is opened to be read: for a burst or a voice
+        note the roster cannot show (Q4). Unset: none is ever opened (fail
+        closed); the roster and the open conversation are still read. A value
+        that cannot be read raises ValueError here, not at 3am.
         """
         # The page this client drives: Douyin's chat unless a host points it
         # at another (the fake page in tests/fake_douyin/). A URL that cannot
@@ -269,6 +278,7 @@ class Douyin(PageLoop, InboundScanMixin):
         self.chat_url = chat_url
         self.cdp_url = cdp_url
         self._first_start_ms = first_start_ms
+        self._active_hours = parse_daily_window(active_hours)
         self.launch_browser = launch_browser
         self.browser_path = browser_path
         self.profile_dir = profile_dir
@@ -307,7 +317,8 @@ class Douyin(PageLoop, InboundScanMixin):
         # so a client built in a test never touches real data.
         self._marks = InboundMarks(marks_path)
         # sec_uid -> time before which _scan_inbound will not click that
-        # conversation open again (see inbound._REOPEN_COOLDOWN_SECONDS).
+        # conversation open again, after a failed open or read (see
+        # inbound._REOPEN_COOLDOWN_SECONDS).
         self._reopen_after = {}
         # Fans whose "message ids unreadable" warning was already logged, so
         # a page Douyin changed does not flood the log every tick.

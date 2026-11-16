@@ -40,12 +40,14 @@ import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
+from douyin4u.humanize import in_daily_window
 from douyin4u.ingest import (
     STEP_BASELINE,
     STEP_DELIVER,
     STEP_OPEN,
     first_sight_position,
     messages_after,
+    newest_at_ms,
     newest_seq,
     panel_is_behind,
     read_panel_messages,
@@ -55,10 +57,11 @@ from douyin4u.marks import QueueSink
 
 logger = logging.getLogger(__name__)
 
-# After this client clicks a fan's conversation open, how long before it may
-# click that one open again. Set before the click, so neither a click that
-# keeps failing nor a conversation whose messages cannot be read turns into a
-# click every tick -- a bot pattern of its own.
+# After a click that failed to open a fan's conversation, or a read of it
+# that did not get up to date, how long before it may be clicked open again:
+# a backoff, so neither turns into a click every tick -- a bot pattern of its
+# own. A good read leaves none: the position already says what was read, and
+# a fan who wrote again was made to wait out the rest of a minute (F07).
 _REOPEN_COOLDOWN_SECONDS = 60.0
 
 # How long the open conversation may sit scrolled up, away from its newest
@@ -114,12 +117,15 @@ class InboundScanMixin:
         if not self._read_from_roster(roster, skip_sec_uid=active["sec_uid"] if active else None):
             return
 
-        # At most one other conversation opened per tick -- a real click,
-        # kept rare so this behaves like a person checking their inbox rather
-        # than a script hammering the UI.
+        # At most one other conversation opened per tick, and only inside
+        # the creator's active hours -- a real click, kept rare and kept to
+        # a person's day: opening a conversation within seconds at any hour
+        # is a tell (Q4).
         if active is not None and self._waiting_for_voice_text(active["sec_uid"]):
             # Opening another conversation would take the note off screen
             # before its transcript arrives.
+            return
+        if not in_daily_window(self._local_minutes(), self._active_hours):
             return
         candidate = self._pick_candidate(roster, skip_sec_uid=active["sec_uid"] if active else None)
         if candidate is None:
@@ -129,9 +135,17 @@ class InboundScanMixin:
         # is not ready is the one thing worse than doing nothing.
         if self._guard():
             return
-        self._reopen_after[candidate["sec_uid"]] = time.time() + _REOPEN_COOLDOWN_SECONDS
-        if self._open_conversation(candidate["index"], candidate["sec_uid"]):
-            self._drain_open_panel(candidate["sec_uid"], roster)
+        sec_uid = candidate["sec_uid"]
+        # Held off first, so a click that raises is backed off too; a good
+        # read lifts it.
+        self._reopen_after[sec_uid] = time.time() + _REOPEN_COOLDOWN_SECONDS
+        if self._open_conversation(candidate["index"], sec_uid) and self._drain_open_panel(sec_uid, roster):
+            del self._reopen_after[sec_uid]
+
+    def _local_minutes(self) -> int:
+        """Minutes since local midnight: what the active hours are read against."""
+        now = time.localtime()
+        return now.tm_hour * 60 + now.tm_min
 
     def _read_from_roster(self, roster: list, skip_sec_uid) -> bool:
         """Index what the roster alone can say, with nothing opened (Q4):
@@ -160,10 +174,13 @@ class InboundScanMixin:
     def _pick_candidate(self, roster: list, skip_sec_uid) -> dict:
         """Which not-currently-open conversation is worth a real click this
         tick, if any: one the roster cannot be read for -- a burst, a voice
-        note (``ingest.roster_step``) -- and not held off by a failed open.
+        note (``ingest.roster_step``) -- and not held off by a failed open;
+        of those, the one whose newest message is oldest, so the first to
+        write is read first (the roster lists the newest first, F29).
         Direction does not matter: the account's own messages past the
         position are read like the fan's."""
         now = time.time()
+        waiting = []
         for row in roster:
             sec_uid = row.get("sec_uid")
             if not sec_uid or row.get("is_group") or sec_uid == skip_sec_uid:
@@ -171,8 +188,11 @@ class InboundScanMixin:
             if self._reopen_after.get(sec_uid, 0.0) > now:
                 continue
             if roster_step(row, self._sink.position(sec_uid), self._first_start_ms).action == STEP_OPEN:
-                return row
-        return None
+                waiting.append(row)
+        if not waiting:
+            return None
+        # A row with no time goes last; the roster's order breaks a tie.
+        return min(waiting, key=lambda r: (newest_at_ms(r) is None, newest_at_ms(r) or 0, r.get("index", 0)))
 
     def _changed(self, sec_uid: str, row: dict) -> bool:
         """Is there a message here past the fan's position?

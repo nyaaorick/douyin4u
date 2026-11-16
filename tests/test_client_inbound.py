@@ -581,7 +581,6 @@ def test_a_single_new_message_is_read_from_the_roster_without_opening_its_conver
     assert client._marks.seq("fan2") == 61
 
 
-@pytest.mark.xfail(strict=True, reason="S15b: waiting conversations are opened in the roster's order")
 def test_the_conversation_waiting_longest_is_opened_first(client):
     """F29: the roster lists the newest first, so the first writer was read last."""
     client._marks.advance("fan1", tracked(10))
@@ -592,7 +591,6 @@ def test_the_conversation_waiting_longest_is_opened_first(client):
     assert client._pick_candidate(roster, skip_sec_uid=None)["sec_uid"] == "fan2"
 
 
-@pytest.mark.xfail(strict=True, reason="S15b: the 60 s cooldown follows a good read too")
 def test_a_conversation_read_successfully_is_not_held_off_from_its_next_open(client):
     """F07: the cooldown is a backoff after a failure. After a good read the
     position already says what was read, and a fan who writes again 10 s
@@ -620,6 +618,50 @@ def test_nothing_is_indexed_past_messages_the_panel_does_not_show(client):
 
     assert (out, trusted) == ([], False)
     assert client._marks.seq("fan1") == 60
+
+
+def test_with_no_active_hours_no_conversation_is_ever_opened(client):
+    """Q4: the window is the host's; unset, nothing is opened (fail closed)."""
+    client._marks.advance("fan1", tracked(10))
+    client._page = FakePage(roster=[row("fan1", index=0, last_seq=15)])
+    client._open_conversation = lambda index, sec_uid: pytest.fail("no window, no click")
+
+    client._scan_inbound()
+
+
+def test_outside_the_active_hours_a_burst_waits_and_inside_them_it_is_opened():
+    dy = Douyin(active_hours="09:00-23:00")
+    dy.enable_receiving_msg()
+    dy._marks.advance("fan1", tracked(10))
+    dy._page = FakePage(roster=[row("fan1", index=0, last_seq=15)])
+    clicks = []
+    dy._open_conversation = lambda index, sec_uid: clicks.append(sec_uid) or False
+
+    dy._local_minutes = lambda: 4 * 60
+    dy._scan_inbound()
+    assert clicks == []
+    dy._local_minutes = lambda: 10 * 60
+    dy._scan_inbound()
+    assert clicks == ["fan1"]
+
+
+def test_outside_the_active_hours_the_roster_is_still_read():
+    """Reading is not a click: a single message is indexed at any hour."""
+    dy = Douyin(active_hours="09:00-23:00")
+    dy.enable_receiving_msg()
+    dy._local_minutes = lambda: 4 * 60
+    dy._marks.advance("fan1", tracked(10))
+    dy._page = FakePage(roster=[row("fan1", index=0, last_seq=11, last_text="晚安")])
+
+    dy._scan_inbound()
+
+    assert [m.content for m in drained(dy)] == ["晚安"]
+
+
+@pytest.mark.parametrize("hours", ["9-23", "09:00", "25:00-26:00"])
+def test_active_hours_that_cannot_be_read_are_refused_at_construction(hours):
+    with pytest.raises(ValueError):
+        Douyin(active_hours=hours)
 
 
 # --------------------------------------------------------- candidate picking
