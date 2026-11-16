@@ -266,12 +266,19 @@ class Douyin(InboundScanMixin):
                  browser_path: str = "", profile_dir: str = "", marks_path: Optional[str] = None,
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
-                 sink: Optional[Sink] = None):
+                 sink: Optional[Sink] = None, first_start_ms: Optional[int] = None):
         """``sink`` is where read messages go and where each fan's position is
         read back from (``ingest.Sink``); a host that names one reads from
         start to stop with no switch for receiving. Without one, messages go
         to ``get_msg``'s queue, positions to the file at ``marks_path`` (or to
         memory), and nothing is read until ``enable_receiving_msg()``.
+
+        ``first_start_ms`` is the host's first start ever, in epoch ms: the
+        host stores it once and passes the same value on every start; this
+        client never decides it. A fan seen for the first time has every
+        message created at or after it handed out, and nothing older or
+        without a time. None: everything on screen at a fan's first sight is
+        history.
         """
         # The page this client drives: Douyin's chat unless a host points it
         # at another (the fake page in tests/fake_douyin/). A URL that cannot
@@ -281,6 +288,7 @@ class Douyin(InboundScanMixin):
             raise ValueError(f"chat_url must be an http(s) URL with a host, got {chat_url!r}")
         self.chat_url = chat_url
         self.cdp_url = cdp_url
+        self._first_start_ms = first_start_ms
         self.launch_browser = launch_browser
         self.browser_path = browser_path
         self.profile_dir = profile_dir

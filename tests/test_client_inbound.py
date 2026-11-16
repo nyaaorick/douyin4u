@@ -43,7 +43,6 @@ def _first_start_client(**page):
     return dy
 
 
-@pytest.mark.xfail(strict=True, reason="S14: first sight starts after the newest message, whatever its time")
 def test_a_new_fans_messages_since_the_first_start_are_delivered_and_their_history_is_not():
     """F01, Q3 (owner, 2026-11-16): a fan seen for the first time has what
     they sent since the service's first start delivered -- what arrived
@@ -61,6 +60,17 @@ def test_a_new_fans_messages_since_the_first_start_are_delivered_and_their_histo
 
     assert ([m.content for m in out], trusted) == (["在吗", "人呢"], True)
     assert dy._marks.seq("fan1") == 62
+
+
+def test_a_message_with_no_time_is_history_on_first_sight():
+    dy = _first_start_client(panel=panel(msg_rows(59, created_at_ms=FIRST_START - 1),
+                                         msg_rows(60, "没有时间")))
+    dy._page.panel["items"][1]["created_at_ms"] = None
+
+    out, trusted = drain(dy)
+
+    assert (out, trusted) == ([], True)
+    assert dy._marks.seq("fan1") == 60
 
 
 def test_first_sight_waits_while_the_list_is_still_filling_in(client):

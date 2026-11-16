@@ -38,7 +38,13 @@ import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
-from douyin4u.ingest import messages_after, panel_is_behind, parse_seq, read_panel_messages
+from douyin4u.ingest import (
+    first_sight_position,
+    messages_after,
+    panel_is_behind,
+    parse_seq,
+    read_panel_messages,
+)
 from douyin4u.marks import QueueSink
 
 logger = logging.getLogger(__name__)
@@ -56,8 +62,8 @@ _REOPEN_COOLDOWN_SECONDS = 60.0
 # longer than a slow human reply.
 _SCROLL_BACK_AFTER_SECONDS = 20.0
 
-# First sight of a fan: read, wait this long, read again, and take the newest
-# message as the starting point only if both reads agree on it. A list still
+# First sight of a fan: read, wait this long, read again, and decide where the
+# fan starts only if both reads agree on the newest message. A list still
 # rendering must not set where a fan's history "begins".
 _BASELINE_RECHECK_MS = 800
 
@@ -225,15 +231,21 @@ class InboundScanMixin:
             self._scroll_back_if_left_too_long(sec_uid)
 
         up_to_date = read.complete and not behind
-        if self._sink.position(sec_uid) is None:
-            # A baseline taken short of the real newest message -- from an
+        position = self._sink.position(sec_uid)
+        if position is None:
+            # A start taken short of the real newest message -- from an
             # older window, or before a row without ids -- would later replay
             # everything between the two as new.
-            return self._baseline(sec_uid, read.messages[-1]) if up_to_date else False
-
-        if isinstance(self._sink, QueueSink):
+            position = self._first_sight(sec_uid, read.messages) if up_to_date else None
+            if position is None:
+                return False
+            if position == read.messages[-1].seq:
+                # All of it is history: the fan starts after it.
+                return self._deliver(sec_uid, [], position)
+        elif isinstance(self._sink, QueueSink):
             self._sink.rebase_if_renumbered(sec_uid, read.messages)
-        new = messages_after(read.messages, self._sink.position(sec_uid))
+            position = self._sink.position(sec_uid)
+        new = messages_after(read.messages, position)
         ready, holding = self._hold_for_voice_text(sec_uid, new)
         if ready and not self._hand_out(sec_uid, row, ready):
             return False
@@ -341,31 +353,48 @@ class InboundScanMixin:
         else:
             logger.warning(f"[Douyin4u] could not find {sec_uid}'s message list to scroll back")
 
-    def _baseline(self, sec_uid: str, newest) -> bool:
-        """First sight of a fan, ever: start after its newest message.
+    def _first_sight(self, sec_uid: str, messages: list):
+        """First sight of a fan, ever: the position they start from, or None
+        while their list is still changing.
 
-        Handing out the backlog of a fan never seen before would have a host
-        answer history as if it were new, so nothing already on screen is
-        handed out. Confirmed by a second read first, so a list that was still
-        filling in cannot set the starting point too early and have the rest
-        of it replayed as new.
+        What they sent since the service's first start is handed out, what
+        arrived while it was down included; everything older is history and
+        is not (``ingest.first_sight_position``; the first start is the
+        host's, ``Douyin(first_start_ms=...)``, and without one everything
+        on screen is history). Handing out the backlog of a fan never seen
+        before would have a host answer history as if it were new.
+
+        Confirmed by a second read first, so a list that was still filling
+        in cannot set the starting point too early and have the rest of it
+        replayed as new.
         """
+        newest = messages[-1]
         self._chat.wait(_BASELINE_RECHECK_MS)
         read = self._chat.read_panel()
         if not read.ok or (read.value.get("active_sec_uid") or "") != sec_uid:
-            return False
+            return None
         again = read.value
         reread = read_panel_messages(again.get("items") or [], again.get("active_short_id") or "")
         if reread.foreign or not reread.messages or reread.messages[-1].seq != newest.seq:
-            logger.debug(f"[Douyin4u] {sec_uid}'s panel is still changing; baseline next tick")
-            return False
-        if not self._deliver(sec_uid, [], newest.seq):
-            return False
-        logger.info(
-            f"[Douyin4u] first sight of {sec_uid}: starting after its message #{newest.seq}; "
-            "nothing already on screen is handed out"
-        )
-        return True
+            logger.debug(f"[Douyin4u] {sec_uid}'s panel is still changing; first sight next tick")
+            return None
+        position = first_sight_position(messages, self._first_start_ms)
+        if position == newest.seq:
+            logger.info(
+                f"[Douyin4u] first sight of {sec_uid}: starting after its message #{newest.seq}; "
+                "nothing already on screen is new"
+            )
+        else:
+            logger.info(
+                f"[Douyin4u] first sight of {sec_uid}: messages from #{position + 1} on were sent "
+                "since the first start and are handed out; anything older is history"
+            )
+            if position + 1 == messages[0].seq:
+                logger.warning(
+                    f"[Douyin4u] the oldest message on {sec_uid}'s screen is already new; any "
+                    "older one sent since the first start is not on screen and is not handed out"
+                )
+        return position
 
     def _warn_ids_unreadable(self, sec_uid: str):
         if sec_uid in self._ids_unreadable_warned:

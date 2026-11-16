@@ -10,6 +10,8 @@ import pytest
 
 from douyin4u.ingest import (
     PanelMessage,
+    first_sight_position,
+    is_history,
     messages_after,
     panel_is_behind,
     read_panel_messages,
@@ -165,3 +167,29 @@ def test_the_2026_09_17_replay_cannot_happen():
 
 def test_older_history_loaded_by_scrolling_up_is_never_new():
     assert messages_after(_msgs(*range(20, 79)), 78) == []
+
+
+# ------------------------------------------------------------------ first sight
+def _timed(*pairs):
+    return [PanelMessage(server_id=f"sid{seq}", seq=seq, created_at_ms=at, is_me=False, kind="text", text="t")
+            for seq, at in pairs]
+
+
+def test_with_no_first_start_everything_on_screen_is_history():
+    messages = _timed((59, 100), (60, 200))
+    assert all(is_history(m, None) for m in messages)
+    assert first_sight_position(messages, None) == 60
+
+
+def test_a_fan_starts_just_before_their_first_message_since_the_first_start():
+    assert first_sight_position(_timed((59, 99), (60, 100), (61, 150)), 100) == 59
+
+
+def test_a_fan_whose_every_message_is_new_starts_before_the_oldest_on_screen():
+    assert first_sight_position(_timed((59, 100), (60, 101)), 100) == 58
+
+
+def test_a_message_without_a_time_is_history():
+    (untimed,) = _timed((60, None))
+    assert is_history(untimed, 100) is True
+

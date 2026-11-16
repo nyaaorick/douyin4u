@@ -192,6 +192,24 @@ def messages_after(messages: List[PanelMessage], mark_seq: int) -> List[PanelMes
     return [m for m in messages if m.seq > mark_seq]
 
 
+def is_history(message: PanelMessage, first_start_ms: Optional[int]) -> bool:
+    """Is *message* history to a fan seen for the first time (Q3, owner,
+    2026-11-16)? What was created before the service's first start is, and so
+    is a message with no time, and everything when there is no first start:
+    history is never handed out. What was created at or after it is new,
+    including what arrived while the service was down."""
+    return first_start_ms is None or message.created_at_ms is None or message.created_at_ms < first_start_ms
+
+
+def first_sight_position(messages: List[PanelMessage], first_start_ms: Optional[int]) -> int:
+    """Where a fan seen for the first time starts, from a read of their
+    conversation (oldest first, not empty): just before the first message
+    that is not history, or at the newest message when all of it is. The
+    messages past the answer are the ones to hand out."""
+    first_new = next((m for m in messages if not is_history(m, first_start_ms)), None)
+    return messages[-1].seq if first_new is None else first_new.seq - 1
+
+
 def panel_is_behind(messages: List[PanelMessage], last_seq, scrolled_px) -> bool:
     """Is the panel scrolled back to an older window that leaves out the
     conversation's newest message?
