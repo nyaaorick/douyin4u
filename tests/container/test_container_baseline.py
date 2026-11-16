@@ -204,6 +204,12 @@ def test_the_image_carries_neither_the_fake_page_nor_a_profile_nor_the_tests():
     assert found.returncode == 0 and found.stdout.strip() == ""
 
 
+def test_the_images_command_is_the_mcp_service_in_its_own_environment():
+    cmd = json.loads(subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Cmd}}", IMAGE],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert cmd == ["/opt/venv/bin/python", "-m", "douyin4u.service"]
+
+
 def test_the_image_holds_no_token_only_the_path_of_the_secret_file():
     env = json.loads(subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Env}}", IMAGE],
                                     capture_output=True, text=True, check=True).stdout)
