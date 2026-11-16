@@ -10,6 +10,7 @@ a fake Chrome lives, and Playwright is a ``FakeDriver`` whose browsers hold
 fake tabs. Time is a ``Clock`` the test moves.
 """
 
+import threading
 import time
 from types import SimpleNamespace
 
@@ -220,6 +221,43 @@ def test_stopping_the_client_stops_the_chrome_it_started(exe, tmp_path, chromes,
     dy._thread.join(5)
 
     assert chromes.last.signals == ["TERM"]
+
+
+def test_a_bounded_stop_stops_the_chrome_it_started_even_while_the_page_thread_is_busy(
+        exe, tmp_path, chromes, driver):
+    """SIGTERM: compose gives the container 30 s. A page thread typing a long
+    reply, or in a blocked page's 30 s wait, would only stop Chrome on its
+    way out, after that. ``cleanup(wait_seconds)`` waits that long for the
+    thread, then stops Chrome itself (asked first): the profile is flushed,
+    and the thread's next page call fails it out."""
+    driver()
+    dy = _client(exe, tmp_path)
+    busy, release = threading.Event(), threading.Event()
+    dy._tick = lambda: busy.set() or release.wait(30)
+    dy._idle = lambda ms: time.sleep(0.01)
+    assert dy.start() is True, dy.last_error
+    assert busy.wait(5)
+
+    began = time.monotonic()
+    ended = dy.cleanup(wait_seconds=0.2)
+
+    assert ended is False and time.monotonic() - began < 2
+    assert chromes.last.signals == ["TERM"]
+    assert dy.status().browser.process == "stopped"
+    release.set()
+    dy._thread.join(5)
+    assert chromes.last.signals == ["TERM"]  # stopped once, not again on the thread's way out
+
+
+def test_a_bounded_stop_of_an_idle_page_thread_waits_for_it_to_stop_chrome(exe, tmp_path, chromes, driver):
+    driver()
+    dy = _client(exe, tmp_path)
+    _idle_loop(dy)
+    assert dy.start() is True, dy.last_error
+
+    assert dy.cleanup(wait_seconds=5) is True
+
+    assert not dy._thread.is_alive() and chromes.last.signals == ["TERM"]
 
 
 def test_the_client_passes_the_callers_flags_to_chrome(exe, tmp_path, chromes, driver):
