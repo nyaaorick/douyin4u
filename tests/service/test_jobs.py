@@ -31,7 +31,7 @@ from douyin4u.service.app import Service, ToolCtx, create_app  # noqa: E402
 from douyin4u.service.clock import now_ms  # noqa: E402
 from douyin4u.service.config import Settings  # noqa: E402
 from douyin4u.service.errors import ServiceError  # noqa: E402
-from douyin4u.service.port import PageMessage, RosterRow  # noqa: E402
+from douyin4u.service.port import PageMessage, RosterRow, SentLine  # noqa: E402
 from douyin4u.service.tools import (CancelJobInput, GetJobInput, SendTextInput, cancel_job,  # noqa: E402
                                     get_job, send_text)
 from fake_channel import FakeChannel, lines_outcome  # noqa: E402
@@ -179,6 +179,51 @@ def test_enter_pressed_and_no_bubble_is_unknown_then_reconciled(service, channel
     done = wait_for(service, job["job_id"], "locally_confirmed")
     assert done["reconciliation"]["status"] == "confirmed"
     assert done["result"]["lines_sent"] == 2
+
+
+def started_then(channel, service, *, entered=(), outcome=None):
+    """The page thread starts the send, reports the lines in ``entered`` as
+    entered (on_line_sent), then finishes with ``outcome`` -- which may break
+    SendOutcome's promise and omit them, or be None."""
+    def run(handle):
+        handle.begin()
+        for index in entered:
+            service.sink.on_line_sent(SentLine(FAN, index, handle.lines[index]))
+        handle.finish(outcome)
+
+    channel.on_submit = lambda handle: threading.Thread(target=run, args=(handle,), daemon=True).start()
+
+
+@pytest.mark.xfail(strict=True, reason="F-02: a started send with no outcome ends failed, nothing sent")
+@pytest.mark.parametrize("entered", [(0,), ()], ids=["a_line_entered", "nothing_reported"])
+def test_a_started_send_that_reports_no_outcome_is_unknown_never_failed(service, channel, entered):
+    started_then(channel, service, entered=entered, outcome=None)
+    job = submit(service, "在吗\n吃了吗")["job"]
+    done = wait_for(service, job["job_id"], "failed", "unknown", "locally_confirmed")
+    assert done["state"] == "unknown" and done["commit_attempted"] == 1
+    assert done["error"]["code"] == "OUTCOME_UNKNOWN"
+    assert done["error"]["details"] == {"cause": "adapter_error_after_commit", "lines_sent": 0, "lines_total": 2}
+    assert done["reconciliation"]["status"] == "pending"
+    assert len(service.store.sent_lines_of(job["job_id"])) == len(entered)
+    # Line 0 may be on the fan's screen: neither a plain retry nor a new send of it goes through.
+    channel.on_submit = None
+    refused = submit_error(service, "在吗\n吃了吗", retry_of=job["job_id"])
+    assert refused.code == "RETRY_NOT_ALLOWED"
+    assert submit_error(service, "在吗\n吃了吗").code == "PRIOR_OUTCOME_UNKNOWN"
+
+
+@pytest.mark.xfail(strict=True, reason="F-02: a ledger row the outcome omits is dropped from the decision")
+def test_a_raise_whose_outcome_omits_an_entered_line_is_unknown(service, channel):
+    started_then(channel, service, entered=(0,), outcome=lines_outcome(2, raised="tab crashed"))
+    job = submit(service, "在吗\n吃了吗")["job"]
+    done = wait_for(service, job["job_id"], "failed", "unknown", "locally_confirmed")
+    assert done["state"] == "unknown"
+    assert done["error"]["details"] == {"cause": "adapter_error_after_commit", "lines_sent": 0, "lines_total": 2}
+    (row,) = service.store.sent_lines_of(job["job_id"])
+    assert row["line_index"] == 0 and row["confirmed"] == 0
+    # Line 0 shows up on the page; line 1 is never seen, so the job stays unknown.
+    service.sink.on_messages(FAN, [own("s1", "在吗")], position=1)
+    assert service.store.job(job["job_id"])["state"] == "unknown"
 
 
 def test_a_logout_before_the_first_line_queues_the_job_again(service, channel):
