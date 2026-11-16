@@ -209,6 +209,21 @@ def test_an_own_message_has_no_sender_id_and_reports_self_only(ctx, store):
     assert m["sent_at"] is None and m["self_only"] is True
 
 
+@pytest.mark.xfail(strict=True, reason="F-06: a stored message is skipped whole, self_only included")
+def test_self_only_turning_true_updates_the_message_in_place(ctx, store):
+    store.on_messages(FAN, [msg("o", 1, is_self=True, body="在吗")], position=1)
+    ahead = call_messages(ctx)["next_cursor"]
+    flipped = PageMessage(server_id="o", seq=1, is_self=True, type="text", text="在吗",
+                          created_at_ms=1_700_000_000_000, self_only=True)
+    assert store.on_messages(FAN, [flipped], position=1) == []  # nothing new
+    # Read backward, the message says the fan never received it ...
+    (m,) = call_messages(ctx, conversation_id=FAN, direction="backward")["messages"]
+    assert m["self_only"] is True and m["source"]["source_message_id"] == "o"
+    # ... in place: no new seq, so a forward cursor never shows it again.
+    assert call_messages(ctx, cursor=ahead)["messages"] == []
+    assert store.max_seq() == 1
+
+
 def test_a_voice_note_without_transcript_has_null_text(ctx, store):
     store.on_messages(FAN, [PageMessage(server_id="v", seq=1, is_self=False, type="voice")], position=1)
     (m,) = call_messages(ctx)["messages"]
