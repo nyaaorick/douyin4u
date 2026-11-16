@@ -77,8 +77,11 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line, n
     ``type_line(line)`` sends one line and says whether it was confirmed, and
     ``notify_sent(sec_uid, line)`` hears of each line that was.
     """
-    roster = chat.read_roster()
-    row = next((r for r in roster if r.get("sec_uid") == sec_uid), None)
+    read = chat.read_roster()
+    if not read.ok:
+        logger.error(f"[Douyin4u] cannot send to {sec_uid}: the conversation list could not be read")
+        return 0
+    row = next((r for r in read.value.rows if r.get("sec_uid") == sec_uid), None)
     if row is None:
         logger.error(
             f"[Douyin4u] cannot send to {sec_uid}: not in the currently visible "
@@ -157,7 +160,8 @@ def send_line(chat, text: str) -> bool:
     # Typing goes wherever the caret is. A composer that does not hold it
     # scatters the reply across the page instead of sending it, so this
     # stops before the first keystroke rather than finding out afterwards.
-    if not chat.composer_state().get("focused"):
+    state = chat.composer_state()
+    if not (state.ok and state.value.get("focused")):
         logger.error(
             "[Douyin4u] the composer does not hold the caret after being clicked; "
             "aborting this line rather than typing into whatever does"
@@ -178,11 +182,12 @@ def send_line(chat, text: str) -> bool:
         return False
 
     state = chat.composer_state()
-    if not composer_holds(state.get("text"), text):
-        lost_focus = "" if state.get("focused") else " (the composer lost the caret while typing)"
+    typed = state.value if state.ok else {}
+    if not composer_holds(typed.get("text"), text):
+        lost_focus = "" if typed.get("focused") else " (the composer lost the caret while typing)"
         logger.error(
             f"[Douyin4u] composer content mismatch after typing "
-            f"(got {state.get('text')!r}){lost_focus}; aborting this line"
+            f"(got {typed.get('text') if state.ok else state.error!r}){lost_focus}; aborting this line"
         )
         clear_composer(chat)
         return False
@@ -196,7 +201,10 @@ def send_line(chat, text: str) -> bool:
         return False
     chat.wait(_POST_ENTER_SETTLE_MS)
 
-    if composer_text(chat):
+    after = chat.composer_state()
+    # An unreadable composer is not taken as "kept the line": the panel below
+    # is asked instead.
+    if after.ok and after.value.get("text"):
         # Enter did not clear the composer, so something blocked the send
         # (length cap, rate limit, content filter). There is nothing else
         # to press: this page has no send button (probed 2026-09-21), and
@@ -223,12 +231,12 @@ def own_bubble_count(chat, expected: str):
     deliberately stops before it (see tracker.py) and would never show the
     very message this is trying to find.
     """
-    panel = chat.read_panel()
-    if panel is None:
+    read = chat.read_panel()
+    if not read.ok:
         return None
     return sum(
         1
-        for item in (panel.get("items") or [])
+        for item in (read.value.get("items") or [])
         if item.get("is_me") and alnum_only(item.get("text") or "") == expected
     )
 
@@ -298,13 +306,12 @@ def clear_composer(chat):
     worth doing explicitly instead of trusting Enter to clear it.
     """
     try:
-        if not composer_text(chat):
+        state = chat.composer_state()
+        # Nothing to clear, or nothing known: pressing keys at a composer
+        # that cannot be read would be blind.
+        if not (state.ok and state.value.get("text")):
             return
         chat.press("Control+A")
         chat.press("Backspace")
     except Exception as e:
         logger.warning(f"[Douyin4u] could not clear the composer: {e}")
-
-
-def composer_text(chat) -> str:
-    return chat.composer_state().get("text") or ""

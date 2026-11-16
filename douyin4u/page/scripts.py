@@ -97,7 +97,11 @@ def _script(body: str, is_async: bool = False) -> str:
     return ("async " if is_async else "") + "(arg) => {" + _PRELUDE + body + "}\n"
 
 
-# Read the visible conversation roster. Each row's conversation object sits
+# Read the visible conversation roster: `{found, rows}`, where `found` counts
+# the row elements and `rows` the ones whose conversation could be read, so a
+# page that changed under the selectors shows as rows found, none read.
+#
+# Each row's conversation object sits
 # one fiber level above its `data-e2e="conversation-item"` element (found by a
 # read-only probe, 2026-09-21; searched over a few levels here so a shallow
 # future refactor does not silently break this). `index` is the row's position
@@ -109,12 +113,14 @@ def _script(body: str, is_async: bool = False) -> str:
 # anything else is treated as a group and never opened (fail closed).
 JS_READ_ROSTER = _script(r"""
   const results = [];
+  let found = 0;
   document.querySelectorAll(S.row).forEach((row, index) => {
     // A row with no layout cannot be clicked. The creator-center page had
     // zero-area phantom duplicates of real rows (2026-09-16); none have been
     // seen here, but a click aimed at one fails the same way, so skip it.
     const rect = row.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
+    found += 1;
     const convo = fiberObject(row, 'conversation');
     if (!convo) return; // shape not found -- fail closed, skip this entry
     const last = convo.lastMessage || null;
@@ -135,7 +141,7 @@ JS_READ_ROSTER = _script(r"""
       last_seq: last ? longText(last.indexInConversationV2) : '',
     });
   });
-  return JSON.stringify(results);
+  return JSON.stringify({ found, rows: results });
 """)
 
 # Read the currently-open panel: which conversation it shows and every message

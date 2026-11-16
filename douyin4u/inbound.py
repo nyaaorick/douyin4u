@@ -90,9 +90,12 @@ def _active_row(roster: list):
 class InboundScanMixin:
     # ------------------------------------------------------------------ scan
     def _scan_inbound(self):
-        roster = self._chat.read_roster()
-        if not roster:
+        read = self._chat.read_roster()
+        # A failed read was logged where it failed; an empty list is a page
+        # with no conversations. Either way there is nothing to scan.
+        if not read.ok or not read.value.rows:
             return
+        roster = read.value.rows
 
         # Every roster read the scan already makes also answers
         # get_contacts(), so a host can build a fan catalog without asking the
@@ -188,9 +191,10 @@ class InboundScanMixin:
         acknowledged yet, which has no id to dedupe on -- mark the
         conversation as seen and skip the message for good.
         """
-        roster = self._chat.read_roster()
-        if not roster:
+        read = self._chat.read_roster()
+        if not read.ok or not read.value.rows:
             return False
+        roster = read.value.rows
         active = _active_row(roster)
         if active is None or not self._changed(active["sec_uid"], active):
             return False
@@ -207,9 +211,10 @@ class InboundScanMixin:
         -- which is a conversation still loading, since no roster row exists
         without a message.
         """
-        panel = self._chat.read_panel()
-        if panel is None:
+        panel_read = self._chat.read_panel()
+        if not panel_read.ok:
             return False
+        panel = panel_read.value
         if (panel.get("active_sec_uid") or "") != sec_uid:
             logger.debug(
                 f"[Douyin4u] panel now shows {panel.get('active_sec_uid')!r}, not {sec_uid!r} "
@@ -358,9 +363,10 @@ class InboundScanMixin:
         of it replayed as new.
         """
         self._chat.wait(_BASELINE_RECHECK_MS)
-        again = self._chat.read_panel()
-        if again is None or (again.get("active_sec_uid") or "") != sec_uid:
+        read = self._chat.read_panel()
+        if not read.ok or (read.value.get("active_sec_uid") or "") != sec_uid:
             return False
+        again = read.value
         reread = read_panel_messages(again.get("items") or [], again.get("active_short_id") or "")
         if reread.foreign or not reread.messages or reread.messages[-1].seq != newest.seq:
             logger.debug(f"[Douyin4u] {sec_uid}'s panel is still changing; baseline next tick")

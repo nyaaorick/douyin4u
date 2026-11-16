@@ -14,6 +14,9 @@ remembering them:
 * a test can stand in for the page with an object shaped like Playwright's
   (tests/fakes.py), or run the real one on the fake chat page.
 
+Every read answers a ``Read``: ``ok``, the ``value`` or the ``error``. A read
+that failed never comes back as an empty answer -- an empty roster, an empty
+unfocused composer -- that a caller could take for a fact about the page.
 What a failed read *means* (skip this tick, abort a line) stays with the
 caller; this module only reports it. Connecting over CDP and choosing the tab
 are not page calls and stay with the client until the browser supervisor
@@ -22,6 +25,7 @@ takes them (plan step S20).
 
 import json
 import logging
+from typing import Any, NamedTuple
 
 from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
@@ -35,6 +39,30 @@ from douyin4u.page.scripts import (
 from douyin4u.page.selectors import SELECTORS
 
 logger = logging.getLogger(__name__)
+
+
+class Read(NamedTuple):
+    """One read of the page. ``ok`` False: the read itself failed (the script
+    threw, the tab went away, the answer was not JSON), ``error`` says how,
+    and ``value`` is None rather than a stand-in."""
+
+    ok: bool
+    value: Any = None
+    error: str = ""
+
+
+class Roster(NamedTuple):
+    """JS_READ_ROSTER's answer. ``found`` counts the row elements with a
+    layout; ``rows`` holds the ones whose conversation object could be read.
+    The two differ when the page changed under the selectors: rows on screen,
+    nothing readable in them."""
+
+    rows: list
+    found: int
+
+    @property
+    def parsed(self) -> int:
+        return len(self.rows)
 
 
 class ChatPage:
@@ -52,50 +80,39 @@ class ChatPage:
     def _run(self, script: str, **extra):
         return json.loads(self.raw.evaluate(script, script_arg(**extra)))
 
-    def detect_state(self) -> dict:
-        """JS_DETECT_STATE's answer. Raises when the page cannot be read."""
-        return self._run(JS_DETECT_STATE)
-
-    def read_roster(self) -> list:
+    def _read(self, script: str, what: str) -> Read:
         try:
-            raw = self.raw.evaluate(JS_READ_ROSTER, script_arg())
+            raw = self.raw.evaluate(script, script_arg())
         except Exception as e:
-            logger.error(f"[Douyin4u] roster read failed: {e}")
-            return []
+            return Read(False, error=str(e))
         try:
-            return json.loads(raw)
-        except Exception as e:
-            logger.error(f"[Douyin4u] roster JSON malformed: {e}")
-            return []
+            return Read(True, json.loads(raw))
+        except ValueError as e:
+            return Read(False, error=f"{what} answered something that is not JSON: {e}")
 
-    def read_panel(self):
-        """The open panel's rows, or None when the read itself failed.
+    def detect_state(self) -> Read:
+        """JS_DETECT_STATE's answer, a dict."""
+        return self._read(JS_DETECT_STATE, "the page-state script")
 
-        None and "an empty panel" must stay distinguishable: every caller
-        treats None as "change nothing this tick", while an empty list is a
-        real answer about the page.
-        """
-        try:
-            raw = self.raw.evaluate(JS_READ_PANEL, script_arg())
-        except Exception as e:
-            logger.error(f"[Douyin4u] panel read failed: {e}")
-            return None
-        try:
-            return json.loads(raw)
-        except Exception as e:
-            logger.error(f"[Douyin4u] panel JSON malformed: {e}")
-            return None
+    def read_roster(self) -> Read:
+        """The conversation list, as a ``Roster``."""
+        read = self._read(JS_READ_ROSTER, "the roster script")
+        if not read.ok:
+            logger.error(f"[Douyin4u] roster read failed: {read.error}")
+            return read
+        answer = read.value if isinstance(read.value, dict) else {}
+        return Read(True, Roster(list(answer.get("rows") or []), int(answer.get("found") or 0)))
 
-    def composer_state(self) -> dict:
-        """What the composer holds and whether it still owns the caret.
+    def read_panel(self) -> Read:
+        """The open conversation's rows, a dict (see JS_READ_PANEL)."""
+        read = self._read(JS_READ_PANEL, "the panel script")
+        if not read.ok:
+            logger.error(f"[Douyin4u] panel read failed: {read.error}")
+        return read
 
-        A failed read answers "empty, unfocused" rather than raising: every
-        caller treats that as "do not send", which is the safe direction.
-        """
-        try:
-            return self._run(JS_COMPOSER_STATE)
-        except Exception:
-            return {"text": "", "focused": False}
+    def composer_state(self) -> Read:
+        """What the composer holds and whether it owns the caret, a dict."""
+        return self._read(JS_COMPOSER_STATE, "the composer script")
 
     # ----------------------------------------------------------- actions
     def convert_voice(self, server_id: str) -> str:

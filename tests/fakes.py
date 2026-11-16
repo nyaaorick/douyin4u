@@ -112,7 +112,7 @@ class FakePage:
             payload.setdefault("active_short_id", SHORT)
             return json.dumps(payload)
         if js is JS_READ_ROSTER:
-            return json.dumps(self.roster)
+            return json.dumps({"found": len(self.roster), "rows": self.roster})
         raise AssertionError("evaluate() was given a script the fake does not know")
 
 

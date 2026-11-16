@@ -767,10 +767,14 @@ class Douyin(InboundScanMixin):
         """
         try:
             url = self._chat.url
-            state = self._chat.detect_state()
         except Exception as e:
             self._page_detail = str(e)
             return PAGE_UNREADABLE
+        read = self._chat.detect_state()
+        if not read.ok:
+            self._page_detail = read.error
+            return PAGE_UNREADABLE
+        state = read.value
 
         self._page_detail = ""
         if state.get("challenge"):
@@ -885,8 +889,9 @@ class Douyin(InboundScanMixin):
             logger.warning(f"[Douyin4u] could not click conversation row {index}: {e}")
             return False
         self._chat.wait(600)
-        roster = self._chat.read_roster()
-        active = next((r for r in roster if r.get("is_active")), None)
+        read = self._chat.read_roster()
+        # An unreadable roster verifies nothing, so it is a mismatch too.
+        active = next((r for r in read.value.rows if r.get("is_active")), None) if read.ok else None
         if not active or active.get("sec_uid") != sec_uid:
             logger.warning(
                 f"[Douyin4u] opened conversation does not match expected sec_uid "

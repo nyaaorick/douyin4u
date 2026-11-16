@@ -87,8 +87,9 @@ def _print_state(page) -> dict:
 
 
 def _print_roster(page) -> list:
-    roster = json.loads(page.evaluate(JS_READ_ROSTER, script_arg()))
-    print(f"\n--- roster: {len(roster)} conversation(s) ---")
+    answer = json.loads(page.evaluate(JS_READ_ROSTER, script_arg()))
+    roster = answer.get("rows") or []
+    print(f"\n--- roster: {answer.get('found')} row(s) on the page, {len(roster)} read ---")
     for row in roster[:_ROSTER_PRINT_LIMIT]:
         print(
             f"  [{row.get('index')}] {row.get('nickname')!r} "

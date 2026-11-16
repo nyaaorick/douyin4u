@@ -68,10 +68,12 @@ def fake_state(page):
 def test_the_roster_reads_every_conversation_off_its_fiber_props(fake_page):
     load(fake_page)
 
-    rows = run(fake_page, JS_READ_ROSTER)
+    roster = run(fake_page, JS_READ_ROSTER)
+    rows = roster["rows"]
 
     # Newest conversation first, as the page orders them; index is the
     # position among the hooks, which is what a click with nth() targets.
+    assert roster["found"] == 3
     assert [r["sec_uid"] for r in rows] == ["MS4wfan2", "MS4wfan1", "group1"]
     assert [r["index"] for r in rows] == [0, 1, 2]
     fan1 = rows[1]
@@ -83,10 +85,10 @@ def test_the_roster_reads_every_conversation_off_its_fiber_props(fake_page):
     assert rows[2]["is_group"] is True
 
 
-def test_a_row_whose_conversation_prop_was_renamed_is_skipped(fake_page):
+def test_a_row_whose_conversation_prop_was_renamed_is_found_but_not_read(fake_page):
     load(fake_page, conversationProp="conversationModel")
 
-    assert run(fake_page, JS_READ_ROSTER) == []
+    assert run(fake_page, JS_READ_ROSTER) == {"found": 3, "rows": []}
 
 
 # ------------------------------------------------------------------- panel
