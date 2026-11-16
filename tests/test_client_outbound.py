@@ -273,7 +273,6 @@ def _raising_on(line_to_raise, after_enter=False):
     return type_line
 
 
-@pytest.mark.xfail(strict=True, reason="red: a raise loses the count of the lines already sent")
 def test_a_send_that_raised_after_two_of_three_lines_reports_the_two(client):
     """Reported as nothing sent, a retry would send the first two lines to
     the fan a second time."""
@@ -289,7 +288,6 @@ def test_a_send_that_raised_after_two_of_three_lines_reports_the_two(client):
         (LINE_SENT, ""), (LINE_SENT, ""), (LINE_NOT_SENT, "raised")]
 
 
-@pytest.mark.xfail(strict=True, reason="red: a raise after Enter reads as a line that never left")
 def test_a_line_whose_send_raised_after_its_enter_is_unconfirmed(client):
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
     client._type_and_send_line = _raising_on("二", after_enter=True)

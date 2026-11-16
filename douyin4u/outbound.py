@@ -102,6 +102,8 @@ REASON_COMPOSER_UNFOCUSED = "composer_unfocused"
 REASON_TYPING_FAILED = "typing_failed"
 REASON_READBACK_MISMATCH = "readback_mismatch"
 REASON_COMMIT_HOOK_FAILED = "commit_hook_failed"    # the caller's before_enter raised
+REASON_RAISED = "raised"                            # an error, before this line's Enter
+REASON_ERROR_AFTER_ENTER = "error_after_enter"      # an error, after this line's Enter
 REASON_ENTER_FAILED = "enter_failed"                # the key press raised
 REASON_REFUSED = "refused"                          # Enter, and the composer kept the line
 REASON_CONFIRM_TIMEOUT = "confirm_timeout"          # Enter, and no new bubble
@@ -139,13 +141,42 @@ class SendResult(NamedTuple):
 
 
 class SendReport:
-    """One reply in progress, line by line, as the page thread sends it."""
+    """One reply in progress, line by line, as the page thread sends it.
+
+    Kept outside the steps that fill it, so an error in the middle of a
+    reply cannot take the record of the lines already sent with it: a reply
+    reported as "nothing went out" is one a caller sends again.
+    """
 
     def __init__(self, lines):
         self.lines = list(lines)
         self.outcomes = []
-        # Why the send stopped before its first line (the row, the click).
+        # Why the send stopped other than at a line: before the first one
+        # (the row, the click), or between two.
         self.reason = ""
+        self._current = None
+        self._entered = False
+
+    def begin(self, line: str) -> None:
+        self._current, self._entered = line, False
+
+    def entering(self) -> None:
+        """The line in progress is about to have its Enter pressed."""
+        self._entered = True
+
+    def finish(self, outcome: LineOutcome) -> None:
+        self.outcomes.append(outcome)
+        self._current = None
+
+    def interrupt(self) -> None:
+        """An error stopped the send. The line in progress, if any, ends
+        unconfirmed when its Enter was reached, else not sent."""
+        if self._current is None:
+            self.reason = self.reason or REASON_RAISED
+        elif self._entered:
+            self.finish(LineOutcome(self._current, LINE_UNCONFIRMED, REASON_ERROR_AFTER_ENTER, True))
+        else:
+            self.finish(LineOutcome(self._current, LINE_NOT_SENT, REASON_RAISED))
 
     @property
     def sent(self) -> int:
@@ -179,12 +210,25 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     report = SendReport(reply_lines(text))
     if not report.lines:
         return report
+    try:
+        _send_lines(chat, sec_uid, text, report, open_conversation=open_conversation,
+                    type_line=type_line, notify_sent=notify_sent, before_enter=before_enter)
+    except Exception as e:
+        logger.error(f"[Douyin4u] send to {sec_uid} failed partway: {e}")
+        report.interrupt()
+    if report.sent:
+        logger.info(f"[Douyin4u] sent {report.sent} line(s) to {sec_uid}")
+    return report
 
+
+def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, notify_sent,
+                before_enter) -> None:
+    """send_reply's steps, filling *report* as they go."""
     read = chat.read_roster()
     if not read.ok:
         logger.error(f"[Douyin4u] cannot send to {sec_uid}: the conversation list could not be read")
         report.reason = REASON_ROSTER_UNREADABLE
-        return report
+        return
     row = next((r for r in read.value.rows if r.get("sec_uid") == sec_uid), None)
     if row is None:
         logger.error(
@@ -192,7 +236,7 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
             "conversation list (searching or scrolling for it is not supported)"
         )
         report.reason = REASON_ROW_NOT_ON_SCREEN
-        return report
+        return
 
     # Reads (roster/panel/page-state, all plain evaluate()) work fine on a
     # background tab, but a real send does not: a click requires the
@@ -208,7 +252,7 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
         if not open_conversation(row["index"], sec_uid):
             logger.error(f"[Douyin4u] send to {sec_uid} aborted: could not open the right conversation")
             report.reason = REASON_OPEN_FAILED
-            return report
+            return
         opened = True
 
     # Reading time. Nobody starts typing the instant a conversation opens.
@@ -225,12 +269,15 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     for position, line in enumerate(report.lines):
         if position:
             chat.wait(sample_inter_line_ms(len(line)))
-        commit = None
-        if before_enter is not None:
-            def commit(index=position, line=line):
+        report.begin(line)
+
+        def commit(index=position, line=line):
+            if before_enter is not None:
                 before_enter(sec_uid, index, line)
+            report.entering()
+
         outcome = type_line(line, commit)
-        report.outcomes.append(outcome)
+        report.finish(outcome)
         if outcome.outcome != LINE_SENT:
             logger.error(
                 f"[Douyin4u] send to {sec_uid} stopped at line {position + 1} of "
@@ -240,9 +287,6 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
         # Before the next panel read can see this bubble come back as the
         # account's own message -- see Douyin.add_sent_listener.
         notify_sent(sec_uid, line)
-    if report.sent:
-        logger.info(f"[Douyin4u] sent {report.sent} line(s) to {sec_uid}")
-    return report
 
 
 def send_line(chat, text: str, before_enter=None) -> LineOutcome:
