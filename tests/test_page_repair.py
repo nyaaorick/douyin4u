@@ -219,19 +219,20 @@ def test_nothing_to_reload_is_no_reload_available():
 
 # ------------------------------------- persistent failures escalate (F28)
 def _passes(dy, n):
-    """Run the real loop for *n* passes on this thread."""
-    left = [n]
+    """Run the real loop for *n* passes on this thread, once: the loop lets
+    go of the page when it ends. The state after each pass."""
+    seen = []
 
     def idle(ms):
-        left[0] -= 1
-        if left[0] <= 0:
+        seen.append(dy.status().state)
+        if len(seen) >= n:
             dy._running = False
     dy._idle = idle
     dy._running = True
     dy._run_loop()
+    return seen
 
 
-@pytest.mark.xfail(strict=True, reason="F28: a pass that raises every time leaves the status ready")
 def test_a_pass_that_fails_every_time_is_not_reported_ready():
     """A tick error used to be logged every 2-5 s with the status ready."""
     dy, heard = _client(FakePage())
@@ -246,7 +247,6 @@ def test_a_pass_that_fails_every_time_is_not_reported_ready():
     assert heard[-1][0] == "page_unreadable"
 
 
-@pytest.mark.xfail(strict=True, reason="F28: a failed return to the chat page is neither counted nor told")
 def test_each_return_from_a_wrong_page_and_its_failure_is_counted_and_told():
     page = FakePage(url="https://www.douyin.com/user/self", goto_raises=True,
                     state=READY)
@@ -260,3 +260,58 @@ def test_each_return_from_a_wrong_page_and_its_failure_is_counted_and_told():
     told = [detail for state, detail in heard if state == "starting"]
     assert any("return 1" in d for d in told) and any("return 2" in d for d in told)
     assert "not on the chat page after 2 returns" in told[-1]
+
+
+def test_a_pass_that_goes_through_again_reads_ready_at_once():
+    dy, heard = _client(FakePage())
+    dy.enable_receiving_msg()
+    scans = []
+
+    def scan():
+        scans.append(1)
+        if len(scans) <= 3:
+            raise RuntimeError("roster walk blew up")
+    dy._scan_inbound = scan
+
+    assert _passes(dy, 4) == ["ready", "ready", "page_unreadable", "ready"]
+    assert [state for state, _ in heard] == ["ready", "page_unreadable", "ready"]
+
+
+def test_a_pass_that_keeps_failing_gets_the_hours_reload_after_60_s():
+    """The escalation: page_unreadable for 60 s is the stuck rule's, so the
+    tab is reloaded once; if it still fails, the service reads `failed` 60 s
+    later (no reload left)."""
+    clock = Clock()
+    page = ChangingPage(READY)
+    dy, _ = _client(page, clock)
+    dy.enable_receiving_msg()
+    dy._scan_inbound = lambda: (_ for _ in ()).throw(RuntimeError("roster walk blew up"))
+    left = [20]
+
+    def idle(ms):
+        clock.advance(5000)
+        left[0] -= 1
+        if left[0] <= 0:
+            dy._running = False
+    dy._idle = idle
+    dy._running = True
+
+    dy._run_loop()
+
+    assert page.reloads == ["load"]
+    assert dy.status().state == "page_unreadable" and dy.status().browser.reload_count == 1
+
+
+def test_a_failed_return_that_later_lands_starts_the_count_again():
+    page = FakePage(url="https://www.douyin.com/user/self", goto_raises=True, state=READY)
+    dy, heard = _client(page)
+    dy._tick()
+    dy._wrong_page_since -= 60
+    dy._tick()                           # return 1 fails
+    page.goto_raises = False
+    dy._wrong_page_since -= 60
+    dy._return_blocked_until = 0         # past the 300 s hold
+    dy._tick()                           # return 2 lands
+
+    assert dy.status().state == "ready" and dy._failed_returns == 0
+    assert heard[-1] == ("ready", None)

@@ -76,6 +76,13 @@ _TRANSIENT_STATES = (PAGE_LOADING, PAGE_CHAT_NOT_RENDERED, PAGE_UNREADABLE)
 _RECHECK_MIN_SECONDS = 1.0
 _RECHECK_MAX_SECONDS = 2.0
 
+# A pass of the loop that raises this many times in a row means a page the
+# client cannot use, whatever its state reads: it is published as
+# page_unreadable until a pass goes through, so the 60 s reload and then the
+# service's `failed` follow, where it used to read ready with an error in the
+# log every few seconds.
+_FAILED_PASSES_UNREADABLE = 3
+
 # How often the idle wait between ticks looks for a queued send; it also
 # looks once before its first wait. The scan's own cadence stays jittered and
 # untouched (see _next_tick_ms); this only decides how long a send already
@@ -112,6 +119,12 @@ _OPEN_BUDGET_MS = 3000
 class PageLoop:
     """The page thread's loop, mixed into ``Douyin``. See the module docstring."""
 
+    # Passes in a row that raised, and the last one's error as the status
+    # says it; returns from a wrong page in a row that did not land.
+    _failed_passes = 0
+    _failing_detail = ""
+    _failed_returns = 0
+
     def _run_loop(self):
         """Own the page for the client's whole lifetime.
 
@@ -133,9 +146,9 @@ class PageLoop:
                 continue
             try:
                 self._tick()
+                self._pass_went_through()
             except Exception as e:
-                logger.error(f"[Douyin4u] loop iteration failed: {e}")
-                logger.exception(e)
+                self._pass_failed(e)
             if self._check_lost():
                 continue
             try:
@@ -147,6 +160,23 @@ class PageLoop:
             self._pass_held()
         self._fail_pending_sends()
         self._teardown()
+
+    def _pass_failed(self, error: Exception) -> None:
+        """Count a pass that raised; from the third in a row on, a page that
+        reads ready is published as page_unreadable (_note_page_state)."""
+        self._failed_passes += 1
+        logger.error(f"[Douyin4u] loop iteration failed ({self._failed_passes} in a row): {error}")
+        logger.exception(error)
+        if self._failed_passes >= _FAILED_PASSES_UNREADABLE:
+            self._failing_detail = f"the last {self._failed_passes} passes of the page thread failed: {error}"
+            if self._page_state in (PAGE_READY, PAGE_UNREADABLE):
+                self._note_page_state(PAGE_READY)
+
+    def _pass_went_through(self) -> None:
+        if self._failed_passes >= _FAILED_PASSES_UNREADABLE:
+            self._failed_passes = 0
+            self._note_page_state(self._detect_page_state())
+        self._failed_passes = 0
 
     def _idle(self, total_ms: int):
         """Wait out the gap between ticks -- but not past a send that is waiting.
@@ -205,8 +235,7 @@ class PageLoop:
         if state in _TRANSIENT_STATES and state != self._page_state:
             self._chat.wait(sample_tick_ms(_RECHECK_MIN_SECONDS, _RECHECK_MAX_SECONDS))
             state = self._detect_page_state()
-        self._note_page_state(state)
-        if self._reload_if_stuck(state):
+        if self._reload_if_stuck(self._note_page_state(state)):
             state = self._detect_page_state()
             self._note_page_state(state)
         elif state == PAGE_WRONG_PAGE and self._should_return_to_chat(time.time()):
@@ -376,20 +405,24 @@ class PageLoop:
         that keeps refusing it is a bot pattern of its own.
         """
         now = time.time() if now is None else now
-        logger.info(f"[Douyin4u] returning the tab to the chat page from {self._page_detail or 'another page'}")
+        number = self._failed_returns + 1
+        self._note_repair(f"returning the tab to the chat page from {self._page_detail or 'another page'} "
+                          f"(return {number})")
+        why = ""
         try:
             self._chat.goto(self.chat_url, _NAVIGATE_TIMEOUT_MS)
             self._chat.wait(_SPA_SETTLE_MS)
             landed = self._chat.url
         except Exception as e:
-            landed = ""
-            logger.warning(f"[Douyin4u] could not return the tab to the chat page: {e}")
+            landed, why = "", f": {e}"
         if _on_chat_page(landed, self.chat_url):
+            self._failed_returns = 0
             return
+        self._failed_returns = number
         self._return_blocked_until = now + _RETURN_RETRY_SECONDS
-        logger.warning(
-            f"[Douyin4u] the tab is not back on the chat page (now {landed or 'unreadable'}); "
-            f"next attempt in {int(_RETURN_RETRY_SECONDS)}s at the earliest"
+        self._note_repair(
+            f"the tab is not on the chat page after {number} return{'s' if number > 1 else ''} "
+            f"(now {landed or 'unreadable'}{why}); next attempt in {int(_RETURN_RETRY_SECONDS)}s at the earliest"
         )
 
     def _next_tick_ms(self) -> int:
@@ -467,12 +500,16 @@ class PageLoop:
         ``starting``.
 
         A logout persists until a human fixes it, so logging it every tick
-        would bury everything else in the log within minutes.
+        would bury everything else in the log within minutes. Returns the
+        state as published: a ready page reads page_unreadable while the
+        loop's passes keep failing (_pass_failed).
         """
+        if state == PAGE_READY and self._failed_passes >= _FAILED_PASSES_UNREADABLE:
+            state, self._page_detail = PAGE_UNREADABLE, self._failing_detail
         at_ms = self._clock()
         self._reading = (state, self._page_detail, at_ms)
         if state == self._page_state and not event:
-            return
+            return state
         # Nothing about inbound tracking is reset here. Positions used to be,
         # every time the page left "ready" (even for one unreadable tick),
         # which re-baselined every fan and silently skipped whatever arrived
@@ -520,6 +557,7 @@ class PageLoop:
                 callback(state, detail or None, at_ms)
             except Exception as e:
                 logger.error(f"[Douyin4u] page-state listener {callback} failed: {e}")
+        return state
 
     # ----------------------------------------------------------- page reads
     def _note_roster(self, roster: list) -> list:
