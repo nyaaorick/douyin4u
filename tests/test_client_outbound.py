@@ -106,7 +106,6 @@ def test_every_sent_line_is_reported_to_sent_listeners(client):
     assert heard == [("fan1", "line one"), ("fan1", "line two")]
 
 
-@pytest.mark.xfail(strict=True, reason="an unconfirmed line is not announced: its bubble, when it shows, reads as another device's")
 def test_a_line_entered_but_not_confirmed_is_reported_to_sent_listeners_too(client):
     """Contract, douyin_list_messages: a ledger line for every line put on the
     page, written right after its Enter. A line whose bubble the page did not

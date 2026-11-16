@@ -479,10 +479,14 @@ class Douyin(PageLoop, InboundScanMixin):
     def add_sent_listener(self, callback: SentListener) -> None:
         """Be told of every line that reached the page, as ``(sec_uid, line)``.
 
-        Called on the page thread the moment a line is confirmed on screen,
-        before the next panel read can see it come back as the account's own
-        message -- which is what lets a host recognise that echo for what it
-        is. A listener must be quick and must not call back into the client.
+        Called on the page thread right after a line's Enter (an image's
+        click), once it is confirmed on screen or, when no bubble showed in
+        time, unconfirmed: it may be on the fan's screen. Before the next
+        panel read can see it come back as the account's own message -- which
+        is what lets a host recognise that echo for what it is. An image's
+        *line* is an ``ImageLine``. A line the page refused, or never reached
+        its Enter, is not announced. A listener must be quick and must not
+        call back into the client.
         """
         if callback not in self._sent_listeners:
             self._sent_listeners.append(callback)

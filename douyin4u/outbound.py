@@ -330,15 +330,18 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
 
         outcome = type_line(line, commit, guard=guard)
         report.finish(outcome)
+        if outcome.outcome in (LINE_SENT, LINE_UNCONFIRMED):
+            # Before the next panel read can see this bubble come back as the
+            # account's own message -- see Douyin.add_sent_listener. A line
+            # whose bubble was not seen in time may be on the fan's screen, and
+            # its bubble, when it shows, is the account's own as well.
+            notify_sent(sec_uid, line)
         if outcome.outcome != LINE_SENT:
             logger.error(
                 f"[Douyin4u] send to {sec_uid} stopped at line {position + 1} of "
                 f"{len(report.lines)} ({outcome.outcome}: {outcome.reason}): {line[:40]!r}"
             )
             break
-        # Before the next panel read can see this bubble come back as the
-        # account's own message -- see Douyin.add_sent_listener.
-        notify_sent(sec_uid, line)
 
 
 def _guard_stop(guard, when: str, line: str) -> str:
