@@ -197,6 +197,90 @@ def test_a_non_text_message_is_handed_out_with_its_type(client):
     assert msg.type == "image" and msg.is_text() is False
 
 
+# ---------------------------------------------------------------- voice notes
+def test_a_voice_note_with_its_transcript_is_handed_out_as_voice_with_the_text(client):
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panel=panel(msg_rows(1, "语音语音语音。", kind="voice")))
+
+    (msg,), trusted = drain(client)
+
+    assert (msg.type, msg.content) == ("voice", "语音语音语音。")
+    assert trusted is True and client._page.voice_converts == []
+
+
+def test_a_voice_note_without_text_is_held_and_its_transcript_asked_for_once(client):
+    """Nothing behind it goes out first, the mark stays before it, and a
+    second read inside the wait does not click 转文字 again."""
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panel=panel(msg_rows(1, "在吗"), msg_rows(2, "", kind="voice"), msg_rows(3, "听到没")))
+
+    first, trusted = drain(client)
+    second, _ = drain(client)
+
+    assert [m.content for m in first] == ["在吗"] and second == []
+    assert trusted is False
+    assert client._page.voice_converts == ["sid2"]
+    assert client._marks.seq("fan1") == 1
+
+
+def test_a_held_voice_note_goes_out_with_its_text_once_the_transcript_appears(client):
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panels=[
+        panel(msg_rows(1, "", kind="voice"), msg_rows(2, "听到没")),
+        panel(msg_rows(1, "为什么抖音可以发语音消息？", kind="voice"), msg_rows(2, "听到没")),
+    ])
+
+    held, _ = drain(client)
+    out, trusted = drain(client)
+
+    assert held == [] and trusted is True
+    assert [(m.type, m.content) for m in out] == [("voice", "为什么抖音可以发语音消息？"), ("text", "听到没")]
+    assert client._voice_waits == {}
+
+
+def test_a_voice_note_still_without_text_after_the_wait_goes_out_empty(client, caplog):
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
+    drain(client)
+    sec_uid, _since = client._voice_waits["sid1"]
+    client._voice_waits["sid1"] = (sec_uid, time.time() - 60)
+
+    with caplog.at_level(logging.WARNING):
+        (msg,), _ = drain(client)
+
+    assert (msg.type, msg.content) == ("voice", "")
+    assert any("no transcript" in r.getMessage() for r in caplog.records)
+
+
+def test_the_accounts_own_voice_note_is_transcribed_too(client):
+    """So the console mirrors what was said, not a bare "voice note"."""
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panels=[
+        panel(msg_rows(1, "", kind="voice", is_me=True)),
+        panel(msg_rows(1, "语音2。", kind="voice", is_me=True)),
+    ])
+
+    held, _ = drain(client)
+    (msg,), _ = drain(client)
+
+    assert held == [] and client._page.voice_converts == ["sid1"]
+    assert (msg.is_self, msg.content) == (True, "语音2。")
+
+
+def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(client):
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(
+        roster=[row("fan1", is_active=True, index=0), row("fan2", index=1, preview_text="新消息")],
+        panel=panel(msg_rows(1, "", kind="voice")),
+    )
+    opened = []
+    client._open_conversation = lambda index, sec_uid: opened.append(sec_uid) or True
+
+    client._scan_inbound()
+
+    assert opened == [] and client._page.voice_converts == ["sid1"]
+
+
 def test_the_roster_row_names_the_fan_on_every_message(client):
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(panel=panel(msg_rows(61, "hi")))

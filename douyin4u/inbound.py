@@ -6,7 +6,7 @@ A mixin rather than free functions because every step reads the live page
 through the client's own thread-bound ``self._page`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_page``, ``_marks``, ``_reopen_after``, ``_ids_unreadable_warned``,
-``_behind_since``, ``_msg_queue`` -- and on the client's ``_read_roster``,
+``_behind_since``, ``_voice_waits``, ``_msg_queue`` -- and on the client's ``_read_roster``,
 ``_read_panel``, ``_open_conversation`` and ``_note_roster``.
 
 What counts as *new* is decided in tracker.py, by message id; this module is
@@ -23,6 +23,11 @@ the order of operations around it:
    account's own messages are handed out too, flagged ``is_self``, because
    only the host knows which of them it sent and which a person typed on the
    real page or app.
+4. A voice note is held until its transcript is on the page: the first
+   read clicks its 转文字 and stops there, and a later read hands it out with
+   the text (``_hold_for_voice_text``). The one click per note is a person's
+   action, not a read, but it needs no conversation opened -- the note is
+   already on screen.
 
 What happens to a message after that -- who may be answered, whether it was
 already stored, whether it is too old to answer -- is the host's business.
@@ -32,8 +37,8 @@ import json
 import logging
 import time
 
-from douyin4u.dymsg import DyMsg
-from douyin4u.page_scripts import JS_SCROLL_TO_NEWEST
+from douyin4u.dymsg import TYPE_VOICE, DyMsg
+from douyin4u.page_scripts import JS_CONVERT_VOICE, JS_SCROLL_TO_NEWEST
 from douyin4u.tracker import messages_after, panel_is_behind, read_panel_messages
 
 logger = logging.getLogger(__name__)
@@ -55,6 +60,11 @@ _SCROLL_BACK_AFTER_SECONDS = 20.0
 # message as the starting point only if both reads agree on it. A list still
 # rendering must not set where a fan's history "begins".
 _BASELINE_RECHECK_MS = 800
+
+# How long a fan's voice note is held for its transcript after 转文字 was
+# clicked. Live it took about a second (2026-10-07); past this the note is
+# handed out without text rather than holding up every message behind it.
+_VOICE_TEXT_WAIT_SECONDS = 10.0
 
 
 def _preview_of(row: dict) -> tuple:
@@ -98,6 +108,10 @@ class InboundScanMixin:
         # At most one other conversation opened per tick -- a real click,
         # kept rare so this behaves like a person checking their inbox rather
         # than a script hammering the UI.
+        if active is not None and self._waiting_for_voice_text(active["sec_uid"]):
+            # Opening another conversation would take the note off screen
+            # before its transcript arrives.
+            return
         candidate = self._pick_candidate(roster, skip_sec_uid=active["sec_uid"] if active else None)
         if candidate is None:
             return
@@ -227,11 +241,67 @@ class InboundScanMixin:
 
         self._marks.rebase_if_renumbered(sec_uid, read.messages)
         new = messages_after(read.messages, self._marks.seq(sec_uid))
-        if new:
-            self._hand_out(sec_uid, row, new)
+        ready, holding = self._hold_for_voice_text(sec_uid, new)
+        if ready:
+            self._hand_out(sec_uid, row, ready)
+        if holding:
+            # Not read up to date: the conversation stays "changed" and the
+            # next pass reads it again.
+            return False
         # What was on screen has been handled; the conversation is still not
         # read up to date, so it is not remembered as such (see panel_is_behind).
         return not behind
+
+    # ----------------------------------------------------------------- voice
+    def _hold_for_voice_text(self, sec_uid: str, new: list):
+        """``(ready, holding)``: the messages that may be handed out now, and
+        whether a fan's voice note stopped the rest until its transcript is in.
+
+        Order is kept: nothing behind a held note goes out ahead of it. The
+        account's own notes are transcribed too, so the console's mirror of
+        them reads as what was said.
+        """
+        ready = []
+        for message in new:
+            if message.kind != TYPE_VOICE or message.text:
+                self._voice_waits.pop(message.server_id, None)
+                ready.append(message)
+                continue
+            first_try = self._voice_waits.get(message.server_id)
+            if first_try is None:
+                self._voice_waits[message.server_id] = (sec_uid, time.time())
+                self._convert_voice(sec_uid, message.server_id)
+                return ready, True
+            if time.time() - first_try[1] < _VOICE_TEXT_WAIT_SECONDS:
+                return ready, True
+            self._voice_waits.pop(message.server_id, None)
+            logger.warning(
+                f"[Douyin4u] no transcript for {sec_uid}'s voice note #{message.seq} after "
+                f"{int(_VOICE_TEXT_WAIT_SECONDS)}s; handing it out without text"
+            )
+            ready.append(message)
+        return ready, False
+
+    def _waiting_for_voice_text(self, sec_uid: str) -> bool:
+        now = time.time()
+        return any(
+            owner == sec_uid and now - since < _VOICE_TEXT_WAIT_SECONDS
+            for owner, since in self._voice_waits.values()
+        )
+
+    def _convert_voice(self, sec_uid: str, server_id: str):
+        """Click one voice note's 转文字 (see JS_CONVERT_VOICE). A failure is
+        only logged: the note is then handed out without text once the wait
+        is over, like any note Douyin could not transcribe."""
+        try:
+            status = json.loads(self._page.evaluate(JS_CONVERT_VOICE, server_id)).get("voice_convert")
+        except Exception as e:
+            logger.warning(f"[Douyin4u] could not ask Douyin to transcribe {sec_uid}'s voice note: {e}")
+            return
+        if status in ("clicked", "already"):
+            logger.info(f"[Douyin4u] asked Douyin to transcribe {sec_uid}'s voice note ({status})")
+        else:
+            logger.warning(f"[Douyin4u] could not click 转文字 on {sec_uid}'s voice note: {status}")
 
     def _note_behind(self, sec_uid: str, behind: bool, last_seq, shown_seq: int):
         """Warn once per episode that a fan's newest messages are off screen,

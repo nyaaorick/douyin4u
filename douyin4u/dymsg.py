@@ -15,7 +15,7 @@ Where the two platforms genuinely differ, this says more rather than less:
   recover it from MSG0.db). Every ``DyMsg`` is read off an open conversation,
   so ``peer`` is the fan's ``secUid`` in both directions.
 * **``type`` is a word, not a number.** The page classifies each bubble in the
-  browser (``text``, ``image``, ``video_share``, ...); there is no numeric
+  browser (``text``, ``voice``, ``image``, ...); there is no numeric
   type table behind it to mirror.
 * **Delivery can silently fail.** ``self_only`` marks one of the account's own
   messages that Douyin stored as visible to the sender alone -- the fan never
@@ -26,6 +26,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 TYPE_TEXT = "text"
+# A voice note. ``content`` is Douyin's own transcript (its 转文字), or empty
+# when none could be had in time (see inbound._VOICE_TEXT_WAIT_SECONDS).
+TYPE_VOICE = "voice"
 
 
 @dataclass(frozen=True)

@@ -193,6 +193,13 @@ JS_READ_PANEL = r"""
     const textEl = el.querySelector('[class*="TextMessageTexttextInnerContent"]');
     return textEl ? bubbleText(textEl) : '';
   };
+  // A voice note's transcript exists only on screen, once 转文字 has been
+  // clicked (JS_CONVERT_VOICE): the message's own `ai_audio_text` stays empty
+  // either way (checked live 2026-10-07).
+  const voiceTextOf = (el) => {
+    const textEl = el.querySelector('[class*="MessageItemAudiovoiceText"]:not([class*="Divider"])');
+    return textEl ? textEl.textContent : '';
+  };
 
   const boxes = Array.from(document.querySelectorAll('.messageMessageBoxmessageBox'))
     .map((el) => ({ el, top: el.getBoundingClientRect().top }))
@@ -203,15 +210,19 @@ JS_READ_PANEL = r"""
     const cls = String(el.className);
     const isMe = msg ? Boolean(msg.isFromMe) : /(^|\s)messageMessageBoxisFromMe(\s|$)/.test(cls);
     let kind = 'unknown';
-    if (el.querySelector('[class*="MessageItemText"]')) kind = 'text';
+    if (el.querySelector('[class*="MessageItemAudio"]')) kind = 'voice';
+    else if (el.querySelector('[class*="MessageItemText"]')) kind = 'text';
     else if (el.querySelector('[class*="MessageItemImage"]')) kind = 'image';
     const ext = (msg && msg.ext) || {};
     const created = msg ? new Date(msg.createdAt).getTime() : NaN;
+    let text = '';
+    if (kind === 'text') text = norm(textOf(msg, el));
+    else if (kind === 'voice') text = norm(voiceTextOf(el));
     return {
       index,
       kind,
       is_me: isMe,
-      text: kind === 'text' ? norm(textOf(msg, el)) : '',
+      text,
       server_id: msg ? idText(msg.serverId) : '',
       seq: msg ? longText(msg.indexInConversationV2) : '',
       created_at_ms: Number.isFinite(created) ? created : null,
@@ -255,6 +266,62 @@ JS_SCROLL_TO_NEWEST = r"""
   const before = Math.abs(scroller.scrollTop);
   scroller.scrollTop = 0;
   return JSON.stringify({ scrolled_back: true, before: before });
+}
+"""
+
+# Ask Douyin to transcribe one voice note: the bubble's own 转文字.
+#
+# The web page has no button for it; it is an item of the menu a right click
+# on the bubble opens (点赞 / 回复 / 转文字 / 撤回 / 删除). Clicking it posts
+# /aweme/v1/web/im/message/audio/recognition/ and the transcript appears under
+# the bubble about a second later, where JS_READ_PANEL reads it. That request
+# is signed by the page; calling it directly would mean forging the signature,
+# so this does what a person does instead (verified live 2026-10-07).
+#
+# Synthetic events: no real mouse moves and focus stays in the composer, so a
+# reply being typed is not interrupted. Only an item whose text is exactly
+# 转文字 is clicked, and only when there is exactly one: 撤回 and 删除 sit in
+# the same menu. Takes the message's serverId; resolves once the item was
+# clicked or the menu did not offer it.
+JS_CONVERT_VOICE = r"""
+async (serverId) => {
+  const done = (status) => JSON.stringify({ voice_convert: status });
+  const messageOf = (el) => {
+    const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+    let fiber = key ? el[key] : null;
+    for (let i = 0; i < 4 && fiber; i++) {
+      const props = fiber.memoizedProps;
+      if (props && props.message && typeof props.message === 'object') return props.message;
+      fiber = fiber.return;
+    }
+    return null;
+  };
+  const box = Array.from(document.querySelectorAll('.messageMessageBoxmessageBox')).find((el) => {
+    const msg = messageOf(el);
+    return msg && String(msg.serverId) === serverId;
+  });
+  if (!box) return done('not_on_screen');
+  if (box.querySelector('[class*="MessageItemAudiovoiceText"]:not([class*="Divider"])')) return done('already');
+  const target = box.querySelector('[class*="MessageItemAudioaudioBox"]');
+  if (!target) return done('not_voice');
+  const r = target.getBoundingClientRect();
+  target.dispatchEvent(new MouseEvent('contextmenu', {
+    bubbles: true, cancelable: true, button: 2, clientX: r.x + 10, clientY: r.y + 10,
+  }));
+  for (let waited = 0; waited <= 1500; waited += 100) {
+    const items = Array.from(document.querySelectorAll('[class*="MessageOperatePopBodydesc"]'))
+      .filter((n) => n.textContent.trim() === '转文字');
+    if (items.length === 1) {
+      const button = items[0].closest('[class*="MessageOperatePopBodybuttonItem"]') || items[0];
+      button.click();
+      return done('clicked');
+    }
+    if (items.length > 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  // Leave no menu open over the conversation.
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  return done('no_menu_item');
 }
 """
 

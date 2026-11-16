@@ -75,9 +75,17 @@ import queue
 import threading
 import time
 from typing import Callable, List, NamedTuple, Optional
-from urllib.parse import urlparse
 
-from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL, cdp_port_open, launch_debug_browser
+# Which URL is the chat page is browser.py's, because focus_chat_tab, which
+# runs off the page thread, has to answer the same question.
+from douyin4u.browser import (
+    CHAT_URL,
+    DEFAULT_CDP_URL,
+    cdp_port_open,
+    launch_debug_browser,
+)
+from douyin4u.browser import on_chat_page as _on_chat_page
+from douyin4u.browser import on_douyin_site as _on_douyin_site
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.outbound import OutboundMixin, reply_lines
@@ -86,11 +94,6 @@ from douyin4u.tracker import InboundMarks
 
 logger = logging.getLogger(__name__)
 
-_CHAT_HOST = "www.douyin.com"
-_CHAT_PATH = "/chat"
-# Any tab on a Douyin host is worth attaching to when none is on the chat
-# page: the tick then brings it to the chat page (see _return_to_chat_page).
-_DOUYIN_DOMAIN = "douyin.com"
 _DEFAULT_TICK_MIN_SECONDS = 2.0
 _DEFAULT_TICK_MAX_SECONDS = 5.0
 
@@ -230,24 +233,6 @@ class _SendCommand:
         self.done.set()
 
 
-def _on_chat_page(url: str) -> bool:
-    """Is ``url`` the main-site chat page, the only page this client drives?
-
-    Checked by URL, not only by DOM markers: the same IM components could
-    one day render elsewhere on the site, and every click here assumes the
-    chat page. The creator-center chat is deliberately *not* accepted, though
-    its markers once matched -- see the module docstring for what sending
-    from it did.
-    """
-    parsed = urlparse(url or "")
-    return parsed.hostname == _CHAT_HOST and parsed.path.rstrip("/") == _CHAT_PATH
-
-
-def _on_douyin_site(url: str) -> bool:
-    host = urlparse(url or "").hostname or ""
-    return host == _DOUYIN_DOMAIN or host.endswith("." + _DOUYIN_DOMAIN)
-
-
 def _sync_playwright():
     """Playwright's sync entry point. A function so tests can replace it."""
     from playwright.sync_api import sync_playwright
@@ -304,6 +289,9 @@ class Douyin(InboundScanMixin, OutboundMixin):
         # sec_uid -> when its open panel was first seen scrolled away from its
         # newest message this episode (see _note_behind).
         self._behind_since = {}
+        # A voice note held for its transcript: serverId -> (sec_uid,
+        # when 转文字 was clicked). See inbound._hold_for_voice_text.
+        self._voice_waits = {}
 
         # Off until the host asks, as with Wcf: a client nobody reads from
         # must not advance any fan's mark past messages it never handed out.

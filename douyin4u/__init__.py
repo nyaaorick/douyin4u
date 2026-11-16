@@ -14,7 +14,7 @@ See client.py for what the client does and why, and docs/RPA_NOTES.md for the
 page research behind it.
 """
 
-from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL
+from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL, focus_chat_tab
 from douyin4u.client import (
     PAGE_CHALLENGE,
     PAGE_CHAT_NOT_RENDERED,
@@ -33,7 +33,7 @@ from douyin4u.client import (
     Douyin,
     SendResult,
 )
-from douyin4u.dymsg import TYPE_TEXT, DyMsg
+from douyin4u.dymsg import TYPE_TEXT, TYPE_VOICE, DyMsg
 from douyin4u.humanize import SendBudget, in_quiet_hours, parse_quiet_hours
 from douyin4u.outbound import reply_lines
 from douyin4u.tracker import alnum_only
@@ -41,8 +41,8 @@ from douyin4u.tracker import alnum_only
 __version__ = "0.1.0"
 
 __all__ = [
-    "CHAT_URL", "DEFAULT_CDP_URL",
-    "Douyin", "DyMsg", "SendResult", "TYPE_TEXT",
+    "CHAT_URL", "DEFAULT_CDP_URL", "focus_chat_tab",
+    "Douyin", "DyMsg", "SendResult", "TYPE_TEXT", "TYPE_VOICE",
     "PAGE_STATES", "PAGE_READY", "PAGE_LOGGED_OUT", "PAGE_CHALLENGE", "PAGE_WRONG_PAGE",
     "PAGE_LOADING", "PAGE_CHAT_NOT_RENDERED", "PAGE_UNREADABLE",
     "STATUS_OK", "STATUS_PARTIAL", "STATUS_FAILED", "STATUS_NOT_RUNNING", "STATUS_TIMEOUT",

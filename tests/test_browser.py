@@ -8,6 +8,7 @@ executable and profile come from, and which failures are reported with a fix
 the operator can act on rather than as a bare "no browser is listening".
 """
 
+import json
 import os
 
 import pytest
@@ -154,3 +155,72 @@ def test_the_browser_outlives_this_process(launched, monkeypatch, tmp_path, edge
 
     kwargs = launched[0][1]
     assert kwargs.get("creationflags") or kwargs.get("start_new_session")
+
+
+# ------------------------------------------------------------ focus_chat_tab
+class _Answer:
+    def __init__(self, body=b""):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.fixture
+def devtools(monkeypatch):
+    """A DevTools HTTP endpoint serving ``tabs``; records every URL asked for."""
+    state = {"tabs": [], "asked": []}
+
+    def urlopen(url, timeout=None):
+        state["asked"].append(url)
+        if url.endswith("/json/list"):
+            return _Answer(json.dumps(state["tabs"]).encode("utf-8"))
+        return _Answer()
+
+    monkeypatch.setattr(browser, "cdp_port_open", lambda url: True)
+    monkeypatch.setattr(browser.urllib.request, "urlopen", urlopen)
+    return state
+
+
+def test_focus_raises_the_chat_tab_over_any_other_douyin_tab(devtools):
+    devtools["tabs"] = [
+        {"id": "a", "type": "page", "url": "https://www.douyin.com/user/self"},
+        {"id": "b", "type": "page", "url": "https://www.douyin.com/chat?isPopup=1"},
+    ]
+    assert browser.focus_chat_tab("http://127.0.0.1:9222") == (True, "")
+    assert devtools["asked"][-1] == "http://127.0.0.1:9222/json/activate/b"
+
+
+def test_focus_falls_back_to_a_douyin_tab_and_never_to_another_site(devtools):
+    devtools["tabs"] = [
+        {"id": "x", "type": "page", "url": "https://example.com/"},
+        {"id": "w", "type": "service_worker", "url": "https://www.douyin.com/chat"},
+        {"id": "a", "type": "page", "url": "https://www.douyin.com/user/self"},
+    ]
+    assert browser.focus_chat_tab("http://127.0.0.1:9222")[0] is True
+    assert devtools["asked"][-1].endswith("/json/activate/a")
+
+
+def test_focus_with_no_douyin_tab_activates_nothing_and_says_what_to_open(devtools):
+    devtools["tabs"] = [{"id": "x", "type": "page", "url": "https://example.com/"}]
+    ok, detail = browser.focus_chat_tab("http://127.0.0.1:9222")
+    assert not ok and browser.CHAT_URL in detail
+    assert not any("/json/activate/" in url for url in devtools["asked"])
+
+
+def test_focus_without_a_browser_never_dials_devtools(monkeypatch):
+    monkeypatch.setattr(browser, "cdp_port_open", lambda url: False)
+    monkeypatch.setattr(browser.urllib.request, "urlopen", lambda *a, **k: pytest.fail("dialled"))
+    ok, detail = browser.focus_chat_tab("http://127.0.0.1:9222")
+    assert not ok and "no browser is listening" in detail
+
+
+def test_focus_refuses_a_cdp_url_with_no_http_port():
+    ok, detail = browser.focus_chat_tab("ws://127.0.0.1/devtools")
+    assert not ok and "http://host:port" in detail

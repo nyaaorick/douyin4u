@@ -42,6 +42,7 @@ wants its own agent workspace to travel with the login can still say so
 explicitly through ``profile_dir``.
 """
 
+import json
 import logging
 import os
 import platform
@@ -49,7 +50,8 @@ import shutil
 import socket
 import subprocess
 import time
-from urllib.parse import urlparse
+import urllib.request
+from urllib.parse import quote, urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,15 @@ logger = logging.getLogger(__name__)
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
 
 DEFAULT_CDP_URL = "http://127.0.0.1:9222"
+
+_CHAT_HOST = "www.douyin.com"
+_CHAT_PATH = "/chat"
+_DOUYIN_DOMAIN = "douyin.com"
+
+# The DevTools HTTP endpoints answer from the browser process itself, so a
+# second is plenty; a slow answer means a browser too wedged to be worth
+# raising anyway.
+_DEVTOOLS_HTTP_TIMEOUT_SECONDS = 3.0
 
 # Long enough for a cold Edge start on a spinning disk; short enough that an
 # already-open profile (which never opens the port at all) is reported while
@@ -86,6 +97,67 @@ _MACOS_CANDIDATES = (
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 )
 _WHICH_NAMES = ("msedge", "microsoft-edge", "microsoft-edge-stable", "msedge.exe")
+
+
+def on_chat_page(url: str) -> bool:
+    """Is ``url`` the main-site chat page, the only page the client drives?
+
+    Checked by URL, not only by DOM markers: the same IM components could
+    one day render elsewhere on the site, and every click the client makes
+    assumes the chat page. The creator-center chat is deliberately *not*
+    accepted, though its markers once matched -- see client.py's module
+    docstring for what sending from it did.
+    """
+    parsed = urlparse(url or "")
+    return parsed.hostname == _CHAT_HOST and parsed.path.rstrip("/") == _CHAT_PATH
+
+
+def on_douyin_site(url: str) -> bool:
+    host = urlparse(url or "").hostname or ""
+    return host == _DOUYIN_DOMAIN or host.endswith("." + _DOUYIN_DOMAIN)
+
+
+def focus_chat_tab(cdp_url: str):
+    """Bring the browser's Douyin chat tab to the front. ``(ok, detail)``.
+
+    For a person: the logged-out, challenged or wandered-off states the client
+    reports all need a human at that tab, and finding it among the operator's
+    windows was the slow part. Goes through the browser's own DevTools HTTP
+    endpoints (``/json/list``, ``/json/activate``) rather than Playwright,
+    so it is safe from any thread and works whether or not a client is
+    attached -- a channel that stopped at a login screen is exactly when it
+    is wanted. Prefers the chat page, then any Douyin tab, like the client's
+    own attach; it never opens or navigates a tab.
+
+    Never raises: ``detail`` says what to do when nothing could be raised.
+    """
+    parsed = urlparse(cdp_url or "")
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port:
+        return False, f"the CDP URL ({cdp_url!r}) is not an http://host:port address"
+    if not cdp_port_open(cdp_url):
+        return False, f"no browser is listening at {cdp_url}; nothing to bring to the front"
+    base = f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"
+    try:
+        with urllib.request.urlopen(f"{base}/json/list", timeout=_DEVTOOLS_HTTP_TIMEOUT_SECONDS) as resp:
+            targets = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        return False, f"could not list the browser's tabs at {base}: {e}"
+
+    pages = [t for t in targets if isinstance(t, dict) and t.get("type") == "page" and t.get("id")]
+    target = next((t for t in pages if on_chat_page(t.get("url"))), None) or next(
+        (t for t in pages if on_douyin_site(t.get("url"))), None
+    )
+    if target is None:
+        return False, f"no tab in the browser at {base} is on a Douyin page; open {CHAT_URL}"
+    try:
+        with urllib.request.urlopen(
+            f"{base}/json/activate/{quote(str(target['id']), safe='')}",
+            timeout=_DEVTOOLS_HTTP_TIMEOUT_SECONDS,
+        ):
+            pass
+    except Exception as e:
+        return False, f"the browser refused to bring the Douyin tab to the front: {e}"
+    return True, ""
 
 
 def cdp_port_open(cdp_url: str) -> bool:

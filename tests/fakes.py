@@ -67,6 +67,9 @@ class FakePage:
         # Every wait asked for, in order -- how the idle wait's own shape (one
         # long sleep vs. sliced) is asserted.
         self.waits = []
+        # serverIds JS_CONVERT_VOICE was run on, and what it reports back.
+        self.voice_converts = []
+        self.voice_convert_result = "clicked"
 
     def bring_to_front(self):
         self.brought_to_front += 1
@@ -82,6 +85,9 @@ class FakePage:
 
     def evaluate(self, js, *args, **kwargs):
         self.evaluated.append(js)
+        if "voice_convert" in js:
+            self.voice_converts.append(args[0] if args else None)
+            return json.dumps({"voice_convert": self.voice_convert_result})
         if "scrolled_back" in js:
             self.scrolled_back += 1
             return json.dumps({"scrolled_back": True, "before": 1400})
