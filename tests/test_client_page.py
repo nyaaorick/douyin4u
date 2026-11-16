@@ -19,7 +19,8 @@ from douyin4u import PAGE_STATES, STATUS_OK, Douyin
 from douyin4u.browser import cdp_port_open
 from douyin4u.client import SendHandle, _on_chat_page
 from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
-from fakes import CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, reported, tracked
+from douyin4u.page.scripts import JS_DETECT_STATE
+from fakes import CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, reported, row, tracked
 
 
 def _state(**kw):
@@ -339,6 +340,39 @@ def test_a_challenge_after_one_queued_send_keeps_the_next_one_queued(client):
     assert first.result.status == STATUS_OK
     assert second.result is None and not client._commands.empty()
     assert second.cancel() is True  # never claimed: still withdrawable
+
+
+def _challenged_at_detect_read(page, nth):
+    """Put a challenge on *page* at its *nth* page-state read, and leave it."""
+    reads = []
+    evaluate = page.evaluate
+
+    def counting(js, *args, **kwargs):
+        if js is JS_DETECT_STATE:
+            reads.append(1)
+            if len(reads) == nth:
+                page.state = dict(page.state, challenge=True)
+        return evaluate(js, *args, **kwargs)
+    page.evaluate = counting
+
+
+@pytest.mark.xfail(strict=True, reason="a send stopped by a challenge before its first key fails instead of staying queued")
+def test_a_send_a_challenge_stops_before_its_first_key_stays_queued(client):
+    """The check before the send passed, then a challenge came up before the
+    first line's first key. Nothing was typed, so the contract keeps it
+    queued rather than failing it: it can still be withdrawn, and it goes out
+    once the page is ready again."""
+    page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
+    client._page = page
+    _challenged_at_detect_read(page, 2)  # 1: before the send; 2: before line 1's first key
+    command = _queue_send(client)
+
+    client._run_sends()
+
+    assert (command.result, command.started, client._commands.empty()) == (None, False, False)
+    page.state = dict(page.state, challenge=False)
+    client._run_sends()
+    assert command.result.status == STATUS_OK and page.delivered == ["你好"]
 
 
 def test_an_early_wake_sends_but_never_scans(client):
