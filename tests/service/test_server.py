@@ -232,3 +232,52 @@ def test_uvicorn_serves_the_app_on_loopback(tmp_path, channel):
 def test_a_token_that_is_not_ascii_refuses_to_start(tmp_path):
     with pytest.raises(ConfigError, match="DOUYIN4U_MCP_TOKEN"):
         load_settings({"DOUYIN4U_MCP_TOKEN": "tökén", "DOUYIN4U_DATA_DIR": str(tmp_path)})
+
+
+@pytest.mark.xfail(strict=True, reason="F-17: the gate passes every scope that is not http")
+def test_the_gate_passes_only_lifespan_and_closes_a_websocket(service):
+    app = create_app(service, manage_lifecycle=False)
+    reached, sent = [], []
+
+    async def inner(scope, receive, send):
+        reached.append(scope["type"])
+
+    app.app = inner  # what the gate hands a request to
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        sent.append(message["type"])
+
+    async def scenario():
+        await app({"type": "websocket", "path": "/mcp", "headers": [], "query_string": b""}, receive, send)
+        await app({"type": "lifespan"}, receive, send)
+
+    asyncio.run(scenario())
+    assert reached == ["lifespan"]  # no token, never routed
+    assert sent == ["websocket.close"]
+
+
+@pytest.mark.xfail(strict=True, reason="F-21(c): the log line of an INTERNAL_ERROR lacks its trace_id")
+def test_an_internal_error_is_logged_with_the_trace_id_it_returns(service, caplog):
+    from starlette.routing import Route
+
+    async def boom(request):
+        raise RuntimeError("unexpected")
+
+    app = create_app(service, extra_routes=[Route("/v1/boom", boom)], manage_lifecycle=False)
+
+    async def scenario():
+        import httpx2
+
+        # As a server would: the 500 is answered, and the app's re-raise is not the client's.
+        transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
+        async with running(app), httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1:8080",
+                                                    headers={"Authorization": f"Bearer {TOKEN}"}) as hc:
+            return await hc.get("/v1/boom")
+
+    response = asyncio.run(scenario())
+    assert response.status_code == 500 and response.json()["error"]["code"] == "INTERNAL_ERROR"
+    trace = response.json()["meta"]["trace_id"]
+    assert any(trace in r.getMessage() for r in caplog.records)

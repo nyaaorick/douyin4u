@@ -156,3 +156,12 @@ def test_page_history_records_transitions_once_each(tmp_path):
     monitor.on_page_state("logged_out", "the login dialog", NOW - 1000)
     assert [(e["state"], e["at_ms"]) for e in store.page_history(10)] == [
         ("ready", NOW - 3000), ("logged_out", NOW - 1000)]
+
+
+@pytest.mark.xfail(strict=True, reason="F-21(a): a page-history write that fails is dropped silently")
+def test_a_page_history_write_that_fails_is_logged(tmp_path, caplog):
+    store = Store(str(tmp_path / "i.sqlite3"))
+    monitor = PageMonitor(store, clock=lambda: NOW)
+    store.close()  # every write now raises
+    monitor.on_page_state("ready", None, NOW)  # never stops the page thread ...
+    assert any("page history" in r.getMessage() for r in caplog.records)  # ... but says why
