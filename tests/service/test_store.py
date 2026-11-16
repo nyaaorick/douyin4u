@@ -107,3 +107,14 @@ def test_an_image_message_gets_a_media_row_in_the_same_write(db_path):
     media = store.media(row["media_id"])
     assert media["message_id"] == row["message_id"]
     assert media["ref"]["skey"] == "00" * 32
+
+
+@pytest.mark.xfail(strict=True, reason="F-14: the last run's roster still counts as on screen")
+def test_no_row_is_on_screen_before_this_run_reads_the_roster(db_path):
+    from douyin4u.service.port import RosterRow
+
+    store = Store(db_path, clock=lambda: 5)
+    store.on_roster([RosterRow(FAN, "Fan One")])
+    store.close()
+    again = Store(db_path, clock=lambda: 6)
+    assert again.chat(FAN)["on_screen"] == 0  # a send to it is TARGET_UNVERIFIABLE until the next read
