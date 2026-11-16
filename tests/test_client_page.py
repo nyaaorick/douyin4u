@@ -491,18 +491,32 @@ class FakeDriver:
 @pytest.fixture
 def driver(monkeypatch):
     """Install a FakeDriver behind the client's Playwright entry point, and
-    replace the TCP pre-check and the browser launcher -- which would
-    otherwise dial 127.0.0.1:9222 and start a real Chrome on the test machine."""
+    replace the debug-port probe and the Chrome launcher -- which would
+    otherwise dial 127.0.0.1:9222 and start a real Chrome on the test machine.
+    ``launch`` is ``(ok, reason)``: what starting Chrome comes to."""
 
     def _install(cdp_open=True, launch=(True, ""), **kw):
         fake = FakeDriver(**kw)
         fake.started = []
         fake.launches = []
-        monkeypatch.setattr(supervisor_module, "cdp_port_open", lambda url: cdp_open)
-        monkeypatch.setattr(
-            supervisor_module, "launch_debug_browser",
-            lambda url, path, profile, **kw: (fake.launches.append((url, path, profile)), launch)[1],
-        )
+
+        class Chrome:
+            """Stands in for browser.ChromeProcess: records the launch, starts nothing."""
+
+            def __init__(self, executable, flags, profile_dir, port, first_url, **kw):
+                fake.launches.append((port, executable, profile_dir))
+
+            def start(self):
+                return "" if launch[0] else launch[1]
+
+            def wait_for_port(self, seconds=None):
+                return ""
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: cdp_open)
+        monkeypatch.setattr(supervisor_module, "ChromeProcess", Chrome)
         monkeypatch.setattr(
             supervisor_module, "_sync_playwright",
             lambda: SimpleNamespace(start=lambda: fake.started.append(1) or fake),
@@ -513,7 +527,7 @@ def driver(monkeypatch):
 
 
 def _chat_tab_browser():
-    return SimpleNamespace(contexts=[SimpleNamespace(pages=[SimpleNamespace(url=CHAT_URL)])])
+    return SimpleNamespace(contexts=[SimpleNamespace(pages=[SimpleNamespace(url=CHAT_URL, is_closed=lambda: False)])])
 
 
 def _attached(**kw):
@@ -529,7 +543,7 @@ def test_a_browser_that_is_not_listening_is_started_rather_than_refused(driver):
     dy = _attached(browser_path="/opt/chrome", profile_dir="/tmp/profile")
 
     assert dy.start() is True
-    assert fake.launches == [("http://127.0.0.1:9222", "/opt/chrome", "/tmp/profile")]
+    assert fake.launches == [(9222, "/opt/chrome", "/tmp/profile")]
     assert fake.started == [1]
     assert dy.last_error == ""
 

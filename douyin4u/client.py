@@ -18,7 +18,7 @@ through the interface ``wcferry`` made familiar:
 * ``submit_text()`` queues a reply from any thread and returns a handle;
   ``send_text()`` submits and waits for its ``SendResult``,
 * ``get_contacts()`` is the conversation roster last seen on screen,
-* ``cleanup()`` detaches without closing the operator's browser.
+* ``cleanup()`` detaches, and stops Chrome only if this client started it.
 
 It starts the browser itself but never logs in: opening a browser is
 mechanical and has one right answer, while authenticating a real account stays
@@ -78,7 +78,7 @@ import logging
 import queue
 import threading
 import time
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence
 
 from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL, valid_chat_url
 from douyin4u.humanize import parse_daily_window
@@ -233,7 +233,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
 
     def __init__(self, cdp_url: str = DEFAULT_CDP_URL, *, chat_url: str = CHAT_URL,
                  launch_browser: bool = True,
-                 browser_path: str = "", profile_dir: str = "", marks_path: Optional[str] = None,
+                 browser_path: str = "", browser_flags: Sequence[str] = (), profile_dir: str = "",
+                 marks_path: Optional[str] = None,
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
@@ -261,6 +262,14 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         ``clock`` answers the time in epoch milliseconds: the heartbeat, the
         page-state listeners' times, the repair timings. The wall clock by
         default; a test passes its own.
+
+        When nothing answers at ``cdp_url`` and ``launch_browser`` is on, the
+        client starts Chrome itself, as its child: ``browser_path`` is the
+        executable, ``browser_flags`` its flag list (the image's flags file,
+        one flag per entry), ``profile_dir`` the profile, and the port is
+        ``cdp_url``'s. Nothing is added but the profile, the port and
+        ``chat_url`` as the first tab (browser.ChromeProcess), and this
+        package reads none of them from the environment.
         """
         # The page this client drives: Douyin's chat unless a host points it
         # at another (the fake page in tests/fake_douyin/). A URL that cannot
@@ -274,10 +283,12 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._active_hours = parse_daily_window(active_hours)
         self.launch_browser = launch_browser
         self.browser_path = browser_path
+        self.browser_flags = tuple(browser_flags)
         self.profile_dir = profile_dir
         self._tick_min_seconds = tick_min_seconds
         self._tick_max_seconds = tick_max_seconds
         self._clock = clock or _wall_ms
+        self._init_supervision()
 
         self._playwright = None
         self._browser = None
@@ -377,6 +388,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
             return self._running
         self._started.clear()
         self._attached = False
+        self._stopping = self._exited = False
         self._thread = threading.Thread(target=self._main, name="Douyin4uPage", daemon=True)
         self._thread.start()
         self._started.wait()
@@ -528,18 +540,26 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         return handle.wait()
 
     def cleanup(self) -> None:
-        """Ask the page thread to stop. Deliberately touches nothing else.
+        """Ask the page thread to stop, and stop the Chrome this client started.
 
         Every Playwright object here belongs to the page thread, so closing the
         connection from the caller's thread would be the exact cross-thread use
         this client's whole design avoids. Setting the flag is the only safe
-        cross-thread action; the loop tears its own connection down on the way
-        out -- and only its connection: the operator's browser stays open.
+        cross-thread action on the page; the loop tears its own connection
+        down on the way out. A Chrome this client launched is its child and
+        ends with it, asked first so the profile is flushed (supervisor.py); a
+        browser it found already running stays open.
         """
-        self._running = False
+        self._stop_supervision()
 
     # ============================================================ page thread
     def _main(self):
+        try:
+            self._attach_and_run()
+        finally:
+            self._exit_supervision()
+
+    def _attach_and_run(self):
         try:
             attached = self._attach()
         except Exception as e:

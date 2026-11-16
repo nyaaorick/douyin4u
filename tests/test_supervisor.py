@@ -82,9 +82,8 @@ def chromes(monkeypatch):
     def answers(url, **kw):
         return bool(launches.procs) and launches.last.poll() is None
 
-    for module in (browser, supervisor_module):
-        for name in ("cdp_port_open", "debug_port_answers"):
-            monkeypatch.setattr(module, name, answers, raising=False)
+    monkeypatch.setattr(browser, "debug_port_answers", answers)
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", answers)
     return launches
 
 
@@ -108,7 +107,6 @@ def _idle_loop(dy):
 
 
 # --------------------------------------------- Chrome as a supervised child
-@pytest.mark.xfail(strict=True, reason="F12: stderr and the process handle are dropped at launch")
 def test_a_chrome_that_exits_at_launch_is_reported_with_its_exit_code_and_stderr(exe, tmp_path, chromes, driver):
     """Every failure used to read "a window already holds the profile"."""
     driver()
@@ -120,7 +118,6 @@ def test_a_chrome_that_exits_at_launch_is_reported_with_its_exit_code_and_stderr
     assert "Missing X server or $DISPLAY" in dy.last_error
 
 
-@pytest.mark.xfail(strict=True, reason="F12: the launch adds --remote-debugging-address")
 def test_the_launch_adds_only_the_profile_the_port_and_the_chat_page(exe, tmp_path, chromes, driver):
     """docker/chrome-flags: whoever launches Chrome adds these three and
     nothing else, so the browser that runs is the one the fingerprint
@@ -134,7 +131,6 @@ def test_the_launch_adds_only_the_profile_the_port_and_the_chat_page(exe, tmp_pa
                                  "--remote-debugging-port=38917", CHAT_URL]
 
 
-@pytest.mark.xfail(strict=True, reason="F12: no clean stop; the launched Chrome is left running")
 def test_stopping_the_client_stops_the_chrome_it_started(exe, tmp_path, chromes, driver):
     """A supervised child ends with its supervisor, asked first (SIGTERM), so
     the profile's databases are flushed."""
@@ -147,3 +143,77 @@ def test_stopping_the_client_stops_the_chrome_it_started(exe, tmp_path, chromes,
     dy._thread.join(5)
 
     assert chromes.last.signals == ["TERM"]
+
+
+def test_the_client_passes_the_callers_flags_to_chrome(exe, tmp_path, chromes, driver):
+    """The service reads the image's flags file; the client passes it on as
+    given, reading no environment of its own."""
+    driver()
+    flags = ["--no-first-run", "--password-store=basic", "--lang=zh-CN"]
+    dy = _client(exe, tmp_path, browser_flags=flags)
+    dy._run_loop = lambda: None
+
+    assert dy.start() is True, dy.last_error
+    assert chromes.last.args[1:4] == flags
+
+
+def test_a_forbidden_flag_starts_nothing_and_says_which(exe, tmp_path, chromes, driver):
+    fake = driver()
+    dy = _client(exe, tmp_path, browser_flags=["--no-first-run", "--no-sandbox"])
+
+    assert dy.start() is False
+    assert "--no-sandbox" in dy.last_error
+    assert chromes.procs == [] and fake.connects == 0
+
+
+def test_a_chrome_whose_port_never_answers_is_stopped_again(exe, tmp_path, chromes, driver, monkeypatch):
+    """It would hold the profile, and the next start would find it locked."""
+    driver()
+    monkeypatch.setattr(browser, "debug_port_answers", lambda url, **kw: False)
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: False)
+    monkeypatch.setattr(browser, "_PORT_WAIT_SECONDS", 0.05)
+    dy = _client(exe, tmp_path)
+
+    assert dy.start() is False
+    assert "did not answer" in dy.last_error
+    assert chromes.last.signals == ["TERM"]
+
+
+def test_stopping_a_client_whose_page_thread_already_ended_still_stops_its_chrome(exe, tmp_path, chromes, driver):
+    driver()
+    dy = _client(exe, tmp_path)
+    dy._run_loop = lambda: None
+    assert dy.start() is True
+    dy._thread.join(5)
+
+    dy.cleanup()
+
+    assert chromes.last.signals == ["TERM"]
+
+
+def test_stopping_the_client_leaves_a_browser_it_found_running_alone(tmp_path, chromes, driver, monkeypatch):
+    """The operator's browser, or one another process started: attached to,
+    never launched, never stopped."""
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: True)
+    fake = driver()
+    dy = Douyin(CDP_URL)
+    _idle_loop(dy)
+    assert dy.start() is True
+
+    dy.cleanup()
+    dy._thread.join(5)
+
+    assert chromes.procs == [] and dy._chrome is None
+    assert fake.stopped == 1  # only this process's own connection is closed
+
+
+@pytest.mark.parametrize("cdp_url", ["http://127.0.0.1", "http://127.0.0.1:99999", "http://127.0.0.1:notaport"])
+def test_a_cdp_url_with_no_port_to_start_chrome_on_is_refused_not_raised(exe, tmp_path, chromes, driver, cdp_url):
+    """start() never raises: a host keeps running, and last_error names the
+    fix instead of a bare "Port out of range 0-65535"."""
+    driver()
+    dy = Douyin(cdp_url, browser_path=exe, profile_dir=str(tmp_path / "p"))
+
+    assert dy.start() is False
+    assert "port" in dy.last_error and cdp_url in dy.last_error
+    assert chromes.procs == []

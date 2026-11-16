@@ -26,9 +26,9 @@ Two things make this narrower than "open a browser":
 2. **A profile that is already open cannot be given a debug port.** Launching
    Chrome a second time on a profile that some window already holds hands the
    command to that window and silently drops ``--remote-debugging-port``.
-   There is no error to catch -- the port simply never opens -- so that case
-   is reported by the wait below timing out, and the message says what to
-   close.
+   There is no error to catch -- the port simply never opens -- so the
+   profile's lock is read first, and a live holder refuses the launch
+   (``profile_lock_problem``).
 
 Every setting arrives as an argument -- this package reads no host
 configuration of its own -- and nothing is discovered or defaulted: a launch
@@ -457,8 +457,10 @@ class ChromeProcess:
         said = f"; it said:\n{tail}" if tail else " and wrote nothing to stderr"
         return f"Chrome (pid {self.pid}) exited with code {self.exit_code()}{said}"
 
-    def wait_for_port(self, seconds: float = _PORT_WAIT_SECONDS) -> str:
-        """``""`` once its debug port answers; else why it does not."""
+    def wait_for_port(self, seconds: Optional[float] = None) -> str:
+        """``""`` once its debug port answers (within ``_PORT_WAIT_SECONDS`` by
+        default); else why it does not."""
+        seconds = _PORT_WAIT_SECONDS if seconds is None else seconds
         deadline = time.monotonic() + seconds
         while True:
             if self.exit_code() is not None:
@@ -488,79 +490,6 @@ class ChromeProcess:
                 proc.wait(_KILL_WAIT_SECONDS)
             except subprocess.TimeoutExpired:
                 logger.error(f"[Douyin4u] Chrome (pid {self.pid}) survived SIGKILL")
-
-
-def launch_debug_browser(cdp_url: str, browser_path: str = "", profile_dir: str = "",
-                         wait_seconds: float = _PORT_WAIT_SECONDS, chat_url: str = CHAT_URL):
-    """Start the debug browser and wait for its port. ``(ok, detail)``.
-
-    ``detail`` is empty on success and otherwise names the fix, because a host
-    shows it to the operator as-is -- "no browser is listening" was accurate
-    and useless, since the operator could not tell a missing Chrome from a
-    wrong port from a profile already open in another window.
-
-    Never raises: a client that cannot start its browser still has to leave
-    the host application running.
-    """
-    port = _written_port(urlparse(cdp_url or ""))
-    if not port:
-        return False, f"the CDP URL ({cdp_url!r}) names no port to start a browser on"
-
-    exe = resolve_browser_path(browser_path)
-    if not exe:
-        named = (browser_path or "").strip()
-        why = f"{named!r} is not an executable file" if named else "no browser path is set"
-        return False, (
-            f"could not start Chrome: {why}. Set the browser path to Chrome's "
-            "full path, or start the browser yourself with "
-            f"--remote-debugging-port={port}"
-        )
-
-    profile = browser_profile_dir(profile_dir)
-    if not profile:
-        return False, (
-            "could not start Chrome: no profile folder is set. Set profile_dir to a "
-            "folder dedicated to this login, outside the installed package, "
-            "or start the browser yourself with "
-            f"--remote-debugging-port={port}"
-        )
-    try:
-        os.makedirs(profile, exist_ok=True)
-    except OSError as e:
-        return False, f"could not create the browser profile directory {profile}: {e}"
-
-    logger.info(f"[Douyin4u] starting {os.path.basename(exe)} on port {port} with profile {profile}")
-    try:
-        subprocess.Popen(
-            [
-                exe,
-                f"--remote-debugging-port={port}",
-                "--remote-debugging-address=127.0.0.1",
-                f"--user-data-dir={profile}",
-                chat_url,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            # Detached on purpose: the browser has to outlive this process so
-            # the logged-in session survives a host restart, which is the
-            # whole reason it is a long-lived profile and not a fresh one.
-            **_detach_kwargs(),
-        )
-    except Exception as e:
-        return False, f"could not start the browser at {exe}: {e}"
-
-    deadline = time.monotonic() + wait_seconds
-    while time.monotonic() < deadline:
-        if cdp_port_open(cdp_url):
-            logger.info(f"[Douyin4u] the browser is listening on port {port}")
-            return True, ""
-        time.sleep(_PORT_POLL_SECONDS)
-    return False, (
-        f"the browser was started but port {port} never opened within "
-        f"{int(wait_seconds)}s. A Chrome window already using the profile at {profile} "
-        "takes the launch over and drops the debug port -- close that window and "
-        "start again."
-    )
 
 
 def _detach_kwargs() -> dict:
