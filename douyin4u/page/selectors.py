@@ -85,6 +85,22 @@ SELECTORS = {
     },
 }
 
+# What the selector-health check looks for (scripts.JS_CHECK_SELECTORS counts
+# it, health.selector_health judges it), in the order failures are listed.
+# ``name`` is the key in SELECTORS and what a failure is called; ``fiber``,
+# when given, the fiber prop (SELECTORS["fiber"]) the matched elements must
+# carry, reported as ``fiber:<fiber>``. The ``roster`` group exists on any chat
+# page that has conversations; the ``open`` group only while one is open.
+HEALTH_CHECKS = [
+    {"name": "row", "fiber": "conversation", "group": "roster"},
+    {"name": "row_title", "fiber": None, "group": "roster"},
+    {"name": "composer_hook", "fiber": None, "group": "open"},
+    {"name": "composer", "fiber": None, "group": "open"},
+    {"name": "list_wrapper", "fiber": "cur_conversation", "group": "open"},
+    {"name": "list_scroller", "fiber": None, "group": "open"},
+    {"name": "message_box", "fiber": "message", "group": "open"},
+]
+
 # Douyin's numeric message type -> the word a message is handed out with
 # (measured 2026-11-16; 15, a stranger's hello card, and 1, a system tip, were
 # seen too). Any other number is "unknown", with its number kept.

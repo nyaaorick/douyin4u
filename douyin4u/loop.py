@@ -37,6 +37,7 @@ from douyin4u.outbound import (
     send_line,
     send_reply,
 )
+from douyin4u.page.health import STATUS_STALE, selector_health
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,10 @@ _RETURN_RETRY_SECONDS = 300.0
 _NAVIGATE_TIMEOUT_MS = 20000
 # The SPA keeps mounting after "load"; same settle time as the smoke test.
 _SPA_SETTLE_MS = 1500
+
+# A selector check that finds the page stale looks once more after this long
+# before saying so: a conversation still loading has no message list yet.
+_SELECTOR_RECHECK_MS = 1500
 
 # After a click on a roster row, the panel is polled this often until it shows
 # that conversation, for this long at most. Click-to-panel on the live page is
@@ -188,10 +193,41 @@ class PageLoop:
             self._return_to_chat_page()
             state = self._detect_page_state()
             self._note_page_state(state)
+        if state in (PAGE_READY, PAGE_CHAT_NOT_RENDERED):
+            self._check_selectors()
         if state == PAGE_READY:
             self._run_sends()
             if self._receiving:
                 self._scan_inbound()
+
+    def _check_selectors(self):
+        """Every ``selector_check_seconds``, check that the page still offers
+        what the scripts read, and publish it (``status().selector_health``).
+        Only on a chat page -- a login page offers none of it and is not
+        stale -- and read-only, like every check here. A check that finds the
+        page stale is repeated once before it is believed."""
+        if not self._selector_check_seconds or time.monotonic() < self._selector_check_due:
+            return
+        self._selector_check_due = time.monotonic() + self._selector_check_seconds
+        health = self._read_selector_health()
+        if health is not None and health.status == STATUS_STALE:
+            self._chat.wait(_SELECTOR_RECHECK_MS)
+            health = self._read_selector_health() or health
+        if health is None:
+            return
+        previous, self._selector_health = self._selector_health, health
+        if health.status == STATUS_STALE and health.failing != previous.failing:
+            logger.error(
+                f"[Douyin4u] the page no longer offers what the scripts read: {', '.join(health.failing)} "
+                "-- page/selectors.py needs updating"
+            )
+        elif previous.status == STATUS_STALE and health.status != STATUS_STALE:
+            logger.info("[Douyin4u] the page offers what the scripts read again")
+
+    def _read_selector_health(self):
+        """The check's judgement now, or None when the page could not be read."""
+        read = self._chat.check_selectors()
+        return selector_health(read.value, self._clock()) if read.ok else None
 
     def _run_sends(self):
         """Run every send queued so far, oldest first, on this thread.

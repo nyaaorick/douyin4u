@@ -106,12 +106,15 @@ from douyin4u.outbound import (
     reply_lines,
 )
 from douyin4u.page.chat_page import ChatPage
-from douyin4u.status import STATE_STARTING, Status
+from douyin4u.status import STATE_STARTING, SelectorHealth, Status
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TICK_MIN_SECONDS = 2.0
 _DEFAULT_TICK_MAX_SECONDS = 5.0
+# How often the page thread checks that the page still offers every handle the
+# scripts read (page/health.py): one read-only evaluate().
+_DEFAULT_SELECTOR_CHECK_SECONDS = 60.0
 
 # How long a browser this client just started is given to put its first tab
 # on the chat page. Only applied to a browser started here: one that was
@@ -262,7 +265,8 @@ class Douyin(PageLoop, InboundScanMixin):
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
-                 active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None):
+                 active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None,
+                 selector_check_seconds: float = _DEFAULT_SELECTOR_CHECK_SECONDS):
         """``sink`` is where read messages go and where each fan's position is
         read back from (``ingest.Sink``); a host that names one reads from
         start to stop with no switch for receiving. Without one, messages go
@@ -286,6 +290,10 @@ class Douyin(PageLoop, InboundScanMixin):
         ``clock`` answers the time in epoch milliseconds: the heartbeat, the
         page-state listeners' times, the repair timings. The wall clock by
         default; a test passes its own.
+
+        ``selector_check_seconds`` is how often the page thread checks that
+        the page still offers every hook and fiber prop the scripts read, and
+        publishes it as ``status().selector_health``; 0 never checks.
         """
         # The page this client drives: Douyin's chat unless a host points it
         # at another (the fake page in tests/fake_douyin/). A URL that cannot
@@ -303,6 +311,9 @@ class Douyin(PageLoop, InboundScanMixin):
         self._tick_min_seconds = tick_min_seconds
         self._tick_max_seconds = tick_max_seconds
         self._clock = clock or _wall_ms
+        self._selector_check_seconds = selector_check_seconds
+        self._selector_check_due = 0.0  # time.monotonic() of the next one
+        self._selector_health = SelectorHealth()
 
         self._playwright = None
         self._browser = None
@@ -429,6 +440,7 @@ class Douyin(PageLoop, InboundScanMixin):
             detail=detail or None,
             checked_at_ms=checked_at_ms,
             thread_running=self._running and thread is not None and thread.is_alive(),
+            selector_health=self._selector_health,
         )
 
     def get_status(self) -> dict:

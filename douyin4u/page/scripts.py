@@ -343,6 +343,26 @@ JS_COMPOSER_STATE = _script(r"""
   });
 """)
 
+# Count what the page offers of every handle the other scripts rely on
+# (``arg.checks``, selectors.HEALTH_CHECKS): per check how many elements match
+# its selector (`found`) and how many of those carry the fiber object it needs
+# (`read`), and how many rows are highlighted as the open conversation. Judged
+# in Python (page/health.py); read-only, like every script here.
+JS_CHECK_SELECTORS = _script(r"""
+  const found = {};
+  const read = {};
+  for (const check of arg.checks) {
+    const els = Array.from(document.querySelectorAll(S[check.name]));
+    found[check.name] = els.length;
+    if (check.fiber) read[check.name] = els.filter((el) => fiberObject(el, check.fiber)).length;
+  }
+  return JSON.stringify({
+    found,
+    read,
+    active_row: document.querySelectorAll(S.row + '.' + S.row_active_token).length,
+  });
+""")
+
 # The send-file dialog an image send opens, and what it says: `open`, its
 # title with 「发送给」 taken off (the nickname it names; null when no line of it
 # starts with that), and whether it has a button to send with. Read at the

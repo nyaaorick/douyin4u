@@ -28,6 +28,7 @@ import logging
 from typing import Any, NamedTuple
 
 from douyin4u.page.scripts import (
+    JS_CHECK_SELECTORS,
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
     JS_DETECT_STATE,
@@ -37,7 +38,7 @@ from douyin4u.page.scripts import (
     JS_SCROLL_TO_NEWEST,
     script_arg,
 )
-from douyin4u.page.selectors import SELECTORS
+from douyin4u.page.selectors import HEALTH_CHECKS, SELECTORS
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,15 @@ class ChatPage:
     def composer_state(self) -> Read:
         """What the composer holds and whether it owns the caret, a dict."""
         return self._read(JS_COMPOSER_STATE, "the composer script")
+
+    def check_selectors(self) -> Read:
+        """JS_CHECK_SELECTORS's answer, a dict: what ``health.selector_health``
+        judges."""
+        try:
+            raw = self.raw.evaluate(JS_CHECK_SELECTORS, script_arg(checks=HEALTH_CHECKS))
+            return Read(True, json.loads(raw))
+        except Exception as e:
+            return Read(False, error=str(e))
 
     def read_file_modal(self) -> Read:
         """The send-file dialog, a dict (see JS_READ_FILE_MODAL)."""
