@@ -190,10 +190,6 @@ class SendResult(NamedTuple):
     sent: int
     total: int
 
-    @property
-    def ok(self) -> bool:
-        return self.status == STATUS_OK
-
 
 class _SendCommand:
     """One ``send_text`` request, crossing from the caller's thread to the page's.

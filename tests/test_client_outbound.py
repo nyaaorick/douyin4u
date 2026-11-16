@@ -216,7 +216,6 @@ def test_send_text_waits_for_the_page_thread_and_reports_in_full(client):
     result = client.send_text("一\n二", "fan1", timeout=5)
 
     assert result == (STATUS_OK, 2, 2)
-    assert result.ok
 
 
 def test_a_send_that_stopped_partway_says_how_far_it_got(client):
