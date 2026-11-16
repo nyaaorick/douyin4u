@@ -1,0 +1,68 @@
+# douyin4u against a fake Douyin page: ROADMAP row 10's setup, and the one tests/container/test_row10.py runs.
+#
+#     docker/build.sh
+#     DOUYIN4U_VNC_PASSWORD_FILE=... DOUYIN4U_MCP_TOKEN_FILE=... \
+#         docker compose -f compose.yaml -f compose.fake.yaml up -d
+#
+# No Douyin account, no login, no network beyond the Compose one. A second container, `fakepage`, serves
+# tests/fake_douyin (the page the repo's own tests run the real page scripts against) from the stdlib server in that
+# directory, and the service drives it as if it were www.douyin.com/chat. The service is then in fake-page mode: its
+# `instructions` begin "FAKE PAGE MODE", `meta.adapter` is "simulator", and it fetches an image from the chat URL's
+# own host and port as well as from Douyin's CDN (the contract's Fake-page mode).
+#
+# Drive the page the way the tests do, through Chrome's debug port inside the service container (it is never
+# published), with the page's own test API:
+#     docker compose exec --user 1000 douyin4u /opt/venv/bin/python - <<'PY'
+#     from playwright.sync_api import sync_playwright
+#     with sync_playwright() as p:
+#         page = p.chromium.connect_over_cdp("http://127.0.0.1:38917").contexts[0].pages[0]
+#         page.evaluate("window.__fake.receive('MS4wfan1', {text: 'hello'})")
+#     PY
+#
+# What this override sets, and why:
+# - DOUYIN4U_CHAT_URL: the sidecar. Any host but www.douyin.com is fake-page mode.
+# - DOUYIN4U_ACTIVE_HOURS 00:00-23:59: a window for the whole day, so a burst or a voice note on the fake page opens
+#   its conversation at any hour. It cannot be 24 hours: a window whose ends are equal is empty, so one minute
+#   (23:59 China time) is left out.
+# - small send caps: a fake page is no reason to lift them; a runaway test stops at 100 messages.
+#
+# Never combine this with compose.tunnel.yaml to serve a fake page to the outside: the tunnel override pins the real
+# chat URL (list it last, as the tunnel file's header says), so a service behind the tunnel always drives Douyin's own
+# page and this sidecar then simply idles.
+
+services:
+  douyin4u:
+    environment:
+      DOUYIN4U_CHAT_URL: http://fakepage:8765/chat?isPopup=1
+      DOUYIN4U_ACTIVE_HOURS: "00:00-23:59"
+      DOUYIN4U_MAX_SENDS_PER_HOUR: "20"
+      DOUYIN4U_MAX_SENDS_PER_DAY: "100"
+    depends_on:
+      fakepage:
+        condition: service_healthy
+
+  fakepage:
+    # python 3.13.18 on Debian 13, index digest resolved 2026-11-16; docker/lock.env records both (FAKE_PAGE_*) and a
+    # test keeps this line equal to them. Only the standard library runs here.
+    image: python:3.13.18-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+    # 0.0.0.0 inside this container's own network namespace, so the service reaches it by name; nothing publishes it.
+    command: ["python", "/fake/server.py", "--host", "0.0.0.0", "--port", "8765"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      # The page and its server, read-only: the sidecar changes nothing in the checkout.
+      - ./tests/fake_douyin:/fake:ro
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/chat', timeout=3).read(1)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 5s
+      retries: 6
