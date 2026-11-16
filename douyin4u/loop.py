@@ -361,15 +361,21 @@ class PageLoop:
         return send_line(self._chat, text, before_enter, guard, pause=self._send_pause)
 
     def _send_pause(self, ms: int) -> None:
-        """A wait inside a send, with the conversation being sent to read in it.
+        """A wait inside a send: the heartbeat goes on, and the conversation
+        being sent to is read in it.
 
-        A fan who adds a line while a reply is typed is not left unread until
-        the reply ends (contract, Latency rules): the conversation is read
-        once per ``_FAST_READ_MS`` of the send's own waiting, and the read's
-        time comes out of the wait, so the send's timing does not change.
-        Only that conversation, and only read: the roster is not, no
-        conversation is opened, no 转文字 is clicked (a voice note waits for
-        the send to end, inbound._hold_for_voice_text), nothing is scrolled.
+        Once per ``_FAST_READ_MS`` of the send's own waiting the tab is
+        classified, as every tick classifies it, so ``status().checked_at_ms``
+        keeps moving while a long line is typed (review finding F-10: one
+        700-character line took 94 s between its two guards, and the service
+        counts a page thread 90 s without a check as hung). And a fan who
+        adds a line while a reply is typed is not left unread until the reply
+        ends (contract, Latency rules): the conversation is read in the same
+        beat. The beat's time comes out of the wait, so the send's timing
+        does not change. Only that conversation, and only read: the roster is
+        not, no conversation is opened, no 转文字 is clicked (a voice note
+        waits for the send to end, inbound._hold_for_voice_text), nothing is
+        scrolled.
 
         Never between a line's Enter and the moment its sent-listeners hear
         of it: send_line's confirmation waits plainly, and send_reply tells
@@ -379,17 +385,29 @@ class PageLoop:
         """
         remaining = int(ms)
         while remaining > 0:
-            reading = self._send_target is not None and self._receiving
-            if reading and self._send_waited >= _FAST_READ_MS:
+            sending = self._send_target is not None
+            if sending and self._send_waited >= _FAST_READ_MS:
                 self._send_waited = 0
                 started = time.monotonic()
-                self._read_while_sending(self._send_target)
+                self._beat_while_sending(self._send_target)
                 remaining -= int((time.monotonic() - started) * 1000)
                 continue
-            step = min(remaining, _FAST_READ_MS - self._send_waited) if reading else remaining
+            step = min(remaining, _FAST_READ_MS - self._send_waited) if sending else remaining
             self._chat.wait(step)
             self._send_waited += step
             remaining -= step
+
+    def _beat_while_sending(self, sec_uid: str) -> None:
+        """One beat inside a send's wait: classify the tab (the heartbeat, and
+        the open conversation the guard compares), then read *sec_uid*'s
+        panel when receiving. Read-only, and a failure is only logged: it
+        must never end the send it sits in."""
+        try:
+            self._note_page_state(self._detect_page_state())
+        except Exception as e:
+            logger.error(f"[Douyin4u] checking the page during a send failed: {e}")
+        if self._receiving:
+            self._read_while_sending(sec_uid)
 
     def _read_while_sending(self, sec_uid: str) -> None:
         """Drain *sec_uid*'s open panel, named as the last roster read named
