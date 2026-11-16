@@ -534,9 +534,9 @@ class BrowserSupervisor:
         """Close this process's Playwright connection, on the page thread."""
         try:
             if self._playwright is not None:
-                # connect_over_cdp attached to a browser it did not launch;
-                # stopping the driver closes only this process's connection,
-                # never the operator's actual browser window.
+                # Stopping the driver closes only this process's connection,
+                # never the browser: a Chrome this client started is stopped
+                # by cleanup() (_stop_chrome), and any other is left open.
                 self._playwright.stop()
         except Exception as e:
             logger.debug(f"[Douyin4u] teardown: {e}")
