@@ -37,6 +37,7 @@ from douyin4u.loop import (
 from douyin4u.dymsg import TYPE_IMAGE, TYPE_TEXT, TYPE_UNKNOWN, TYPE_VOICE, DyImage, DyMsg
 from douyin4u.humanize import SendBudget, estimate_send_ms, in_daily_window, parse_daily_window
 from douyin4u.ingest import Sink
+from douyin4u.status import Status
 from douyin4u.outbound import (
     alnum_only,
     LINE_NOT_SENT,
@@ -59,7 +60,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "CHAT_URL", "DEFAULT_CDP_URL", "focus_chat_tab",
-    "Douyin", "Sink", "DyMsg", "DyImage", "SendHandle", "SendResult", "LineOutcome",
+    "Douyin", "Sink", "Status", "DyMsg", "DyImage", "SendHandle", "SendResult", "LineOutcome",
     "TYPE_TEXT", "TYPE_VOICE", "TYPE_IMAGE", "TYPE_UNKNOWN",
     "LINE_SENT", "LINE_NOT_SENT", "LINE_UNCONFIRMED",
     "PAGE_STATES", "PAGE_READY", "PAGE_LOGGED_OUT", "PAGE_CHALLENGE", "PAGE_WRONG_PAGE",

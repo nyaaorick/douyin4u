@@ -105,6 +105,7 @@ from douyin4u.outbound import (
     reply_lines,
 )
 from douyin4u.page.chat_page import ChatPage
+from douyin4u.status import STATE_STARTING, Status
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,13 @@ _TAB_POLL_SECONDS = 0.5
 _SEND_WAIT_SLICE_SECONDS = 0.5
 
 SentListener = Callable[[str, str], None]
+# (state, detail, at_ms): see Douyin.add_page_state_listener.
+PageStateListener = Callable[[str, Optional[str], int], None]
+
+
+def _wall_ms() -> int:
+    """The default clock: epoch milliseconds."""
+    return int(time.time() * 1000)
 
 
 class SendHandle:
@@ -251,7 +259,7 @@ class Douyin(PageLoop, InboundScanMixin):
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
-                 active_hours: Optional[str] = None):
+                 active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None):
         """``sink`` is where read messages go and where each fan's position is
         read back from (``ingest.Sink``); a host that names one reads from
         start to stop with no switch for receiving. Without one, messages go
@@ -271,6 +279,10 @@ class Douyin(PageLoop, InboundScanMixin):
         note the roster cannot show (Q4). Unset: none is ever opened (fail
         closed); the roster and the open conversation are still read. A value
         that cannot be read raises ValueError here, not at 3am.
+
+        ``clock`` answers the time in epoch milliseconds: the heartbeat, the
+        page-state listeners' times, the repair timings. The wall clock by
+        default; a test passes its own.
         """
         # The page this client drives: Douyin's chat unless a host points it
         # at another (the fake page in tests/fake_douyin/). A URL that cannot
@@ -287,6 +299,7 @@ class Douyin(PageLoop, InboundScanMixin):
         self.profile_dir = profile_dir
         self._tick_min_seconds = tick_min_seconds
         self._tick_max_seconds = tick_max_seconds
+        self._clock = clock or _wall_ms
 
         self._playwright = None
         self._browser = None
@@ -307,6 +320,11 @@ class Douyin(PageLoop, InboundScanMixin):
         # What _page_state is about: where the tab went for wrong_page, the
         # read error for page_unreadable, "" otherwise.
         self._page_detail = ""
+        # The last classification as status() reports it: (state, detail,
+        # when). One tuple, replaced whole, so another thread never reads a
+        # state from one check with the detail of the next.
+        self._reading = (None, "", None)
+        self._state_listeners: List[PageStateListener] = []
         # The conversation the page had open at that same read ("" for none).
         self._open_sec_uid = ""
         # When the tab last moved off the chat page, and until when a failed
@@ -393,20 +411,44 @@ class Douyin(PageLoop, InboundScanMixin):
     def is_running(self) -> bool:
         return self._running
 
-    def get_status(self) -> dict:
-        """A live-health snapshot: ``running``, ``page_state``, ``page_detail``.
+    def status(self) -> Status:
+        """What the page side last saw, and whether it is still looking.
 
-        Reads two plain attributes the page thread maintains for its own
-        logging -- never touches the page, never blocks, safe from any
-        thread. ``page_state`` is one of ``PAGE_STATES``, or ``"starting"``
-        before the first tick has run (a host asking in the first instant
-        after startup is a real case, not an edge case worth a wrong answer).
+        Built from what the page thread published: it never touches the page,
+        never waits on the page thread, and is safe from any thread. See
+        status.py, and ``checked_at_ms`` there for telling a hung page thread
+        from a page that stays the same.
         """
-        return {
-            "running": self._running,
-            "page_state": self._page_state or "starting",
-            "page_detail": self._page_detail,
-        }
+        state, detail, checked_at_ms = self._reading
+        thread = self._thread
+        return Status(
+            state=state or STATE_STARTING,
+            detail=detail or None,
+            checked_at_ms=checked_at_ms,
+            thread_running=self._running and thread is not None and thread.is_alive(),
+        )
+
+    def get_status(self) -> dict:
+        """``status()`` as the three keys a host of the first API reads:
+        ``running``, ``page_state`` (one of ``PAGE_STATES``, or
+        ``"starting"`` before the first check), ``page_detail``."""
+        status = self.status()
+        return {"running": self._running, "page_state": status.state, "page_detail": status.detail or ""}
+
+    def add_page_state_listener(self, callback: PageStateListener) -> None:
+        """Be told of every change of what the tab shows, as ``(state,
+        detail, at_ms)``: one of ``PAGE_STATES``, what it shows for it (or
+        None), and when the page thread saw it (the client's clock).
+
+        A listener rather than part of the sink, like the sent-listeners: a
+        host with no sink (``get_msg``) can hear it too. Called on the page
+        thread at the transition, never for a check that found the same
+        state -- the MCP service's page history. A listener must be quick
+        and must not call back into the client; one that raises is logged
+        and the others still hear it.
+        """
+        if callback not in self._state_listeners:
+            self._state_listeners.append(callback)
 
     def enable_receiving_msg(self) -> bool:
         self._receiving = True

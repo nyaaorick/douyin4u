@@ -89,6 +89,20 @@ def test_the_client_attaches_to_the_configured_chat_page_and_reads_it_as_ready(a
     _until(lambda: {c["sec_uid"] for c in dy.get_contacts()} == {FAN, "MS4wfan2"}, what="the roster")
 
 
+def test_the_status_of_a_running_page_thread_is_live_and_stops_with_it(attached):
+    """The heartbeat behind evidence.observed_at moves while the thread runs,
+    and a stopped thread says so rather than keeping its last state."""
+    dy, _ = attached
+    first = _until(lambda: dy.status().checked_at_ms, what="a first check")
+    _until(lambda: (dy.status().checked_at_ms or 0) > first, what="a later check")
+    assert dy.status().thread_running is True
+
+    dy.cleanup()
+    dy._thread.join(10)
+
+    assert dy.status().thread_running is False
+
+
 def test_a_fan_message_written_after_first_sight_is_handed_out(attached):
     dy, page = attached
     dy.enable_receiving_msg()

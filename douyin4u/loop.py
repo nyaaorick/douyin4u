@@ -434,11 +434,15 @@ class PageLoop:
         return PAGE_READY
 
     def _note_page_state(self, state: str):
-        """Log a page-state change once, on the transition, by its name.
+        """Record a classification of the tab: every one is the heartbeat
+        (``status().checked_at_ms``); a change is also logged once, by its
+        name, and told to the page-state listeners.
 
         A logout persists until a human fixes it, so logging it every tick
         would bury everything else in the log within minutes.
         """
+        at_ms = self._clock()
+        self._reading = (state, self._page_detail, at_ms)
         if state == self._page_state:
             return
         # Nothing about inbound tracking is reset here. Positions used to be,
@@ -481,6 +485,11 @@ class PageLoop:
             )
         else:
             logger.error(f"{prefix} could not read the attached tab: {detail}")
+        for callback in list(self._state_listeners):
+            try:
+                callback(state, detail or None, at_ms)
+            except Exception as e:
+                logger.error(f"[Douyin4u] page-state listener {callback} failed: {e}")
 
     # ----------------------------------------------------------- page reads
     def _note_roster(self, roster: list) -> list:
