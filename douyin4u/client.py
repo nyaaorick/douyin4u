@@ -114,8 +114,10 @@ PAGE_CHALLENGE = "challenge"
 # The operator shares this browser, so clicking over to another page is normal.
 PAGE_WRONG_PAGE = "wrong_page"
 PAGE_LOADING = "loading"
-# Right URL, fully loaded, yet no roster, tabs or composer: a stuck render,
-# or Douyin changed the page and page/selectors.py needs updating.
+# Right URL, fully loaded, and no chat this client can use: no roster and no
+# composer (a stuck render), roster rows none of which can be read (Douyin
+# changed the page; page/selectors.py needs updating), or something lying
+# over the chat. _page_detail says which.
 PAGE_CHAT_NOT_RENDERED = "chat_not_rendered"
 PAGE_UNREADABLE = "page_unreadable"
 PAGE_STATES = (
@@ -785,10 +787,27 @@ class Douyin(InboundScanMixin):
             self._page_detail = url.split("?", 1)[0]
             return PAGE_WRONG_PAGE
         if state.get("chat_ready"):
-            return PAGE_READY
+            return self._ready_or_not(state)
         if state.get("ready_state") != "complete":
             return PAGE_LOADING
         return PAGE_CHAT_NOT_RENDERED
+
+    def _ready_or_not(self, state: dict) -> str:
+        """A rendered chat page is ready only if its rows can be read and
+        nothing lies over it; otherwise it is chat_not_rendered, with
+        ``_page_detail`` saying which. Neither needs a state of its own: both
+        mean "the chat is on screen, and this client cannot use it"."""
+        found, parsed = state.get("rows_found") or 0, state.get("rows_parsed") or 0
+        if found and not parsed:
+            self._page_detail = (
+                f"{found} conversation row(s) on the page and none readable: the page "
+                "changed under page/selectors.py"
+            )
+            return PAGE_CHAT_NOT_RENDERED
+        if state.get("covered"):
+            self._page_detail = "something covers the chat (a dialog, or the login screen)"
+            return PAGE_CHAT_NOT_RENDERED
+        return PAGE_READY
 
     def _note_page_state(self, state: str):
         """Log a page-state change once, on the transition, by its name.
@@ -831,6 +850,7 @@ class Douyin(InboundScanMixin):
             logger.info(f"{prefix} the chat page is still loading")
         elif state == PAGE_CHAT_NOT_RENDERED:
             logger.warning(
+                f"{prefix} {detail} -- nothing is read or sent until it clears" if detail else
                 f"{prefix} the chat page loaded but shows no conversation list, tabs "
                 "or composer -- reload the tab; if it persists, Douyin changed the "
                 "page and page/selectors.py needs updating"

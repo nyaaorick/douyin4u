@@ -184,7 +184,8 @@ def test_a_healthy_chat_page_reads_as_ready_despite_its_hidden_captcha_frame(fak
     state = run(fake_page, JS_DETECT_STATE)
 
     assert state == {"challenge": False, "logged_out": False, "chat_ready": True,
-                     "ready_state": "complete"}
+                     "ready_state": "complete", "rows_found": 3, "rows_parsed": 3,
+                     "covered": False}
 
 
 @pytest.mark.parametrize("cover, field", [
@@ -198,7 +199,6 @@ def test_a_challenge_or_a_login_screen_is_seen(fake_page, cover, field):
     assert run(fake_page, JS_DETECT_STATE)[field] is True
 
 
-@pytest.mark.xfail(strict=True, reason="red: the page-state script does not count rows read")
 def test_the_page_state_counts_rows_found_and_rows_read(fake_page):
     load(fake_page)
     healthy = run(fake_page, JS_DETECT_STATE)
@@ -209,7 +209,6 @@ def test_the_page_state_counts_rows_found_and_rows_read(fake_page):
     assert (renamed["rows_found"], renamed["rows_parsed"]) == (3, 0)
 
 
-@pytest.mark.xfail(strict=True, reason="red: nothing probes what is on top of the chat")
 def test_a_modal_of_unknown_markup_over_the_chat_reads_as_covered(fake_page):
     load(fake_page)
     assert run(fake_page, JS_DETECT_STATE)["covered"] is False
@@ -219,7 +218,6 @@ def test_a_modal_of_unknown_markup_over_the_chat_reads_as_covered(fake_page):
     assert run(fake_page, JS_DETECT_STATE)["covered"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="red: a renamed fiber prop leaves the client ready")
 def test_a_renamed_fiber_prop_is_not_ready_for_the_client(fake_page, fake_site):
     """The plan's red test for F04, on the real script: the conversation
     prop renamed by a front-end deploy."""

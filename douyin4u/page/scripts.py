@@ -373,6 +373,19 @@ JS_COMPOSER_STATE = _script(r"""
 # screen has not been seen yet. A logout it does not recognise still stops the
 # channel -- no roster and no composer reads as `chat_not_rendered` -- it is
 # just named less precisely. So is an inbox with no conversations at all.
+#
+# Two more answers keep a page the client cannot use from reading as ready:
+#
+# - `rows_found` / `rows_parsed`: roster rows on screen, and how many of them
+#   hold a readable conversation object. Rows found and none read is the page
+#   changing under the selectors (a renamed fiber prop), which otherwise
+#   leaves a "ready" client reading nothing at all.
+# - `covered`: whether something lies on top of the composer or the first
+#   row, asked with elementFromPoint at their centres, so it needs no
+#   selector for what covers them. The main site's login dialog is a modal
+#   over the chat page (measured 2026-11-16) whose markers were never
+#   recorded; a chat rendered under it would otherwise read as ready. A centre
+#   outside the viewport is not evidence of anything and does not count.
 JS_DETECT_STATE = _script(r"""
   const visible = (el) => {
     if (!el) return false;
@@ -393,10 +406,33 @@ JS_DETECT_STATE = _script(r"""
   const chatReady = document.querySelectorAll(S.row).length > 0
     || document.querySelectorAll(S.composer_hook).length > 0;
 
+  const hasLayout = (el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const rows = Array.from(document.querySelectorAll(S.row)).filter(hasLayout);
+  const rowsParsed = rows.filter((row) => fiberObject(row, 'conversation')).length;
+
+  const coveredAt = (el) => {
+    if (!el || !hasLayout(el)) return false;
+    const rect = el.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
+    const hit = document.elementFromPoint(x, y);
+    // An ancestor on top means the element lets clicks through to it
+    // (pointer-events), not that something lies over it.
+    return Boolean(hit) && !el.contains(hit) && !hit.contains(el);
+  };
+  const covered = coveredAt(document.querySelector(S.composer_hook)) || coveredAt(rows[0] || null);
+
   return JSON.stringify({
     challenge: challenge,
     logged_out: loggedOut,
     chat_ready: chatReady,
     ready_state: document.readyState,
+    rows_found: rows.length,
+    rows_parsed: rowsParsed,
+    covered: covered,
   });
 """)
