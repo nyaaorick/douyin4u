@@ -661,7 +661,7 @@ class Jobs:
             total = job["lines_total"]
             self._store.transition(job_id, ("unknown",), "locally_confirmed",
                                    {"reconciliation": rec, "lines_sent": total, "finished_ms": now,
-                                    "result": self._result(job_id, total, total)},
+                                    "result": self._result(job_id, total, total), "error": None},
                                    detail={"reconciliation": "confirmed"})
             self._next_check.pop(job_id, None)
             self._notify()

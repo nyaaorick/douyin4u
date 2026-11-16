@@ -171,6 +171,8 @@ class Store:
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
         with self._write() as db:
+            # On screen means at a roster read of this run: the last run's does not count.
+            db.execute("UPDATE chats SET on_screen = 0 WHERE on_screen = 1")
             db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('first_start_ms', ?)",
                        (str(self._clock()),))
         self._first_start_ms = int(self._scalar("SELECT value FROM meta WHERE key = 'first_start_ms'"))
@@ -368,7 +370,7 @@ class Store:
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT * FROM jobs WHERE state IN ({', '.join('?' for _ in states)}) "
-                f"ORDER BY created_ms {order}, job_id {order} LIMIT ?", (*states, limit)).fetchall()
+                f"ORDER BY rowid {order} LIMIT ?", (*states, limit)).fetchall()  # insertion order
         return [self._job_row(r) for r in rows]
 
     def recent_jobs(self, limit: int) -> List[dict]:

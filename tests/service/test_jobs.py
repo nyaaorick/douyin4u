@@ -771,7 +771,6 @@ def test_a_dead_page_thread_is_seen_while_the_index_is_not_writable(service, cha
 
 
 # ================================================================ small rules
-@pytest.mark.xfail(strict=True, reason="F-13: a job confirmed by reconciliation keeps OUTCOME_UNKNOWN")
 def test_a_job_confirmed_by_reconciliation_carries_no_error(service, channel):
     play_with(channel, lines_outcome(1, ("unconfirmed",)))
     job = submit(service, "早")["job"]
@@ -781,7 +780,6 @@ def test_a_job_confirmed_by_reconciliation_carries_no_error(service, channel):
     assert done["error"] is None  # the contract sets error for failed and unknown only
 
 
-@pytest.mark.xfail(strict=True, reason="F-11: jobs of the same millisecond run in random order")
 def test_jobs_created_in_the_same_millisecond_run_in_submission_order(tmp_path):
     settings = Settings(token="t", data_dir=str(tmp_path / "same-ms"), max_sends_per_hour=100,
                         max_sends_per_day=100)
