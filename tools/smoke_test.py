@@ -41,7 +41,6 @@ import json
 import os
 import sys
 import time
-from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -50,28 +49,10 @@ from douyin4u.browser import on_chat_page as _on_chat_page  # noqa: E402
 from douyin4u.page.chat_page import ChatPage  # noqa: E402
 from douyin4u.page.health import selector_health  # noqa: E402
 from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER, script_arg  # noqa: E402
+from douyin4u.supervisor import first_douyin_tab  # noqa: E402
 
 _ROSTER_PRINT_LIMIT = 20
 _PANEL_TAIL_LIMIT = 5
-
-
-def _find_chat_page(browser):
-    """The same tab choice as ``Douyin._first_douyin_page``: the chat tab,
-    else any Douyin tab. Not imported, since that is a method of a client
-    this script never constructs."""
-    douyin_tab = None
-    for ctx in browser.contexts:
-        for pg in ctx.pages:
-            try:
-                url = pg.url or ""
-            except Exception:
-                continue
-            if _on_chat_page(url):
-                return pg
-            host = urlparse(url).hostname or ""
-            if douyin_tab is None and (host == "douyin.com" or host.endswith(".douyin.com")):
-                douyin_tab = pg
-    return douyin_tab
 
 
 def _print_state(page) -> dict:
@@ -164,7 +145,7 @@ def main() -> int:
             print("       log into www.douyin.com by hand, then re-run this script.")
             return 1
 
-        page = _find_chat_page(browser)
+        page = first_douyin_tab(browser)
         if page is None:
             print("[FAIL] no open tab is on the chat page.")
             print(f"       Open {CHAT_URL}")

@@ -37,7 +37,7 @@ import time
 from typing import Optional
 from urllib.parse import urlparse
 
-from douyin4u.browser import ChromeProcess, debug_port_answers, on_douyin_site
+from douyin4u.browser import CHAT_URL, ChromeProcess, debug_port_answers, on_douyin_site
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.loop import _NAVIGATE_TIMEOUT_MS, _SPA_SETTLE_MS
 from douyin4u.page.chat_page import ChatPage
@@ -85,6 +85,25 @@ def _sync_playwright():
     """Playwright's sync entry point. A function so tests can replace it."""
     from playwright.sync_api import sync_playwright
     return sync_playwright()
+
+
+def first_douyin_tab(browser, chat_url: str = CHAT_URL):
+    """The tab of a Playwright *browser* on the chat page, else the first on
+    the chat page's site, else None: one pass over its tabs. The client's
+    choice when it attaches, and tools/smoke_test.py's."""
+    douyin_tab = None
+    for ctx in browser.contexts:
+        for pg in ctx.pages:
+            try:
+                url = pg.url or ""
+            except Exception as e:
+                logger.debug(f"[Douyin4u] skipping a tab whose URL could not be read: {e}")
+                continue
+            if _on_chat_page(url, chat_url):
+                return pg
+            if douyin_tab is None and on_douyin_site(url, chat_url):
+                douyin_tab = pg
+    return douyin_tab
 
 
 def _debug_port(cdp_url: str):
@@ -509,26 +528,11 @@ class BrowserSupervisor:
         """
         deadline = time.monotonic() + settle_seconds
         while True:
-            page = self._first_douyin_page()
+            page = first_douyin_tab(self._browser, self.chat_url)
             if page is not None or time.monotonic() >= deadline:
                 return page
             time.sleep(_TAB_POLL_SECONDS)
 
-    def _first_douyin_page(self):
-        """One pass over the attached browser's tabs. See _find_or_open_chat_page."""
-        douyin_tab = None
-        for ctx in self._browser.contexts:
-            for pg in ctx.pages:
-                try:
-                    url = pg.url or ""
-                except Exception as e:
-                    logger.debug(f"[Douyin4u] skipping a tab whose URL could not be read: {e}")
-                    continue
-                if _on_chat_page(url, self.chat_url):
-                    return pg
-                if douyin_tab is None and on_douyin_site(url, self.chat_url):
-                    douyin_tab = pg
-        return douyin_tab
 
     def _teardown(self):
         """Close this process's Playwright connection, on the page thread."""
