@@ -186,6 +186,23 @@ def test_fake_page_mode_banner_and_adapter(tmp_path, channel):
     assert env["meta"]["adapter"] == "simulator"
 
 
+@pytest.mark.parametrize("chat_url, fake", [
+    ("https://www.douyin.com/chat?isPopup=1", False),
+    ("https://www.douyin.com/chat", False),
+    ("https://www.douyin.com/user/self", False),
+    ("https://www.douyin.com:8443/chat", False),
+    ("https://WWW.DOUYIN.COM/chat", False),
+    ("https://douyin.com/chat", True),
+    ("https://creator.douyin.com/creator-micro/data/following/chat", True),
+    ("http://127.0.0.1:8765/chat?isPopup=1", True),
+    ("http://fakepage:8765/chat?isPopup=1", True),
+], ids=["real", "bare_path", "other_path", "other_port", "upper_case", "apex", "creator", "loopback", "sidecar"])
+def test_fake_page_mode_is_any_host_but_www_douyin_com(tmp_path, chat_url, fake):
+    """douyin-mcp.md, Configuration: "Any other host is fake-page mode" -- the
+    host decides, not the port or the path."""
+    assert Settings(token=TOKEN, data_dir=str(tmp_path), chat_url=chat_url).fake_page_mode is fake
+
+
 # ------------------------------------------------------------ diagnostics
 def test_diagnostics_add_page_history_browser_and_selector_health(service, channel):
     channel.set(state="logged_out")
