@@ -18,10 +18,11 @@ Clauses proven here (douyin-mcp.md, douyin_fetch_media):
 import asyncio
 import base64
 import hashlib
+import http.server
 import io
 import os
+import threading
 import time
-import urllib.error
 
 import pytest
 
@@ -59,9 +60,11 @@ class CDN:
         self.answers = {}
         self.delay = 0.0
         self.calls = []
+        self.caps = []
 
-    def __call__(self, url, timeout_s):
+    def __call__(self, url, timeout_s, max_bytes=None):
         self.calls.append(url)
+        self.caps.append(max_bytes)
         if self.delay:
             time.sleep(self.delay)
         answer = self.answers[url]
@@ -87,7 +90,7 @@ def image_message(service, cdn):
     """An image message whose three variants the CDN serves, encrypted."""
     key = os.urandom(32)
     original, large, thumb = picture("JPEG", (40, 30)), picture("WEBP", (20, 15)), picture("WEBP", (8, 6))
-    urls = {v: f"https://p3-sign.cdn.invalid/{v}" for v in ("original", "large", "thumbnail")}
+    urls = {v: f"https://p3-sign.douyinpic.com/{v}" for v in ("original", "large", "thumbnail")}
     cdn.answers.update({urls["original"]: seal(original, key), urls["large"]: seal(large, key),
                         urls["thumbnail"]: seal(thumb, key)})
     msg = PageMessage(server_id="img1", seq=1, is_self=False, type="image", raw_type=27,
@@ -159,14 +162,105 @@ def test_a_404_is_media_expired(service, cdn, image_message):
     assert error.code == "MEDIA_EXPIRED" and error.details == {"variant": "large"}
 
 
-def test_the_real_fetch_reports_an_http_404(monkeypatch):
-    def refuse(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+class _Origin(http.server.BaseHTTPRequestHandler):
+    """A loopback stand-in for the CDN: 404, a redirect, an oversized body."""
 
-    monkeypatch.setattr(media_module.urllib.request, "urlopen", refuse)
+    hits = []
+
+    def do_GET(self):
+        _Origin.hits.append(self.path)
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/elsewhere")
+            self.end_headers()
+        elif self.path == "/big":
+            self.send_response(200)
+            self.end_headers()  # no Content-Length: only the read can stop it
+            for _ in range(9):
+                self.wfile.write(b"\0" * (1 << 20))
+        elif self.path == "/elsewhere":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"reached")
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def origin(monkeypatch):
+    """The real http_fetch against a loopback server, its source rule widened to reach it."""
+    _Origin.hits = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Origin)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(media_module, "allowed_source", lambda url: url.startswith("http://127.0.0.1:"),
+                        raising=False)
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_real_fetch_reports_an_http_404(origin):
     with pytest.raises(media_module.FetchError) as err:
-        media_module.http_fetch("https://p3-sign.cdn.invalid/x", 1.0)
+        media_module.http_fetch(f"{origin}/gone", 2.0)
     assert err.value.status == 404
+
+
+# ----------------------------------------- where a fetch may go, and how much
+REFUSED_SOURCES = ["file:///etc/passwd", "http://p3-sign.douyinpic.com/x", "https://127.0.0.1:9222/json",
+                   "https://169.254.169.254/latest/meta-data", "https://p3-sign.douyinpic.com.evil.example/x",
+                   "https://douyinpic.com.evil.example/x", "https://evil.example/x?h=.douyinpic.com",
+                   "ftp://p3-sign.douyinpic.com/x", "https://[::1/x"]
+
+
+@pytest.mark.xfail(strict=True, reason="F-04: any URL the message carries is fetched")
+@pytest.mark.parametrize("url", REFUSED_SOURCES)
+def test_only_https_on_douyins_image_cdn_is_ever_fetched(service, cdn, image_message, url):
+    cdn.answers[url] = cdn.answers[image_message["urls"]["large"]]  # it would decrypt, were it fetched
+    image = PageImage(skey=image_message["key"].hex(), urls={"large": url})
+    (row,) = service.store.on_messages(FAN, [PageMessage(server_id="evil", seq=2, is_self=False, type="image",
+                                                         image=image)], 2)
+    error = fetch_error(service, media_id=row["media_id"])
+    assert error.code == "MEDIA_VERIFICATION_FAILED" and error.details == {"check": "source"}
+    assert cdn.calls == []  # never opened
+
+
+@pytest.mark.xfail(strict=True, reason="F-04: the real fetch opens any URL")
+def test_the_real_fetch_never_opens_a_file_url(tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"x" * 64)
+    with pytest.raises(ServiceError) as err:
+        media_module.http_fetch(f"file://{secret}", 1.0)
+    assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "source"}
+
+
+@pytest.mark.xfail(strict=True, reason="F-04: the real fetch follows redirects anywhere")
+def test_the_real_fetch_refuses_a_redirect(origin):
+    with pytest.raises(ServiceError) as err:
+        media_module.http_fetch(f"{origin}/redirect", 2.0)
+    assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "source"}
+    assert _Origin.hits == ["/redirect"]
+
+
+@pytest.mark.xfail(strict=True, reason="F-04: the real fetch buffers a body of any size")
+def test_the_real_fetch_reads_no_more_than_its_cap(origin):
+    with pytest.raises(ServiceError) as err:
+        media_module.http_fetch(f"{origin}/big", 5.0)  # 9 MiB against the 8 MiB default cap
+    assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "size"}
+
+
+@pytest.mark.xfail(strict=True, reason="F-04: the fetch has no cap")
+@pytest.mark.parametrize("variant", ["original", "large"])
+def test_a_body_over_the_cap_is_media_verification_failed(service, cdn, image_message, variant):
+    # The original may be its declared size plus the nonce and tag; any other variant 8 MiB.
+    cap = len(image_message["original"]) + 28 if variant == "original" else 8 << 20
+    cdn.answers[image_message["urls"][variant]] = b"\0" * (cap + 1)
+    error = fetch_error(service, media_id=image_message["media_id"], variant=variant)
+    assert error.code == "MEDIA_VERIFICATION_FAILED" and error.details == {"check": "size"}
+    assert cdn.caps == [cap]
 
 
 def test_an_unreachable_cdn_is_retryable_runtime_unavailable(service, cdn, image_message):
@@ -179,7 +273,7 @@ def test_the_fetch_has_a_budget_then_operation_timeout(tmp_path, channel, cdn):
     settings = Settings(token="t", data_dir=str(tmp_path / "d"), media_timeout_s=0.2)
     svc = Service(settings, channel, fetch=cdn)
     key = os.urandom(32)
-    url = "https://p3-sign.cdn.invalid/slow"
+    url = "https://p3-sign.douyinpic.com/slow"
     cdn.answers[url] = seal(picture("WEBP"), key)
     cdn.delay = 1.0
     (row,) = svc.store.on_messages(FAN, [PageMessage(server_id="i", seq=1, is_self=False, type="image",
