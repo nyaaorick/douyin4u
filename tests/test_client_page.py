@@ -638,3 +638,22 @@ def test_cdp_port_open_is_false_once_nobody_listens():
 @pytest.mark.parametrize("url", ["", "not a url", "http://127.0.0.1:notaport"])
 def test_cdp_port_open_is_false_for_a_url_it_cannot_dial(url):
     assert cdp_port_open(url) is False
+
+
+# ------------------------------------------------- no browser of its own
+def test_the_library_has_no_default_cdp_url():
+    """Fail closed: the debug port is always the caller's, never a default
+    that is the work browser's (9222)."""
+    import douyin4u
+    from douyin4u import browser
+
+    assert not hasattr(douyin4u, "DEFAULT_CDP_URL") and not hasattr(browser, "DEFAULT_CDP_URL")
+    with pytest.raises(TypeError):
+        Douyin()
+
+
+@pytest.mark.parametrize("cdp_url", ["", "   ", "127.0.0.1:38917", "ws://127.0.0.1:38917", "http://:38917"],
+                         ids=["empty", "blank", "no_scheme", "websocket", "no_host"])
+def test_a_cdp_url_that_names_no_browser_is_refused_at_construction(cdp_url):
+    with pytest.raises(ValueError, match="cdp_url"):
+        Douyin(cdp_url)
