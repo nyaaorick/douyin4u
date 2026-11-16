@@ -12,6 +12,8 @@ status read never touches the page.
 
 import logging
 
+import pytest
+
 from douyin4u import Douyin
 from douyin4u.status import Status
 from fakes import PROFILE_URL, FakePage
@@ -109,3 +111,42 @@ def test_get_status_is_the_status_under_its_first_names():
 
     assert dy.get_status() == {"running": False, "page_state": "wrong_page",
                                "page_detail": dy.status().detail}
+
+
+# ------------------------------------------------- the heartbeat during a send
+def _typing_client(receiving):
+    """A client mid-reply on a FakeSendPage whose waits move the clock: what
+    the page thread's own time looks like while it types."""
+    from fakes import FakeSendPage, RecordingSink, msg_rows, panel, row
+
+    clock = Clock()
+    page = FakeSendPage(roster=[row("fan1", index=0, is_active=True, nickname="小明")],
+                        panel=panel(msg_rows(60, "在吗")))
+    dy = Douyin(clock=clock, sink=RecordingSink({"fan1": 60}) if receiving else None)
+    dy._page = page
+    dy._note_roster(page.roster)
+    staleness = []
+    wait = page.wait_for_timeout
+
+    def wait_for_timeout(ms):
+        wait(ms)
+        clock.ms += ms
+        staleness.append(clock.ms - (dy.status().checked_at_ms or 0))
+    page.wait_for_timeout = wait_for_timeout
+    return dy, staleness
+
+
+@pytest.mark.parametrize("receiving", [True, False], ids=["with_a_sink", "receiving_off"])
+def test_the_heartbeat_keeps_beating_while_a_long_line_is_typed(receiving):
+    """Review finding F-10. The service counts a page thread whose last check
+    is more than 90 s old as hung, and a send whose page thread is hung ends
+    unknown. A 700-character line takes about 96 s to type, with no check
+    between its first key and its Enter: the heartbeat must move inside the
+    send's own waits, by a real classification of the tab."""
+    dy, staleness = _typing_client(receiving)
+
+    report = dy._send_now("fan1", "好" * 700)
+
+    assert report.sent == 1
+    assert max(staleness) <= 5_000, f"the heartbeat went {max(staleness) / 1000:.0f} s without a beat"
+    assert dy.status().state == "ready"
