@@ -5,9 +5,10 @@
 A mixin rather than free functions because every step reads the live page
 through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
-``_chat``, ``_sink``, ``_marks``, ``_reopen_after``,
-``_ids_unreadable_warned``, ``_behind_since``, ``_voice_waits`` -- and on the
-client's ``_open_conversation``, ``_note_roster`` and ``_guard``.
+``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
+``_reopen_after``, ``_ids_unreadable_warned``, ``_gap_warned``,
+``_behind_since``, ``_voice_waits``, ``_send_target`` -- and on the client's
+``_open_conversation``, ``_note_roster`` and ``_guard``.
 
 What counts as *new* is decided in ingest.py, by message id; this module is
 the order of operations around it:
@@ -295,9 +296,12 @@ class InboundScanMixin:
             if position == read.messages[-1].seq:
                 # All of it is history: the fan starts after it.
                 return self._deliver(sec_uid, [], position)
-        elif isinstance(self._sink, QueueSink):
-            self._sink.rebase_if_renumbered(sec_uid, read.messages)
-            position = self._sink.position(sec_uid)
+        else:
+            if isinstance(self._sink, QueueSink):
+                self._sink.rebase_if_renumbered(sec_uid, read.messages)
+                position = self._sink.position(sec_uid)
+            if self._gap_before(sec_uid, read.messages, position):
+                return False
         new = messages_after(read.messages, position)
         if up_to_date:
             self._forget_voice_notes_gone(sec_uid, new)
@@ -309,6 +313,25 @@ class InboundScanMixin:
             # next pass reads it again.
             return False
         return up_to_date
+
+    def _gap_before(self, sec_uid: str, messages: list, position: int) -> bool:
+        """Does the panel start past the message after *position*? Then the
+        messages between are not on screen, and nothing after them is
+        handed out: indexing past a gap would lose them for good (Q4). A
+        number missing inside what is on screen is not a gap -- the list
+        renders a contiguous stretch, so nothing it holds is off screen.
+        Warned once per conversation until it closes."""
+        if messages[0].seq <= position + 1:
+            self._gap_warned.discard(sec_uid)
+            return False
+        if sec_uid not in self._gap_warned:
+            self._gap_warned.add(sec_uid)
+            logger.warning(
+                f"[Douyin4u] {sec_uid}'s messages #{position + 1}..#{messages[0].seq - 1} are not on "
+                "screen; nothing after them is handed out until they are (scroll the conversation "
+                "up to them)"
+            )
+        return True
 
     # ----------------------------------------------------------------- voice
     def _hold_for_voice_text(self, sec_uid: str, new: list):

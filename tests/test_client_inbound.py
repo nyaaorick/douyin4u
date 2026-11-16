@@ -607,7 +607,6 @@ def test_a_conversation_read_successfully_is_not_held_off_from_its_next_open(cli
     assert "fan2" not in client._reopen_after
 
 
-@pytest.mark.xfail(strict=True, reason="S15b: a panel whose window starts past the position is read anyway")
 def test_nothing_is_indexed_past_messages_the_panel_does_not_show(client):
     """Never index past a gap: with #61..#69 off screen, handing out #70 and
     moving the position there would lose them for good."""
@@ -662,6 +661,17 @@ def test_outside_the_active_hours_the_roster_is_still_read():
 def test_active_hours_that_cannot_be_read_are_refused_at_construction(hours):
     with pytest.raises(ValueError):
         Douyin(active_hours=hours)
+
+
+def test_a_number_missing_inside_what_is_on_screen_is_not_a_gap(client):
+    """The list renders a contiguous stretch: #61 absent between #60 and
+    #62 (a recalled message) hides nothing."""
+    client._marks.advance("fan1", tracked(60))
+    client._page = FakePage(panel=panel(msg_rows(59), msg_rows(60), msg_rows(62, "还在吗")))
+
+    out, trusted = drain(client)
+
+    assert ([m.seq for m in out], trusted) == ([62], True)
 
 
 # --------------------------------------------------------- candidate picking
