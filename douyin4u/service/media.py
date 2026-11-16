@@ -21,14 +21,17 @@ Errors: a URL that answers 4xx no longer answers (signed URLs expire):
 image, or an original of another size than the message declared, or a URL
 off the CDN or a redirect (``check: "source"``), or a body over the cap
 (``check: "size"``): ``MEDIA_VERIFICATION_FAILED``. The whole fetch has 15 s,
-then ``OPERATION_TIMEOUT`` (retryable). A CDN that is unreachable or answers
-5xx is ``RUNTIME_UNAVAILABLE`` (retryable): neither expired nor tampered.
+then ``OPERATION_TIMEOUT`` (retryable); the fetch thread itself stops reading
+at that budget too. A CDN that is unreachable or answers 5xx is
+``RUNTIME_UNAVAILABLE`` (retryable): neither expired nor tampered. Fetches
+run on threads of their own (``workers``), never the loop's shared executor.
 """
 
 import asyncio
 import hashlib
 import io
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,6 +42,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from douyin4u.service.clock import new_id
 from douyin4u.service.errors import ServiceError
+from douyin4u.service.workers import Workers
 
 VARIANTS = ("original", "large", "thumbnail")
 NONCE_BYTES = 12
@@ -47,6 +51,9 @@ TAG_BYTES = 16
 CDN_HOST_SUFFIX = ".douyinpic.com"
 # The most any variant but an original of known size may be.
 MAX_FETCH_BYTES = 8 << 20
+# Fetches at once; a hung one holds its thread until its own budget ends.
+FETCH_WORKERS = 4
+_CHUNK_BYTES = 64 << 10
 _MAGIC = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"GIF8", "image/gif"))
 
 
@@ -77,24 +84,41 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def http_fetch(url: str, timeout_s: float, max_bytes: int = MAX_FETCH_BYTES) -> bytes:
-    """A plain GET with no cookies, as measured to work against the CDN; at most ``max_bytes``."""
+    """A plain GET with no cookies, as measured to work against the CDN; at most
+    ``max_bytes``, and ``TimeoutError`` once ``timeout_s`` has passed in all
+    (the socket's own timeout is per read, which a slow sender never trips)."""
     if not allowed_source(url):
         raise _unverified("source")
+    deadline = time.monotonic() + timeout_s
+    chunks, size = [], 0
     try:
         with _OPENER.open(urllib.request.Request(url), timeout=timeout_s) as response:
             declared = response.headers.get("content-length") or ""
             if declared.isdigit() and int(declared) > max_bytes:
                 raise _unverified("size")
-            data = response.read(max_bytes + 1)
+            while True:
+                if time.monotonic() > deadline:
+                    raise _Deadline()
+                chunk = response.read1(_CHUNK_BYTES)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise _unverified("size")
+                chunks.append(chunk)
+    except _Deadline:
+        raise TimeoutError("the fetch did not end within its budget") from None
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
             raise _unverified("source") from None
         raise FetchError(e.code) from None
     except (urllib.error.URLError, OSError) as e:
         raise FetchError(None, type(e).__name__) from None
-    if len(data) > max_bytes:
-        raise _unverified("size")
-    return data
+    return b"".join(chunks)
+
+
+class _Deadline(Exception):
+    """The fetch's budget ran out (kept apart from socket errors, which are OSError)."""
 
 
 def sniff(data: bytes) -> Optional[str]:
@@ -158,6 +182,7 @@ class Media:
         self._store = store
         self._timeout_s = timeout_s
         self._fetch = fetch
+        self._workers = Workers("douyin4u-media", FETCH_WORKERS, component="media_cdn")
 
     def upload(self, data: bytes, filename: str, *, directory: str, now_ms: int, ttl_s: int) -> dict:
         """Keep an uploaded image for douyin_send_media. Images the composer takes only."""
@@ -201,9 +226,8 @@ class Media:
         size = ref.get("data_size")
         cap = size + NONCE_BYTES + TAG_BYTES if variant == "original" and size is not None else MAX_FETCH_BYTES
         try:
-            blob = await asyncio.wait_for(asyncio.to_thread(self._fetch, url, self._timeout_s, cap),
-                                          self._timeout_s)
-        except asyncio.TimeoutError:
+            blob = await self._workers.run(self._timeout_s, self._fetch, url, self._timeout_s, cap)
+        except (asyncio.TimeoutError, TimeoutError):
             raise ServiceError("OPERATION_TIMEOUT", "The image fetch did not finish in time.",
                                details={"stage": "fetch", "timeout_ms": int(self._timeout_s * 1000)}) from None
         except FetchError as e:

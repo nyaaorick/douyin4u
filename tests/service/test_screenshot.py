@@ -206,7 +206,6 @@ def test_screenshot_over_mcp(service):
     assert env["ok"] is True and result.content[1].type == "image"
 
 
-@pytest.mark.xfail(strict=True, reason="F-09: the grab and the media fetch share the loop's one executor")
 def test_hung_grabs_never_starve_a_media_fetch(tmp_path, channel, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

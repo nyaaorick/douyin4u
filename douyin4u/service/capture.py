@@ -4,8 +4,8 @@
 
 douyin-mcp.md (implementer's choice, 2026-11-16): the image is the X
 display's root window, grabbed with Pillow's ``ImageGrab.grab(xdisplay=...)``
-the way wechat-heron's ``adapters/x11/screen.py`` does, on a worker thread,
-never the page thread, with no CDP connection at all. So it needs nothing of
+the way wechat-heron's ``adapters/x11/screen.py`` does, on a worker thread of
+its own (``workers``), never the page thread, with no CDP connection at all. So it needs nothing of
 the browser: it answers while a send is typing, in every page state, and
 with Chrome gone (the image is the screen without it). A display that cannot
 be reached is ``RUNTIME_UNAVAILABLE`` (``component: "display"``).
@@ -25,9 +25,12 @@ from typing import Callable, Optional
 from douyin4u.service.clock import ms_to_timestamp, new_id
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.media import Image
+from douyin4u.service.workers import Workers
 
 RETAINED_TTL_MS = 7 * 86_400_000
 GRAB_TIMEOUT_S = 10.0  # wechat-heron's deadline for any observation call
+# Grabs at once, on threads of their own: a hung X server never starves a fetch.
+GRAB_WORKERS = 2
 ARTIFACT = "screenshot.png"
 
 
@@ -66,6 +69,7 @@ class Captures:
         self._clock = clock
         self._ephemeral_ms = ephemeral_ttl_s * 1000
         self._grab = grab
+        self._workers = Workers("douyin4u-capture", GRAB_WORKERS, component="display")
 
     async def take(self, *, retain: bool) -> tuple:
         """``(Image, meta)`` of one whole-screen capture, stored for download."""
@@ -74,7 +78,7 @@ class Captures:
                                details={"component": "display", "process_state": "not_configured"})
         started = self._clock()
         try:
-            image = await asyncio.wait_for(asyncio.to_thread(grab_png, self._grab, self._display), GRAB_TIMEOUT_S)
+            image = await self._workers.run(GRAB_TIMEOUT_S, grab_png, self._grab, self._display)
         except asyncio.TimeoutError:
             raise ServiceError("OPERATION_TIMEOUT", "The screen grab did not finish in time.",
                                details={"stage": "capture", "timeout_ms": int(GRAB_TIMEOUT_S * 1000)}) from None

@@ -287,8 +287,6 @@ def test_the_fetch_has_a_budget_then_operation_timeout(tmp_path, channel, cdn):
                                                      image=PageImage(skey=key.hex(), urls={"large": url}))], 1)
 
     async def scenario():
-        # Timed inside the loop: asyncio.run itself waits for the abandoned
-        # fetch thread on its way out, a server's loop does not.
         started = time.monotonic()
         with pytest.raises(ServiceError) as err:
             await fetch_media(FetchMediaInput(media_id=row["media_id"]), ToolCtx(svc, "default"))
@@ -389,7 +387,6 @@ def test_the_media_route_answers_an_expired_url_with_410(service, cdn, image_mes
 
 
 # --------------------------------------------- the fetch's threads and budget
-@pytest.mark.xfail(strict=True, reason="F-09: the budget applies to each socket read, not the fetch")
 def test_the_real_fetch_has_one_budget_for_the_whole_body(origin):
     started = time.monotonic()
     with pytest.raises(TimeoutError):
@@ -397,7 +394,6 @@ def test_the_real_fetch_has_one_budget_for_the_whole_body(origin):
     assert time.monotonic() - started < 1.5
 
 
-@pytest.mark.xfail(strict=True, reason="F-09: a timed-out fetch keeps a thread nobody counts")
 def test_a_timed_out_fetch_holds_its_worker_and_a_call_past_the_pool_is_refused(tmp_path, channel, monkeypatch):
     monkeypatch.setattr(media_module, "FETCH_WORKERS", 2, raising=False)
     release, calls = threading.Event(), []
