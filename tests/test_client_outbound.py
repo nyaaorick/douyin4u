@@ -214,10 +214,56 @@ def test_an_emoji_only_line_is_confirmed_by_the_composer_alone(client):
     assert client._type_and_send_line("😊").outcome == LINE_SENT
 
 
+# ------------------------------------------------------- the hook before Enter
+def test_the_hook_before_enter_runs_for_each_line_before_it_goes(client):
+    page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
+    client._page = page
+    calls = []
+
+    def hook(sec_uid, index, line):
+        # Called before Enter: the line is typed and not yet on the panel.
+        calls.append((sec_uid, index, line, list(page.delivered)))
+
+    report = client._send_now("fan1", "一\n二", before_enter=hook)
+
+    assert report.sent == 2
+    assert calls == [("fan1", 0, "一", []), ("fan1", 1, "二", ["一"])]
+
+
+def test_a_line_whose_hook_raises_is_not_sent_and_the_send_stops(client):
+    """A line the caller could not record must not go: it is the one a
+    caller would later send again."""
+    page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
+    client._page = page
+
+    def hook(sec_uid, index, line):
+        raise RuntimeError("the job store is gone")
+
+    result = client._send_now("fan1", "一\n二", before_enter=hook).result()
+
+    assert (result.status, result.sent, result.reason) == (STATUS_FAILED, 0, "commit_hook_failed")
+    assert [(o.outcome, o.entered) for o in result.lines] == [(LINE_NOT_SENT, False)]
+    assert page.delivered == [] and page.composer == ""
+
+
+def test_send_text_hands_its_hook_to_the_page_thread(client):
+    client._running = True
+    seen = []
+    client._send_now = lambda sec_uid, text, before_enter=None: seen.append(before_enter) or reported(text, 1)
+
+    def hook(sec_uid, index, line):
+        pass
+
+    threading.Timer(0.05, client._run_sends).start()
+    client.send_text("你好", "fan1", timeout=5, before_enter=hook)
+
+    assert seen == [hook]
+
+
 # --------------------------------------------------------------- send_text
 def _serve(client, sent_lines, delay=0.0):
     """Run the page thread's send pass once a command is queued."""
-    client._send_now = lambda sec_uid, text: (time.sleep(delay), reported(text, sent_lines))[1]
+    client._send_now = lambda sec_uid, text, before_enter=None: (time.sleep(delay), reported(text, sent_lines))[1]
 
     def _pump():
         deadline = time.monotonic() + 5
@@ -261,7 +307,7 @@ def test_a_send_nobody_picked_up_is_withdrawn_and_never_goes_out_later(client):
     """The old queue could only warn that a timed-out send "may still go out
     once the loop recovers". A withdrawn command is skipped for certain."""
     client._running = True
-    client._send_now = lambda sec_uid, text: pytest.fail("a withdrawn send must never run")
+    client._send_now = lambda sec_uid, text, before_enter=None: pytest.fail("a withdrawn send must never run")
 
     result = client.send_text("你好", "fan1", timeout=0.05)
     client._run_sends()  # the page recovers after the caller gave up
@@ -291,7 +337,7 @@ def test_an_empty_message_or_receiver_is_refused(client, text, receiver):
 
 def test_a_send_that_raised_still_answers_its_caller(client):
     client._running = True
-    client._send_now = lambda sec_uid, text: (_ for _ in ()).throw(RuntimeError("page gone"))
+    client._send_now = lambda sec_uid, text, before_enter=None: (_ for _ in ()).throw(RuntimeError("page gone"))
     threading.Timer(0.05, client._run_sends).start()
 
     assert client.send_text("你好", "fan1", timeout=5).status == STATUS_FAILED
@@ -315,7 +361,7 @@ def test_a_client_that_stops_while_a_send_waits_answers_it(client):
 def test_several_queued_sends_go_out_in_order_in_one_pass(client):
     client._running = True
     order = []
-    client._send_now = lambda sec_uid, text: order.append(text) or reported(text, 1)
+    client._send_now = lambda sec_uid, text, before_enter=None: order.append(text) or reported(text, 1)
     results = []
     threads = [
         threading.Thread(target=lambda t=t: results.append(client.send_text(t, "fan1", timeout=5)))

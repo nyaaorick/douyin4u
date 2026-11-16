@@ -182,10 +182,11 @@ class _SendCommand:
     queue could only warn about.
     """
 
-    def __init__(self, receiver: str, text: str, total: int):
+    def __init__(self, receiver: str, text: str, total: int, before_enter=None):
         self.receiver = receiver
         self.text = text
         self.total = total
+        self.before_enter = before_enter
         self.result = None
         self.done = threading.Event()
         self._state = "pending"
@@ -396,7 +397,8 @@ class Douyin(InboundScanMixin):
         if callback not in self._sent_listeners:
             self._sent_listeners.append(callback)
 
-    def send_text(self, msg: str, receiver: str, timeout: Optional[float] = None) -> SendResult:
+    def send_text(self, msg: str, receiver: str, timeout: Optional[float] = None, *,
+                  before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendResult:
         """Type *msg* into *receiver*'s conversation, one message per line.
 
         Safe from any thread: the typing happens on the page thread, humanized
@@ -409,6 +411,13 @@ class Douyin(InboundScanMixin):
         (``STATUS_TIMEOUT``: nothing went out, and nothing will). One that is
         already typing is waited out instead: cutting it off would leave half
         a reply on the fan's screen and a composer full of the rest.
+
+        ``before_enter(receiver, index, line)`` runs on the page thread right
+        before each line's Enter: the last moment a caller can record that
+        the line is about to go (a job's commit marker), so that a crash after
+        it reads as "may have gone" rather than "never went". If it raises,
+        that line is not sent and the send stops there. It must be quick and
+        must not call back into the client.
         """
         receiver = (receiver or "").strip()
         total = len(reply_lines(msg))
@@ -417,7 +426,7 @@ class Douyin(InboundScanMixin):
         if not self._running:
             return SendResult(STATUS_NOT_RUNNING, 0, total)
 
-        command = _SendCommand(receiver, msg, total)
+        command = _SendCommand(receiver, msg, total, before_enter)
         self._commands.put(command)
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
@@ -660,19 +669,20 @@ class Douyin(InboundScanMixin):
                 continue  # withdrawn by a caller that stopped waiting
             result = SendResult(STATUS_FAILED, 0, command.total)
             try:
-                result = self._send_now(command.receiver, command.text).result()
+                result = self._send_now(command.receiver, command.text, command.before_enter).result()
             except Exception as e:
                 logger.error(f"[Douyin4u] send to {command.receiver} failed: {e}")
             finally:
                 command.finish(result)
 
-    def _send_now(self, sec_uid: str, text: str) -> SendReport:
+    def _send_now(self, sec_uid: str, text: str, before_enter=None) -> SendReport:
         """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""
         return send_reply(
             self._chat, sec_uid, text,
             open_conversation=self._open_conversation,
             type_line=self._type_and_send_line,
             notify_sent=self._notify_sent,
+            before_enter=before_enter,
         )
 
     def _type_and_send_line(self, text: str, before_enter=None) -> LineOutcome:

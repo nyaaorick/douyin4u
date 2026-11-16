@@ -101,6 +101,7 @@ REASON_COMPOSER_UNREADABLE = "composer_unreadable"
 REASON_COMPOSER_UNFOCUSED = "composer_unfocused"
 REASON_TYPING_FAILED = "typing_failed"
 REASON_READBACK_MISMATCH = "readback_mismatch"
+REASON_COMMIT_HOOK_FAILED = "commit_hook_failed"    # the caller's before_enter raised
 REASON_ENTER_FAILED = "enter_failed"                # the key press raised
 REASON_REFUSED = "refused"                          # Enter, and the composer kept the line
 REASON_CONFIRM_TIMEOUT = "confirm_timeout"          # Enter, and no new bubble
@@ -161,7 +162,7 @@ class SendReport:
 
 
 def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
-               notify_sent) -> SendReport:
+               notify_sent, before_enter=None) -> SendReport:
     """Type and send one reply, a line per message; the ``SendReport``.
 
     How many lines went out is what a host's quota should be charged for: a
@@ -169,7 +170,8 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     ``open_conversation(index, sec_uid)`` clicks a roster row and verifies it,
     ``type_line(line, before_enter)`` sends one line and answers its
     ``LineOutcome``, and ``notify_sent(sec_uid, line)`` hears of each line
-    that was sent.
+    that was sent. ``before_enter(sec_uid, index, line)``, when given, runs
+    right before each line's Enter (see Douyin.send_text).
     """
     # A multi-line reply is sent as separate messages, closer to how a
     # person chats than one message with embedded newlines (Enter sends;
@@ -223,7 +225,11 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     for position, line in enumerate(report.lines):
         if position:
             chat.wait(sample_inter_line_ms(len(line)))
-        outcome = type_line(line, None)
+        commit = None
+        if before_enter is not None:
+            def commit(index=position, line=line):
+                before_enter(sec_uid, index, line)
+        outcome = type_line(line, commit)
         report.outcomes.append(outcome)
         if outcome.outcome != LINE_SENT:
             logger.error(
@@ -300,7 +306,15 @@ def send_line(chat, text: str, before_enter=None) -> LineOutcome:
     # The beat where a person re-reads what they just wrote.
     chat.wait(sample_pre_enter_ms())
     if before_enter is not None:
-        before_enter()
+        try:
+            before_enter()
+        except Exception as e:
+            # The caller could not record that this line is about to go, so
+            # it does not go: a line sent without its record is the one the
+            # caller could later send twice.
+            logger.error(f"[Douyin4u] the hook before Enter failed, so the line was not sent: {e}")
+            clear_composer(chat)
+            return not_sent(REASON_COMMIT_HOOK_FAILED)
     try:
         chat.press("Enter")
     except Exception as e:

@@ -328,7 +328,7 @@ def test_a_ready_tick_is_resampled_rather_than_fixed(client):
 def test_a_queued_send_does_not_wait_out_the_whole_tick(client):
     client._page_state = "ready"
     client._running = True
-    client._send_now = lambda sec_uid, text: reported(text, 1)
+    client._send_now = lambda sec_uid, text, before_enter=None: reported(text, 1)
     command = _queue_send(client)
 
     client._idle(60)
@@ -343,7 +343,7 @@ def test_an_early_wake_sends_but_never_scans(client):
     client._page_state = "ready"
     client._running = True
     client._scan_inbound = lambda: pytest.fail("the idle wait must never scan")
-    client._send_now = lambda sec_uid, text: reported(text, 1)
+    client._send_now = lambda sec_uid, text, before_enter=None: reported(text, 1)
     _queue_send(client)
 
     client._idle(60)
