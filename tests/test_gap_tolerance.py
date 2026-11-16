@@ -20,7 +20,7 @@ third delivers.
 """
 
 from douyin4u import Douyin
-from fakes import ClickablePage, FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
+from fakes import CDP_URL, ClickablePage, FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
 
 FIRST_START = 1_789_000_000_000
 
@@ -100,7 +100,7 @@ def test_a_panel_scrolled_away_from_its_newest_message_is_not_a_complete_read_ei
 
 # ----------------------------------------------------------------- first sight
 def _first_start_client(**page):
-    dy = Douyin(first_start_ms=FIRST_START)
+    dy = Douyin(CDP_URL, first_start_ms=FIRST_START)
     dy.enable_receiving_msg()
     dy._page = FakePage(**page)
     return dy
@@ -154,7 +154,7 @@ def test_a_burst_longer_than_the_panels_window_is_read_in_the_end_and_clicked_op
     """The contract's reason for the rule: the panel shows #70..#88 of a
     burst that began after #60. Today nothing past the gap is ever indexed and
     the conversation is clicked open again every 60 s of the active hours."""
-    dy = Douyin()
+    dy = Douyin(CDP_URL)
     dy.enable_receiving_msg()
     dy._marks.advance("fan1", tracked(60))
     dy._active_hours = (0, 1439)

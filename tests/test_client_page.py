@@ -21,7 +21,7 @@ from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.client import SendHandle
 from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
 from douyin4u.page.scripts import JS_DETECT_STATE
-from fakes import CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, reported, row, tracked
+from fakes import CDP_URL, CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, reported, row, tracked
 
 
 def _state(**kw):
@@ -175,7 +175,7 @@ def test_a_client_pointed_at_another_chat_url_reads_that_page_as_the_chat_page(c
     """How the tests and ROADMAP row 10 drive the fake page: its URL is the
     chat page, and Douyin's own chat is then somewhere else."""
     fake = "http://127.0.0.1:8765/chat"
-    dy = Douyin(chat_url=fake)
+    dy = Douyin(CDP_URL, chat_url=fake)
     dy._page = FakePage(state=_state(chat_ready=True), url=fake)
     assert dy._detect_page_state() == "ready"
 
@@ -185,7 +185,7 @@ def test_a_client_pointed_at_another_chat_url_reads_that_page_as_the_chat_page(c
 
 def test_a_tab_is_returned_to_the_configured_chat_url(client):
     fake = "http://127.0.0.1:8765/chat"
-    dy = Douyin(chat_url=fake)
+    dy = Douyin(CDP_URL, chat_url=fake)
     dy._page = FakePage(state=_state(), url="http://127.0.0.1:8765/user/self")
 
     dy._return_to_chat_page()
@@ -196,7 +196,7 @@ def test_a_tab_is_returned_to_the_configured_chat_url(client):
 @pytest.mark.parametrize("chat_url", ["", "chat", "file:///tmp/page.html"])
 def test_a_chat_url_that_cannot_name_a_page_is_refused_at_construction(chat_url):
     with pytest.raises(ValueError):
-        Douyin(chat_url=chat_url)
+        Douyin(CDP_URL, chat_url=chat_url)
 
 
 # ------------------------------------------------- returning to the chat page
@@ -537,7 +537,7 @@ def _chat_tab_browser():
 
 
 def _attached(**kw):
-    dy = Douyin(**kw)
+    dy = Douyin(CDP_URL, **kw)
     dy._run_loop = lambda: None  # start() ends in the loop; stop at the attach
     return dy
 
@@ -549,7 +549,7 @@ def test_a_browser_that_is_not_listening_is_started_rather_than_refused(driver):
     dy = _attached(browser_path="/opt/chrome", profile_dir="/tmp/profile")
 
     assert dy.start() is True
-    assert fake.launches == [(9222, "/opt/chrome", "/tmp/profile")]
+    assert fake.launches == [(38917, "/opt/chrome", "/tmp/profile")]
     assert fake.started == [1]
     assert dy.last_error == ""
 
@@ -605,7 +605,7 @@ def test_no_douyin_tab_stops_the_driver_too(driver):
 
 def test_the_page_thread_ends_by_tearing_down_and_answering_queued_sends(driver):
     fake = driver(browser=_chat_tab_browser())
-    dy = Douyin()
+    dy = Douyin(CDP_URL)
     ended = []
     dy._tick = lambda: dy.cleanup()
     dy._idle = lambda ms: None

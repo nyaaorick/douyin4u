@@ -13,7 +13,7 @@ import pytest
 from douyin4u import Douyin
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fake_chrome import Clock
-from fakes import FakePage
+from fakes import CDP_URL, FakePage
 
 READY = {"challenge": False, "logged_out": False, "chat_ready": True, "ready_state": "complete"}
 LOADING = dict(READY, chat_ready=False, ready_state="interactive")
@@ -45,7 +45,7 @@ class ChangingPage(FakePage):
 
 
 def _client(page, clock=None):
-    dy = Douyin(clock=clock or Clock())
+    dy = Douyin(CDP_URL, clock=clock or Clock())
     dy._page = page
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
@@ -214,7 +214,7 @@ def test_a_reload_that_fails_is_told_and_the_tab_read_again():
 
 def test_nothing_to_reload_is_no_reload_available():
     """The page side cannot reload without a page thread and a tab."""
-    assert Douyin().status().reload_available is False
+    assert Douyin(CDP_URL).status().reload_available is False
 
 
 # ------------------------------------- persistent failures escalate (F28)

@@ -14,7 +14,7 @@ ledger, as a message from another device (contract, Latency rules).
 import time
 
 from douyin4u import Douyin
-from fakes import FakeSendPage, msg_rows, panel, row
+from fakes import CDP_URL, FakeSendPage, msg_rows, panel, row
 
 
 class Clock:
@@ -57,7 +57,7 @@ def _replying(**page_kw):
                         panel=panel(msg_rows(60, "在吗")), **page_kw)
     clock = Clock(page)
     sink = TimedSink(clock, {"fan1": 60})
-    dy = Douyin(sink=sink)
+    dy = Douyin(CDP_URL, sink=sink)
     dy._page = page
     dy._note_roster(page.roster)  # the last scan's roster
     return dy, page, clock, sink

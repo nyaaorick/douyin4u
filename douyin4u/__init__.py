@@ -4,7 +4,7 @@
 
     from douyin4u import Douyin
 
-    dy = Douyin("http://127.0.0.1:9222", marks_path="inbound_marks.json")
+    dy = Douyin("http://127.0.0.1:38917", marks_path="inbound_marks.json")   # the debug port is always yours
     if dy.start():
         dy.enable_receiving_msg()
         msg = dy.get_msg()                  # a DyMsg (queue.Empty after a second of nothing)
@@ -22,7 +22,7 @@ See client.py for what the client does and why, and docs/RPA_NOTES.md for the
 page research behind it.
 """
 
-from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL, focus_chat_tab
+from douyin4u.browser import CHAT_URL, focus_chat_tab
 from douyin4u.client import Douyin, SendHandle
 from douyin4u.loop import (
     PAGE_CHALLENGE,
@@ -60,7 +60,7 @@ from douyin4u.outbound import (
 __version__ = "0.1.0"
 
 __all__ = [
-    "CHAT_URL", "DEFAULT_CDP_URL", "focus_chat_tab",
+    "CHAT_URL", "focus_chat_tab",
     "Douyin", "Sink", "Status", "DyMsg", "DyImage", "SendHandle", "SendResult", "LineOutcome", "ImageLine",
     "TYPE_TEXT", "TYPE_VOICE", "TYPE_IMAGE", "TYPE_UNKNOWN",
     "LINE_SENT", "LINE_NOT_SENT", "LINE_UNCONFIRMED",

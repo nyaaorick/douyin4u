@@ -81,7 +81,7 @@ import threading
 import time
 from typing import Callable, List, Optional, Sequence
 
-from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL, valid_chat_url
+from douyin4u.browser import CHAT_URL, valid_cdp_url, valid_chat_url
 from douyin4u.humanize import parse_daily_window
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.ingest import Sink
@@ -237,7 +237,7 @@ class SendQueue:
 class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
     """One attached Douyin account. See the module docstring."""
 
-    def __init__(self, cdp_url: str = DEFAULT_CDP_URL, *, chat_url: str = CHAT_URL,
+    def __init__(self, cdp_url: str, *, chat_url: str = CHAT_URL,
                  launch_browser: bool = True,
                  browser_path: str = "", browser_flags: Sequence[str] = (), profile_dir: str = "",
                  marks_path: Optional[str] = None,
@@ -246,7 +246,11 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
                  active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None,
                  selector_check_seconds: float = _DEFAULT_SELECTOR_CHECK_SECONDS):
-        """``sink`` is where read messages go and where each fan's position is
+        """``cdp_url`` is the debug browser's address, ``http://host:port``,
+        always the caller's: there is no default (browser.py), and one that
+        names no browser raises ValueError here.
+
+        ``sink`` is where read messages go and where each fan's position is
         read back from (``ingest.Sink``); a host that names one reads from
         start to stop with no switch for receiving. Without one, messages go
         to ``get_msg``'s queue, positions to the file at ``marks_path`` (or to
@@ -288,6 +292,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # recognised its own tab would only ever report wrong_page.
         if not valid_chat_url(chat_url):
             raise ValueError(f"chat_url must be an http(s) URL with a host, got {chat_url!r}")
+        if not valid_cdp_url(cdp_url):
+            raise ValueError(f"cdp_url must be an http(s) URL with a host and a port, got {cdp_url!r}")
         self.chat_url = chat_url
         self.cdp_url = cdp_url
         self._first_start_ms = first_start_ms

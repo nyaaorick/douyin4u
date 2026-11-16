@@ -17,6 +17,7 @@ import pytest
 
 from douyin4u import STATUS_FAILED, STATUS_OK, STATUS_UNCONFIRMED, Douyin, ImageLine
 from douyin4u import outbound
+from fakes import CDP_URL
 from douyin4u.outbound import (
     LINE_NOT_SENT,
     LINE_SENT,
@@ -79,7 +80,7 @@ def dy(fake_page, fake_site, monkeypatch):
     monkeypatch.setattr(outbound, "_DIALOG_BUDGET_MS", 600)
     monkeypatch.setattr(outbound, "_CONFIRM_BUDGET_MS", 600)
     fake_page.evaluate("s => window.__fake.load(s)", SCENARIO)
-    client = Douyin(chat_url=f"{fake_site}/chat")
+    client = Douyin(CDP_URL, chat_url=f"{fake_site}/chat")
     client._page = fake_page
     client.heard = []
     client.add_sent_listener(lambda sec_uid, line: client.heard.append((sec_uid, line)))

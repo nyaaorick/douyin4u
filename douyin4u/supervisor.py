@@ -240,11 +240,10 @@ class BrowserSupervisor:
         ``""``, or why there is no browser to attach to. A Chrome that started
         and never answered is stopped again: it would hold the profile, and
         the next start would find it locked."""
-        port = _debug_port(self.cdp_url)
-        if not port:
-            return f"the CDP URL ({self.cdp_url!r}) names no port to start a browser on"
         if self._chrome is None:
-            self._chrome = ChromeProcess(self.browser_path, self.browser_flags, self.profile_dir, port,
+            # The client refuses a CDP URL without a port when it is made.
+            self._chrome = ChromeProcess(self.browser_path, self.browser_flags, self.profile_dir,
+                                         _debug_port(self.cdp_url),
                                          self.chat_url, clock=self._clock)
         detail = self._chrome.start() or self._chrome.wait_for_port()
         if detail:

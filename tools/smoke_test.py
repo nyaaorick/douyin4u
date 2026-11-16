@@ -33,7 +33,11 @@ Usage, from this repository's root (playwright is a dependency as a driver
 only; no ``playwright install`` browser download is needed, since this only
 ever attaches to a browser the operator already has open)::
 
-    python tools/smoke_test.py [--cdp-url http://127.0.0.1:9222] [--open-chat]
+    python tools/smoke_test.py --cdp-url http://127.0.0.1:<port> [--open-chat]
+
+``--cdp-url`` is required: there is no default browser to attach to, so the
+script never reaches one nobody named (9222 is where any Chrome started with
+a debug port listens, the operator's everyday browser among them).
 """
 
 import argparse
@@ -44,7 +48,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL  # noqa: E402
+from douyin4u.browser import CHAT_URL  # noqa: E402
 from douyin4u.browser import on_chat_page as _on_chat_page  # noqa: E402
 from douyin4u.page.chat_page import ChatPage  # noqa: E402
 from douyin4u.page.health import selector_health  # noqa: E402
@@ -115,15 +119,20 @@ def _print_panel(page) -> dict:
     return panel
 
 
-def main() -> int:
-    from playwright.sync_api import sync_playwright
-
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
+    parser.add_argument("--cdp-url", required=True,
+                        help="the debug browser to attach to, http://127.0.0.1:<port> (no default)")
     # Opt-in only, and to exactly one hardcoded destination -- not a general
     # "navigate anywhere" flag. See the module docstring.
     parser.add_argument("--open-chat", action="store_true")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    from playwright.sync_api import sync_playwright
+
+    args = parse_args(argv)
 
     # Windows' console defaults to cp1252, which cannot encode most Chinese
     # text -- and every nickname/message this script prints is Chinese by

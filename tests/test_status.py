@@ -16,7 +16,7 @@ import pytest
 
 from douyin4u import Douyin
 from douyin4u.status import Status
-from fakes import PROFILE_URL, FakePage
+from fakes import CDP_URL, PROFILE_URL, FakePage
 
 
 class Clock:
@@ -28,7 +28,7 @@ class Clock:
 
 
 def _client(clock, **page):
-    dy = Douyin(clock=clock)
+    dy = Douyin(CDP_URL, clock=clock)
     dy._page = FakePage(**page)
     return dy
 
@@ -38,7 +38,7 @@ def _check(dy):
 
 
 def test_before_the_first_check_the_status_is_starting_with_no_heartbeat():
-    assert Douyin().status() == Status(state="starting", detail=None, checked_at_ms=None, thread_running=False)
+    assert Douyin(CDP_URL).status() == Status(state="starting", detail=None, checked_at_ms=None, thread_running=False)
 
 
 def test_every_check_is_the_heartbeat_even_when_the_state_stays_the_same():
@@ -122,7 +122,7 @@ def _typing_client(receiving):
     clock = Clock()
     page = FakeSendPage(roster=[row("fan1", index=0, is_active=True, nickname="小明")],
                         panel=panel(msg_rows(60, "在吗")))
-    dy = Douyin(clock=clock, sink=RecordingSink({"fan1": 60}) if receiving else None)
+    dy = Douyin(CDP_URL, clock=clock, sink=RecordingSink({"fan1": 60}) if receiving else None)
     dy._page = page
     dy._note_roster(page.roster)
     staleness = []

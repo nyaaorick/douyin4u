@@ -79,7 +79,10 @@ logger = logging.getLogger(__name__)
 # and ROADMAP row 10 drive the fake page in tests/fake_douyin/.
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
 
-DEFAULT_CDP_URL = "http://127.0.0.1:9222"
+# There is no default debug port: the caller always names the browser's (the
+# service, from DOUYIN4U_CDP_PORT). A default would be 9222, where any
+# Chrome started with a debug port listens -- a developer's own work browser
+# among them -- and a client that attached there would drive it.
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -132,6 +135,14 @@ def valid_chat_url(chat_url: str) -> bool:
     """Can ``chat_url`` name a chat page: http(s), with a host?"""
     parsed = urlparse(chat_url or "")
     return parsed.scheme in _DEFAULT_PORTS and bool(parsed.hostname) and _port_of(parsed) is not None
+
+
+def valid_cdp_url(cdp_url: str) -> bool:
+    """Can ``cdp_url`` name a debug browser: http(s), a host and a written
+    port? A port is required, never the scheme's default: DevTools listens
+    on the one Chrome was started with."""
+    parsed = urlparse((cdp_url or "").strip())
+    return parsed.scheme in _DEFAULT_PORTS and bool(parsed.hostname) and bool(_written_port(parsed))
 
 
 def on_chat_page(url: str, chat_url: str = CHAT_URL) -> bool:

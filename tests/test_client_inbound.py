@@ -18,7 +18,7 @@ import douyin4u.marks as marks_module
 from douyin4u import Douyin
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
 from douyin4u.marks import InboundMarks
-from fakes import FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
+from fakes import CDP_URL, FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
 
 
 # ------------------------------------------------------------ first sight
@@ -37,7 +37,7 @@ FIRST_START = 1_789_000_000_000
 
 
 def _first_start_client(**page):
-    dy = Douyin(first_start_ms=FIRST_START)
+    dy = Douyin(CDP_URL, first_start_ms=FIRST_START)
     dy.enable_receiving_msg()
     dy._page = FakePage(**page)
     return dy
@@ -548,7 +548,7 @@ def test_every_scan_publishes_the_one_to_one_roster_as_contacts(client):
 
 def test_a_client_that_is_not_receiving_never_scans():
     """Nobody reading means no mark may move past a message."""
-    dy = Douyin()  # receiving never enabled
+    dy = Douyin(CDP_URL)  # receiving never enabled
     dy._page = FakePage()
     dy._scan_inbound = lambda: pytest.fail("must not scan while not receiving")
 
@@ -631,7 +631,7 @@ def test_with_no_active_hours_no_conversation_is_ever_opened(client):
 
 
 def test_outside_the_active_hours_a_burst_waits_and_inside_them_it_is_opened():
-    dy = Douyin(active_hours="09:00-23:00")
+    dy = Douyin(CDP_URL, active_hours="09:00-23:00")
     dy.enable_receiving_msg()
     dy._marks.advance("fan1", tracked(10))
     dy._page = FakePage(roster=[row("fan1", index=0, last_seq=15)])
@@ -648,7 +648,7 @@ def test_outside_the_active_hours_a_burst_waits_and_inside_them_it_is_opened():
 
 def test_outside_the_active_hours_the_roster_is_still_read():
     """Reading is not a click: a single message is indexed at any hour."""
-    dy = Douyin(active_hours="09:00-23:00")
+    dy = Douyin(CDP_URL, active_hours="09:00-23:00")
     dy.enable_receiving_msg()
     dy._local_minutes = lambda: 4 * 60
     dy._marks.advance("fan1", tracked(10))
@@ -662,7 +662,7 @@ def test_outside_the_active_hours_the_roster_is_still_read():
 @pytest.mark.parametrize("hours", ["9-23", "09:00", "25:00-26:00"])
 def test_active_hours_that_cannot_be_read_are_refused_at_construction(hours):
     with pytest.raises(ValueError):
-        Douyin(active_hours=hours)
+        Douyin(CDP_URL, active_hours=hours)
 
 
 def test_a_number_missing_inside_what_is_on_screen_is_not_a_gap(client):
@@ -701,7 +701,7 @@ def test_the_accounts_own_message_typed_on_another_device_is_read_from_the_roste
 
 
 def test_a_fan_never_stored_who_wrote_since_the_first_start_is_opened():
-    dy = Douyin(first_start_ms=FIRST_START)
+    dy = Douyin(CDP_URL, first_start_ms=FIRST_START)
     roster = [row("fan1", index=0, last_seq=5, last_at_ms=FIRST_START + 1)]
     assert dy._pick_candidate(roster, skip_sec_uid=None) is not None
 
@@ -762,7 +762,7 @@ def test_a_restart_does_not_reopen_a_fan_with_nothing_past_its_position(tmp_path
     restarts in one morning)."""
     path = str(tmp_path / "inbound_marks.json")
     InboundMarks(path).advance("fan1", tracked(60))
-    dy = Douyin(marks_path=path)
+    dy = Douyin(CDP_URL, marks_path=path)
 
     roster = [row("fan1", last_seq="60")]
     assert dy._pick_candidate(roster, skip_sec_uid=None) is None

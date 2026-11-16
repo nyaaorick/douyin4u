@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from douyin4u import Douyin  # noqa: E402
-from fakes import FakePage  # noqa: E402
+from fakes import CDP_URL, FakePage  # noqa: E402
 
 CHROME_ENV = "DOUYIN4U_TEST_CHROME"
 
@@ -37,7 +37,7 @@ def client():
     Marks stay in memory (no ``marks_path``), so a test never writes a file
     it did not ask for.
     """
-    dy = Douyin()
+    dy = Douyin(CDP_URL)
     dy._page = FakePage()
     dy.enable_receiving_msg()
     return dy

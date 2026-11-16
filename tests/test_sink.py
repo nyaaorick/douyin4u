@@ -11,11 +11,11 @@ scanned roster is handed over before anything on it is read.
 """
 
 from douyin4u import Douyin
-from fakes import FakePage, RecordingSink, msg_rows, panel, row
+from fakes import CDP_URL, FakePage, RecordingSink, msg_rows, panel, row
 
 
 def _client(sink, **page):
-    dy = Douyin(sink=sink)
+    dy = Douyin(CDP_URL, sink=sink)
     dy._page = FakePage(**page)
     return dy
 
@@ -78,5 +78,5 @@ def test_a_roster_the_sink_cannot_take_stops_the_scan_there():
 def test_a_client_with_a_sink_reads_without_being_asked_to():
     """The service reads from its start to its stop, with no switch for
     receiving (contract, Provider invariants)."""
-    assert Douyin(sink=RecordingSink())._receiving is True
-    assert Douyin()._receiving is False
+    assert Douyin(CDP_URL, sink=RecordingSink())._receiving is True
+    assert Douyin(CDP_URL)._receiving is False

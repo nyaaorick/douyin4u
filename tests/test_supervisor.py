@@ -285,14 +285,14 @@ def test_stopping_the_client_leaves_a_browser_it_found_running_alone(tmp_path, c
 
 
 @pytest.mark.parametrize("cdp_url", ["http://127.0.0.1", "http://127.0.0.1:99999", "http://127.0.0.1:notaport"])
-def test_a_cdp_url_with_no_port_to_start_chrome_on_is_refused_not_raised(exe, tmp_path, chromes, driver, cdp_url):
-    """start() never raises: a host keeps running, and last_error names the
-    fix instead of a bare "Port out of range 0-65535"."""
-    driver()
-    dy = Douyin(cdp_url, browser_path=exe, profile_dir=str(tmp_path / "p"))
+def test_a_cdp_url_with_no_port_to_start_chrome_on_is_refused_before_anything_starts(exe, tmp_path, chromes, cdp_url):
+    """Refused where the client is made, like a chat URL that names no page,
+    with the fix named instead of a bare "Port out of range 0-65535": no
+    Chrome is started on a port nobody gave."""
+    with pytest.raises(ValueError, match="port") as refused:
+        Douyin(cdp_url, browser_path=exe, profile_dir=str(tmp_path / "p"))
 
-    assert dy.start() is False
-    assert "port" in dy.last_error and cdp_url in dy.last_error
+    assert cdp_url in str(refused.value)
     assert chromes.procs == []
 
 

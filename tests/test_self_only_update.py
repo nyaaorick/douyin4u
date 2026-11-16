@@ -13,7 +13,7 @@ in place by its id (``ingest.Sink``).
 """
 
 from douyin4u import Douyin
-from fakes import FakePage, RecordingSink, msg_rows, panel, row
+from fakes import CDP_URL, FakePage, RecordingSink, msg_rows, panel, row
 
 
 class RecordingMessagesSink(RecordingSink):
@@ -40,7 +40,7 @@ def _own(seq, text="好的"):
 
 
 def _client(sink, *messages, **page):
-    dy = Douyin(sink=sink)
+    dy = Douyin(CDP_URL, sink=sink)
     dy._page = FakePage(panel=panel(*messages), **page)
     return dy
 
@@ -129,7 +129,7 @@ def test_a_flip_in_a_conversation_that_is_not_open_is_read_from_the_roster_with_
     """The newest message of a conversation is on the roster whether or not
     it is open: after a reply the creator's tab often moves on."""
     sink = RecordingMessagesSink({"fan2": 69})
-    dy = Douyin(sink=sink)
+    dy = Douyin(CDP_URL, sink=sink)
     dy._open_conversation = lambda index, sec_uid: (_ for _ in ()).throw(AssertionError("no click"))
     sent = row("fan2", index=1, last_seq=70, last_is_me=True, last_text="好的")
     dy._page = FakePage(roster=[row("fan1", index=0, is_active=True), sent])

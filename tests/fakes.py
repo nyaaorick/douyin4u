@@ -21,6 +21,10 @@ from douyin4u.page.scripts import (
 from douyin4u.ingest import PanelMessage
 
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
+# The debug port a test client names: the image's, never 9222 (the work
+# browser's, which the never_port_9222 guard keeps every test away from).
+# Nothing a test starts listens on it, and a test that dials it says so.
+CDP_URL = "http://127.0.0.1:38917"
 SHORT = "short1"
 # Another page on the same site, where the operator may have clicked the tab to.
 PROFILE_URL = "https://www.douyin.com/user/self"
