@@ -50,6 +50,11 @@ HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
 MAX_ATTEMPTS = 1  # a failed step is reported, not retried behind the caller's back
 _POLL_S = 0.1
+# A started send whose page thread is gone (stopped, or hung past the
+# heartbeat limit) for this long will never report: it ends unknown.
+PAGE_GONE_GRACE_MS = 10_000
+# After the page side gave a send back unstarted, before handing it again.
+HAND_BACK_PAUSE_S = 1.0
 
 # A line the page thread could not send, before its Enter: the job's error.
 _NOT_SENT = {
@@ -143,15 +148,20 @@ class Jobs:
     def recover(self) -> None:
         """At start, before the executor: a job ``running`` may have sent lines."""
         for job in self._store.jobs_in(("running",)):
-            seen = sum(1 for r in self._store.sent_lines_of(job["job_id"])
-                       if r["confirmed"] or r["matched_message_id"])
-            details = {"cause": "executor_interrupted", "lines_sent": seen, "lines_total": job["lines_total"]}
-            self._store.transition(job["job_id"], ("running",), "unknown",
-                                   {"error": _error("OUTCOME_UNKNOWN", details), "lines_sent": seen,
-                                    "reconciliation": self._pending()}, detail={"cause": "executor_interrupted"})
+            self._interrupted(job)
         for job in self._store.jobs_in(("unknown",)):
             if (job["reconciliation"] or {}).get("status") == "pending":
                 self._next_check[job["job_id"]] = self._clock()
+
+    def _interrupted(self, job: dict) -> None:
+        """A send that will never report: ``unknown``, ``executor_interrupted``, to reconcile."""
+        seen = sum(1 for r in self._store.sent_lines_of(job["job_id"]) if r["confirmed"] or r["matched_message_id"])
+        details = {"cause": "executor_interrupted", "lines_sent": seen, "lines_total": job["lines_total"]}
+        if self._store.transition(job["job_id"], ("running",), "unknown",
+                                  {"error": _error("OUTCOME_UNKNOWN", details), "lines_sent": seen,
+                                   "reconciliation": self._pending()}, detail={"cause": "executor_interrupted"}):
+            self._next_check[job["job_id"]] = self._clock()
+            self._notify()
 
     def start(self) -> None:
         if self.running:
@@ -424,14 +434,30 @@ class Jobs:
             if running is None:
                 logger.error(f"[douyin4u.jobs] {job_id} started but was no longer queued")
                 return
-            while not handle.done.wait(0.5):
-                if self._stop.is_set():
-                    return  # shutting down mid-send: recovery makes it unknown
-            self._finish(job_id, handle.outcome)
+            if self._wait_for_done(running, handle):
+                self._finish(job_id, handle.outcome)
         finally:
             with self._lock:
                 self._current = None
                 self._withdrawn.discard(job_id)
+
+    def _wait_for_done(self, job: dict, handle) -> bool:
+        """True once the outcome is in. False when the service is stopping (recovery
+        makes the job unknown at the next start) or the page thread is gone."""
+        gone_since = None
+        while not handle.done.wait(0.5):
+            if self._stop.is_set():
+                return False
+            derived = self._service.evaluate()[1]
+            if derived.reason_code not in ("PAGE_THREAD_STOPPED", "PAGE_THREAD_HUNG"):
+                gone_since = None
+                continue
+            gone_since = gone_since or self._clock()
+            if self._clock() - gone_since >= PAGE_GONE_GRACE_MS:
+                logger.error(f"[douyin4u.jobs] {job['job_id']}: the page thread is gone mid-send")
+                self._interrupted(job)
+                return False
+        return True
 
     def _wait_for_start(self, job: dict, handle) -> bool:
         """True once the page thread started it; False when it was withdrawn."""
@@ -443,7 +469,10 @@ class Jobs:
                 if job_id in self._withdrawn:
                     return False  # cancelled by the caller; already recorded
             if handle.done.is_set():
-                return False  # the page side gave it back unstarted; it stays queued
+                # The page side gave it back unstarted: it stays queued, and is
+                # not handed again before a pause.
+                self._stop.wait(HAND_BACK_PAUSE_S)
+                return False
             if self._clock() >= job["deadline_ms"]:
                 if handle.cancel():
                     self._expire_one(job)

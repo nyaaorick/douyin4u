@@ -538,7 +538,7 @@ def test_a_send_handed_back_unstarted_is_not_handed_again_in_a_hot_loop(service,
 def test_a_page_thread_that_dies_mid_send_does_not_wedge_the_executor(service, channel, monkeypatch):
     from douyin4u.service import jobs as jobs_module
 
-    monkeypatch.setattr(jobs_module, "PAGE_GONE_GRACE_MS", 300, raising=False)
+    monkeypatch.setattr(jobs_module, "PAGE_GONE_GRACE_MS", 300)
     started = threading.Event()
 
     def die_while_typing(handle):
