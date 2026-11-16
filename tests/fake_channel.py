@@ -9,9 +9,54 @@ hands it, so a test can play the page thread by calling the sink itself.
 """
 
 import dataclasses
+import threading
 
 from douyin4u.service.clock import now_ms
-from douyin4u.service.port import BrowserStatus, PageStatus
+from douyin4u.service.port import BrowserStatus, LineResult, PageStatus, SendOutcome, SentLine
+
+
+class FakeHandle:
+    """A send the fake page thread holds: ``pending`` until a test starts it."""
+
+    def __init__(self, conversation_id, lines, image_path=None):
+        self.conversation_id = conversation_id
+        self.lines = list(lines)
+        self.image_path = image_path
+        self.started = threading.Event()
+        self.done = threading.Event()
+        self.outcome = None
+        self._state = "pending"
+        self._lock = threading.Lock()
+
+    def cancel(self) -> bool:
+        with self._lock:
+            if self._state != "pending":
+                return False
+            self._state = "cancelled"
+            self.done.set()
+            return True
+
+    # the fake page thread's side
+    def begin(self) -> bool:
+        with self._lock:
+            if self._state != "pending":
+                return False
+            self._state = "started"
+            self.started.set()
+            return True
+
+    def finish(self, outcome) -> None:
+        self.outcome = outcome
+        self.done.set()
+
+
+def lines_outcome(total, *results, raised=None):
+    """``SendOutcome`` from (outcome, reason, server_id) per line, in order."""
+    lines = []
+    for index, item in enumerate(results):
+        outcome, reason, server_id = (tuple(item) + (None, None))[:3]
+        lines.append(LineResult(index=index, outcome=outcome, reason=reason, server_id=server_id))
+    return SendOutcome(lines_total=total, lines=tuple(lines), raised=raised)
 
 
 class FakeChannel:
@@ -24,6 +69,10 @@ class FakeChannel:
         self.sink = None
         self.started = False
         self.stopped = False
+        self.submitted = []
+        # Called with each new handle, on the submitting thread; None leaves
+        # the send pending for the test to play.
+        self.on_submit = None
 
     # -------------------------------------------------------------- the port
     def start(self, sink) -> None:
@@ -38,6 +87,37 @@ class FakeChannel:
             return dataclasses.replace(self.status, checked_at_ms=now_ms())
         return self.status
 
+    def submit_text(self, conversation_id, lines):
+        return self._queue(FakeHandle(conversation_id, lines))
+
+    def submit_image(self, conversation_id, path):
+        return self._queue(FakeHandle(conversation_id, [""], image_path=path))
+
+    def _queue(self, handle):
+        self.submitted.append(handle)
+        if self.on_submit is not None:
+            self.on_submit(handle)
+        return handle
+
     # ----------------------------------------------------------- test knobs
+    def play(self, handle, outcome, *, report_lines=True, before_finish=None):
+        """Be the page thread for one send, on a thread of its own: start it,
+        report each line whose Enter was pressed to the sink, then finish."""
+        def run():
+            if not handle.begin():
+                return
+            if report_lines:
+                for line in outcome.lines:
+                    if line.outcome in ("sent", "unconfirmed", "rejected"):
+                        text = handle.lines[line.index] if line.index < len(handle.lines) else ""
+                        self.sink.on_line_sent(SentLine(handle.conversation_id, line.index, text, line.server_id))
+            if before_finish is not None:
+                before_finish()
+            handle.finish(outcome)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
     def set(self, **changes) -> None:
         self.status = dataclasses.replace(self.status, **changes)

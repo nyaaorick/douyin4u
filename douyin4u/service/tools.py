@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from douyin4u.service.clock import ms_to_timestamp, timestamp_to_ms
 from douyin4u.service.errors import ServiceError
+from douyin4u.service.jobs import job_out
 
 SOURCE_KIND = "browser_page"
 BACKFILL_NOTE = ("After downtime the service delivers what the page still shows beyond each fan's "
@@ -334,6 +335,56 @@ async def diagnostics(inp: DiagnosticsInput, ctx) -> dict:
     }
 
 
+# ======================================== douyin_send_text, _get_job, _cancel_job
+REQUEST_ID = r"^[A-Za-z0-9._:-]{8,128}$"
+
+
+class SendInput(ToolInput):
+    conversation_id: str = Field(min_length=1, description="The fan's secUid, from douyin_list_chats.")
+    request_id: str = Field(pattern=REQUEST_ID, description="Caller-chosen idempotency key, unique per account.")
+    ttl_seconds: Optional[int] = Field(default=None, ge=10, le=86400,
+                                       description="Withdrawn, never sent, if not started by then.")
+    retry_of: Optional[str] = None
+    accept_duplicate_risk: bool = False
+    wait_ms: int = Field(default=10000, ge=0, le=60000)
+
+
+class SendTextInput(SendInput):
+    text: str = Field(min_length=1, description="Each non-empty line goes out as its own message, in order.")
+
+
+async def send_text(inp: SendTextInput, ctx) -> dict:
+    jobs = ctx.service.jobs
+    job, deduplicated = jobs.submit_text(inp)
+    job = await jobs.wait(job["job_id"], inp.wait_ms)
+    return {"job": job_out(job, ctx.account_id), "deduplicated": deduplicated}
+
+
+class GetJobInput(ToolInput):
+    job_id: Optional[str] = None
+    request_id: Optional[str] = None
+    include_events: bool = True
+    wait_ms: int = Field(default=0, ge=0, le=60000)
+
+
+async def get_job(inp: GetJobInput, ctx) -> dict:
+    if (inp.job_id is None) == (inp.request_id is None):
+        raise invalid("job_id", "exactly_one_of_job_id_request_id")
+    jobs = ctx.service.jobs
+    job = await jobs.wait(jobs.get(job_id=inp.job_id, request_id=inp.request_id)["job_id"], inp.wait_ms)
+    events = ctx.store.job_events(job["job_id"]) if inp.include_events else None
+    return {"job": job_out(job, ctx.account_id, events)}
+
+
+class CancelJobInput(ToolInput):
+    job_id: str
+    reason: Optional[str] = Field(default=None, max_length=200)
+
+
+async def cancel_job(inp: CancelJobInput, ctx) -> dict:
+    return {"job": job_out(ctx.service.jobs.cancel(inp.job_id, inp.reason), ctx.account_id)}
+
+
 # ================================================================ registry
 class ToolOutput:
     """A handler result with image blocks to attach after the envelope."""
@@ -359,6 +410,11 @@ TOOLS = [
              ListChatsInput, list_chats),
     ToolSpec("douyin_list_messages", "Indexed messages by cursor; wait_ms long-polls for the next one.",
              ListMessagesInput, list_messages),
+    ToolSpec("douyin_send_text", "Queue a reply to a fan: one message per line, typed by the page thread.",
+             SendTextInput, send_text, job=True),
+    ToolSpec("douyin_get_job", "A job by job_id or request_id; wait_ms long-polls until it rests.",
+             GetJobInput, get_job),
+    ToolSpec("douyin_cancel_job", "Withdraw a job that has not started.", CancelJobInput, cancel_job),
     ToolSpec("douyin_get_diagnostics", "Runtime health, page history, browser and selector health.",
              DiagnosticsInput, diagnostics),
 ]

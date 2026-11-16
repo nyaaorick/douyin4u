@@ -11,6 +11,7 @@ has to keep, and a name nobody needs is a promise nobody can check.
 Plain data only: nothing here imports Playwright or the service's storage.
 """
 
+import threading
 from dataclasses import dataclass, field
 from typing import Mapping, Optional, Protocol, Sequence, Tuple
 
@@ -122,6 +123,72 @@ class PageMessage:
     image: Optional[PageImage] = field(default=None)
 
 
+# ================================================================ sending
+# A line's outcome, as the page thread recorded it. "sent": Enter was pressed
+# and a new bubble of the account's own showed the line. "unconfirmed": Enter
+# was pressed and no bubble confirmed it (it may have gone out). "rejected":
+# Enter was pressed and the composer kept the line (the page refused it).
+# "not_sent": Enter was never pressed for it.
+LINE_OUTCOMES = ("sent", "unconfirmed", "rejected", "not_sent")
+# Why a line was not sent: its row left the screen, the open conversation is
+# not the target, the composer does not hold the typed line, any other step,
+# or a logout or challenge stopped the send before the line's first keystroke.
+NOT_SENT_REASONS = ("target_unverifiable", "target_mismatch", "readback_mismatch", "ui_step", "suspended")
+
+
+@dataclass(frozen=True)
+class LineResult:
+    index: int
+    outcome: str
+    reason: Optional[str] = None
+    server_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class SendOutcome:
+    """What a send did, line by line, in order, up to where it stopped.
+
+    ``raised`` is the error the send raised, if it did; the lines before it
+    keep their outcomes (a raise never loses the count of lines sent). An
+    image send is one line.
+    """
+
+    lines_total: int
+    lines: Tuple[LineResult, ...] = ()
+    raised: Optional[str] = None
+
+
+class SendHandle(Protocol):
+    """One queued send, from submission to its outcome.
+
+    ``started`` is set by the page thread before the first keystroke;
+    ``cancel()`` withdraws a send that has not started (True: it will never
+    run) and refuses one that has; ``done`` is set once ``outcome`` holds the
+    result. Thread-safe.
+    """
+
+    started: threading.Event
+    done: threading.Event
+    outcome: Optional[SendOutcome]
+
+    def cancel(self) -> bool: ...
+
+
+@dataclass(frozen=True)
+class SentLine:
+    """A line (or an image) the page thread just put on the page.
+
+    Reported right after its Enter (or the dialog's 发送), before the next
+    read of the panel, so the account's own message that comes back can be
+    told for what it is. ``server_id`` when the page already shows it.
+    """
+
+    conversation_id: str
+    line_index: int
+    text: str
+    server_id: Optional[str] = None
+
+
 class IngestSink(Protocol):
     """What the service gives the page thread. Every call is a short write.
 
@@ -143,6 +210,8 @@ class IngestSink(Protocol):
 
     def on_page_state(self, state: str, detail: Optional[str], at_ms: int) -> None: ...
 
+    def on_line_sent(self, line: SentLine) -> None: ...
+
 
 class Channel(Protocol):
     """What the service needs of the library's page side."""
@@ -154,3 +223,9 @@ class Channel(Protocol):
         """Ask the page thread to finish; never closes the operator's browser."""
 
     def page_status(self) -> PageStatus: ...
+
+    def submit_text(self, conversation_id: str, lines: Sequence[str]) -> SendHandle:
+        """Queue ``lines`` for the conversation, each its own message, in order."""
+
+    def submit_image(self, conversation_id: str, path: str) -> SendHandle:
+        """Queue the image file at ``path`` (jpg, png or gif) for the conversation."""

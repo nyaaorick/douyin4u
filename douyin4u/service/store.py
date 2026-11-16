@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from typing import Callable, Dict, List, Mapping, Optional, Sequence
 
 from douyin4u.service.clock import new_id, now_ms
+from douyin4u.tracker import alnum_only
 from douyin4u.service.notify import Signal
 from douyin4u.service.port import PageMessage, RosterRow
 
@@ -125,6 +126,7 @@ CREATE TABLE IF NOT EXISTS sent_lines (
     norm_text          TEXT NOT NULL,
     server_id          TEXT,
     at_ms              INTEGER NOT NULL,
+    confirmed          INTEGER NOT NULL DEFAULT 0,
     matched_message_id TEXT UNIQUE
 );
 CREATE TABLE IF NOT EXISTS page_events (
@@ -139,6 +141,13 @@ _MESSAGE_COLUMNS = (
     "seq, message_id, conversation_id, server_id, source_seq, direction, type, raw_type, text, "
     "sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id"
 )
+_JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation")
+# An own message may claim a ledger line written up to this long after the
+# message's own time (clock skew, a late listener), never one written before
+# the message existed by more than that: an old message with the same words
+# is not this send's line.
+_LEDGER_SKEW_MS = 5_000
+
 # A message as it is returned: its row plus the fan's name at read time.
 _MESSAGE_SELECT = (
     "SELECT m.seq, m.message_id, m.conversation_id, m.server_id, m.source_seq, m.direction, m.type, "
@@ -165,6 +174,9 @@ class Store:
             db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('first_start_ms', ?)",
                        (str(self._clock()),))
         self._first_start_ms = int(self._scalar("SELECT value FROM meta WHERE key = 'first_start_ms'"))
+        # Since when this process has been recording every line it sends: an
+        # own message from before then cannot be told apart (origin unknown).
+        self._opened_ms = self._clock()
 
     def close(self) -> None:
         with self._lock:
@@ -259,19 +271,180 @@ class Store:
             db.execute("INSERT INTO media (media_id, origin, message_id, conversation_id, ref, created_ms) "
                        "VALUES (?, 'message', ?, ?, ?, ?)",
                        (media_id, message_id, conversation_id, json.dumps(ref), at))
+        origin, job_id = (self._claim_origin(db, conversation_id, msg, message_id, at)
+                          if msg.is_self else (None, None))
         cursor = db.execute(
             "INSERT INTO messages (message_id, conversation_id, server_id, source_seq, direction, type, "
-            "raw_type, text, sent_at_ms, observed_at_ms, self_only, media_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "raw_type, text, sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (message_id, conversation_id, msg.server_id, msg.seq,
              "outbound" if msg.is_self else "inbound", msg.type, msg.raw_type, msg.text,
-             msg.created_at_ms, at, int(bool(msg.self_only)), media_id),
+             msg.created_at_ms, at, origin, int(bool(msg.self_only)), media_id, job_id),
         )
         if msg.created_at_ms is not None:
             db.execute("UPDATE chats SET last_message_at_ms = MAX(COALESCE(last_message_at_ms, 0), ?) "
                        "WHERE conversation_id = ?", (msg.created_at_ms, conversation_id))
         return dict(db.execute(f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE seq = ?",
                                (cursor.lastrowid,)).fetchone())
+
+    def _claim_origin(self, db, conversation_id: str, msg: PageMessage, message_id: str, at: int):
+        """``(origin, job_id)`` of one of the account's own messages.
+
+        ``api``: the ledger holds the line the service put on the page -- by
+        server id when the send saw it, else the oldest unmatched line of the
+        conversation with the same normalized text. ``other_device``: no line
+        matches and the message was made while this process was recording
+        every line it sent. ``unknown``: the service cannot tell (no time, or
+        from before this process began).
+        """
+        line = None
+        if msg.server_id:
+            line = db.execute("SELECT id, job_id FROM sent_lines WHERE conversation_id = ? AND server_id = ? "
+                              "AND matched_message_id IS NULL ORDER BY id LIMIT 1",
+                              (conversation_id, msg.server_id)).fetchone()
+        when = msg.created_at_ms if msg.created_at_ms is not None else at
+        if line is None:
+            text = "[image]" if msg.type == "image" else alnum_only(msg.text or "")
+            line = db.execute("SELECT id, job_id FROM sent_lines WHERE conversation_id = ? AND norm_text = ? "
+                              "AND matched_message_id IS NULL AND at_ms <= ? ORDER BY id LIMIT 1",
+                              (conversation_id, text, when + _LEDGER_SKEW_MS)).fetchone()
+        if line is not None:
+            db.execute("UPDATE sent_lines SET matched_message_id = ?, server_id = COALESCE(server_id, ?) "
+                       "WHERE id = ?", (message_id, msg.server_id, line["id"]))
+            return "api", line["job_id"]
+        if msg.created_at_ms is not None and msg.created_at_ms >= self._opened_ms:
+            return "other_device", None
+        return "unknown", None
+
+    # ------------------------------------------------------------------ jobs
+    def _job_row(self, row) -> Optional[dict]:
+        if row is None:
+            return None
+        job = dict(row)
+        for key in _JOB_JSON:
+            job[key] = json.loads(job[key]) if job[key] else None
+        return job
+
+    def _encode_job(self, fields: Mapping) -> dict:
+        return {k: (json.dumps(v, ensure_ascii=False) if k in _JOB_JSON and v is not None else v)
+                for k, v in fields.items()}
+
+    def _event(self, db, job_id: str, at: int, from_state, to_state: str, step=None, detail=None) -> None:
+        db.execute("INSERT INTO job_events (job_id, at_ms, from_state, to_state, step, detail) "
+                   "VALUES (?, ?, ?, ?, ?, ?)",
+                   (job_id, at, from_state, to_state, step, json.dumps(detail or {}, ensure_ascii=False)))
+
+    def create_job(self, fields: Mapping, *, retry_of: Optional[str] = None) -> dict:
+        """Insert a ``queued`` job and its first event; mark ``retry_of`` as retried by it."""
+        row = self._encode_job(fields)
+        with self._write() as db:
+            names = ", ".join(row)
+            db.execute(f"INSERT INTO jobs ({names}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
+            self._event(db, row["job_id"], row["created_ms"], None, row["state"])
+            if retry_of:
+                db.execute("UPDATE jobs SET retried_by = ?, updated_ms = ? WHERE job_id = ?",
+                           (row["job_id"], row["created_ms"], retry_of))
+        return self.job(row["job_id"])
+
+    def job(self, job_id: str) -> Optional[dict]:
+        with self._lock:
+            return self._job_row(self._conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
+
+    def job_by_request(self, request_id: str) -> Optional[dict]:
+        with self._lock:
+            return self._job_row(self._conn.execute("SELECT * FROM jobs WHERE request_id = ?",
+                                                    (request_id,)).fetchone())
+
+    def jobs_in(self, states: Sequence[str], *, limit: int = 1000, newest_first: bool = False) -> List[dict]:
+        order = "DESC" if newest_first else "ASC"
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM jobs WHERE state IN ({', '.join('?' for _ in states)}) "
+                f"ORDER BY created_ms {order}, job_id {order} LIMIT ?", (*states, limit)).fetchall()
+        return [self._job_row(r) for r in rows]
+
+    def recent_jobs(self, limit: int) -> List[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM jobs ORDER BY updated_ms DESC LIMIT ?", (limit,)).fetchall()
+        return [self._job_row(r) for r in rows]
+
+    def job_events(self, job_id: str) -> List[dict]:
+        rows = self._rows("SELECT seq, at_ms, from_state, to_state, step, detail FROM job_events "
+                          "WHERE job_id = ? ORDER BY seq", (job_id,))
+        for r in rows:
+            r["detail"] = json.loads(r["detail"]) if r["detail"] else {}
+        return rows
+
+    def transition(self, job_id: str, from_states: Sequence[str], to_state: Optional[str], fields: Mapping,
+                   *, step: Optional[str] = None, detail: Optional[dict] = None) -> Optional[dict]:
+        """Compare-and-set: change the job only while it is in ``from_states``.
+
+        ``to_state`` None keeps the state (a step or a field change). A state
+        or step change writes one job_events row. Returns the updated job, or
+        None when the job was not in ``from_states`` (someone else moved it).
+        """
+        at = self._clock()
+        row = self._encode_job(dict(fields, updated_ms=at, **({"state": to_state} if to_state else {}),
+                                    **({"step": step} if step else {})))
+        sets = ", ".join(f"{k} = ?" for k in row)
+        with self._write() as db:
+            current = db.execute("SELECT state FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if current is None or current["state"] not in from_states:
+                return None
+            db.execute(f"UPDATE jobs SET {sets} WHERE job_id = ?", (*row.values(), job_id))
+            if to_state and to_state != current["state"] or step:
+                self._event(db, job_id, at, current["state"], to_state or current["state"], step, detail)
+        return self.job(job_id)
+
+    def unknown_jobs_like(self, conversation_id: str, content_sha256: str) -> List[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM jobs WHERE state = 'unknown' AND conversation_id = ? "
+                                      "AND content_sha256 = ?", (conversation_id, content_sha256)).fetchall()
+        return [self._job_row(r) for r in rows]
+
+    def retry_successor(self, job_id: str) -> Optional[dict]:
+        """A live job naming ``job_id`` in retry_of: not cancelled, not expired."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM jobs WHERE retry_of = ?", (job_id,)).fetchall()
+        for job in (self._job_row(r) for r in rows):
+            if job["state"] == "cancelled" or (job["error"] or {}).get("code") == "JOB_EXPIRED":
+                continue
+            return job
+        return None
+
+    # ---------------------------------------------------------- the ledger
+    def add_sent_line(self, *, job_id: Optional[str], conversation_id: str, line_index: int, norm_text: str,
+                      server_id: Optional[str] = None, confirmed: bool = False) -> None:
+        at = self._clock()
+        with self._write() as db:
+            if job_id and db.execute("SELECT 1 FROM sent_lines WHERE job_id = ? AND line_index = ?",
+                                     (job_id, line_index)).fetchone():
+                db.execute("UPDATE sent_lines SET server_id = COALESCE(server_id, ?), "
+                           "confirmed = MAX(confirmed, ?) WHERE job_id = ? AND line_index = ?",
+                           (server_id, int(confirmed), job_id, line_index))
+                return
+            db.execute("INSERT INTO sent_lines (job_id, conversation_id, line_index, norm_text, server_id, at_ms, "
+                       "confirmed) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (job_id, conversation_id, line_index, norm_text, server_id, at, int(confirmed)))
+
+    def drop_sent_line(self, job_id: str, line_index: int) -> None:
+        """Remove a line the outcome says never went out (unless a message already claimed it)."""
+        with self._write() as db:
+            db.execute("DELETE FROM sent_lines WHERE job_id = ? AND line_index = ? AND matched_message_id IS NULL",
+                       (job_id, line_index))
+
+    def sent_lines_of(self, job_id: str) -> List[dict]:
+        return self._rows("SELECT * FROM sent_lines WHERE job_id = ? ORDER BY line_index", (job_id,))
+
+    def sent_times_since(self, since_ms: int, exclude_jobs: Sequence[str]) -> List[int]:
+        """When each ledger line of the window was sent, oldest first, minus the named jobs' lines."""
+        rows = self._rows("SELECT job_id, at_ms FROM sent_lines WHERE at_ms > ? ORDER BY at_ms", (since_ms,))
+        skip = set(exclude_jobs)
+        return [r["at_ms"] for r in rows if r["job_id"] not in skip]
+
+    def message(self, message_id: str) -> Optional[dict]:
+        rows = self._rows(f"{_MESSAGE_SELECT} WHERE m.message_id = ?", (message_id,))
+        return rows[0] if rows else None
 
     # ----------------------------------------------------------------- reads
     def messages_after(self, seq: int, *, limit: int) -> List[dict]:

@@ -33,6 +33,7 @@ from douyin4u.service import envelope, http, tools
 from douyin4u.service.clock import now_ms
 from douyin4u.service.config import Settings
 from douyin4u.service.errors import ServiceError
+from douyin4u.service.jobs import Jobs
 from douyin4u.service.port import Channel, PageStatus
 from douyin4u.service.status import PageMonitor, account_status, readiness
 from douyin4u.service.store import Store
@@ -70,10 +71,14 @@ class Sink:
         self._write(self._service.store.on_roster, rows)
 
     def on_messages(self, conversation_id, messages, position) -> None:
-        self._write(self._service.store.on_messages, conversation_id, messages, position)
+        rows = self._write(self._service.store.on_messages, conversation_id, messages, position)
+        self._write(self._service.jobs.on_ingested, conversation_id, rows)
 
     def on_page_state(self, state, detail, at_ms) -> None:
         self._service.monitor.on_page_state(state, detail, at_ms)
+
+    def on_line_sent(self, line) -> None:
+        self._write(self._service.jobs.on_line_sent, line)
 
     def _write(self, fn, *args):
         try:
@@ -94,16 +99,21 @@ class Service:
         os.makedirs(settings.data_dir, exist_ok=True)
         self.store = store or Store(os.path.join(settings.data_dir, "index.sqlite3"), clock=clock)
         self.monitor = PageMonitor(self.store, clock)
+        self.jobs = Jobs(self)
         self.sink = Sink(self)
         self.started_ms = clock()
 
     # -------------------------------------------------------------- lifecycle
     def start(self) -> None:
+        """Recovery first (a job left running may have sent lines), then the page side, then the executor."""
         self.monitor.shutting_down = False
+        self.jobs.recover()
         self.channel.start(self.sink)
+        self.jobs.start()
 
     def stop(self) -> None:
         self.monitor.shutting_down = True
+        self.jobs.stop()
         self.channel.stop()
 
     # ------------------------------------------------------------- questions
@@ -117,7 +127,7 @@ class Service:
 
     @property
     def executor_running(self) -> bool:
-        return False
+        return self.jobs.running
 
     @property
     def media_available(self) -> bool:
@@ -146,7 +156,7 @@ class Service:
         return self.evaluate()[1].state == "ready"
 
     def jobs_diagnostics(self, limit: int) -> dict:
-        return {"counts": self.store.job_counts(), "unresolved": [], "recent": []}
+        return self.jobs.diagnostics(limit, ACCOUNT_ID)
 
     def storage(self) -> dict:
         usage = shutil.disk_usage(self.settings.data_dir)
