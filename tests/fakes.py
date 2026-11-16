@@ -289,15 +289,22 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def msg_rows(seq, text="t", is_me=False, kind="text", short_id=SHORT, server_id=None, created_at_ms=None):
-    """One message as JS_READ_PANEL reports it: a row per message bubble."""
+# Douyin's own number for each kind of message (measured 2026-11-16).
+RAW_TYPES = {"text": 7, "voice": 17, "image": 27}
+
+
+def msg_rows(seq, text="t", is_me=False, kind="text", short_id=SHORT, server_id=None, created_at_ms=None,
+             content=None):
+    """One message as JS_READ_PANEL reports it: a row per message bubble.
+    A voice note's *text* is its transcript on screen."""
     ids = {
         "server_id": server_id or f"sid{seq}",
         "seq": str(seq),
         "created_at_ms": now_ms() if created_at_ms is None else created_at_ms,
         "short_id": short_id,
     }
-    return [{"index": 0, "kind": kind, "is_me": is_me, "text": text, **ids}]
+    return [{"index": 0, "kind": kind, "raw_type": RAW_TYPES.get(kind), "is_me": is_me, "text": text,
+             "transcript": text if kind == "voice" else "", "content": content, **ids}]
 
 
 def panel(*messages):

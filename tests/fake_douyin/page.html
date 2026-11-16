@@ -56,7 +56,25 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     conversationProp: 'conversation',
     messageProp: 'message',
     curConversationProp: 'curConversation',
+    // The CSS-module classes of a text bubble; a test renames them to
+    // simulate a deploy that changed them.
+    textBubbleClass: 'MessageItemTextcontainer',
+    textInnerClass: 'TextMessageTexttextInnerContent',
   };
+
+  // What an image message's content JSON carries (shape seen live
+  // 2026-11-16): the AES key and, per variant, a list of signed URLs.
+  const imageContent = (m) => ({
+    resource_url: {
+      skey: m.skey || 'ab'.repeat(32),
+      data_size: m.dataSize || 1234,
+      origin_url_list: ['https://p3-sign.example/origin/' + m.serverId],
+      large_url_list: ['https://p3-sign.example/large/' + m.serverId],
+      thumb_url_list: ['https://p3-sign.example/thumb/' + m.serverId],
+    },
+    cover_width: 640,
+    cover_height: 480,
+  });
 
   // A protobuf Long, the type of indexInConversationV2.
   class Long {
@@ -74,7 +92,10 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     get conversationShortId() { return this._d.shortId; }
     get isFromMe() { return this._d.fromMe; }
     get type() { return this._d.type; }
-    get content() { return JSON.stringify(this._d.type === 7 ? { text: this._d.text } : {}); }
+    get content() {
+      if (this._d.type === 7) return JSON.stringify({ text: this._d.text });
+      return JSON.stringify(this._d.type === 27 ? imageContent(this._d) : {});
+    }
     get ext() {
       return this._d.selfOnly
         ? { 's:visible': 'self-uid', visible_code: '1', im_callback_status_code: '8101' }
@@ -115,6 +136,8 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     transcript: m.transcript || '',
     transcribed: Boolean(m.transcribed),
     selfOnly: Boolean(m.selfOnly),
+    skey: m.skey || '',
+    dataSize: m.dataSize || 0,
   });
 
   const addConversation = (spec) => {
@@ -204,9 +227,9 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
       img.alt = '';
       out.appendChild(img);
     } else {
-      out.className = 'MessageItemTextcontainer';
+      out.className = config.textBubbleClass;
       const text = document.createElement('span');
-      text.className = 'TextMessageTexttextInnerContent';
+      text.className = config.textInnerClass;
       text.textContent = m.text;
       out.appendChild(text);
     }

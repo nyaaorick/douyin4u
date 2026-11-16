@@ -8,6 +8,7 @@ asserted as "produced to the agent" is now "handed out by get_msg", because
 who gets answered is the host's decision, not the client's.
 """
 
+import json
 import logging
 import time
 
@@ -239,6 +240,23 @@ def test_a_non_text_message_is_handed_out_with_its_type(client):
     assert msg.type == "image"
 
 
+@pytest.mark.xfail(strict=True, reason="S13: an image's content is dropped")
+def test_an_image_is_handed_out_with_its_pictures_key_and_urls(client):
+    """What douyin_fetch_media needs to fetch and decrypt it later; an image
+    has no text."""
+    content = json.dumps({"resource_url": {
+        "skey": "ab" * 32, "data_size": 99, "origin_url_list": ["https://o/1", "https://o/2"],
+        "large_url_list": ["https://l/1"], "thumb_url_list": ["https://t/1"]}})
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panel=panel(msg_rows(1, "", kind="image", content=content)))
+
+    (msg,), _ = drain(client)
+
+    assert (msg.type, msg.content, msg.raw_type) == ("image", None, 27)
+    assert (msg.image.skey, msg.image.data_size) == ("ab" * 32, 99)
+    assert dict(msg.image.urls) == {"original": "https://o/1", "large": "https://l/1", "thumbnail": "https://t/1"}
+
+
 # ---------------------------------------------------------------- voice notes
 def test_a_voice_note_with_its_transcript_is_handed_out_as_voice_with_the_text(client):
     client._marks.advance("fan1", tracked(0))
@@ -280,7 +298,9 @@ def test_a_held_voice_note_goes_out_with_its_text_once_the_transcript_appears(cl
     assert client._voice_waits == {}
 
 
-def test_a_voice_note_still_without_text_after_the_wait_goes_out_empty(client, caplog):
+@pytest.mark.xfail(strict=True, reason="S13: a voice note without a transcript goes out with empty text")
+def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(client, caplog):
+    """No transcript is not an empty one: the contract's text is null."""
     client._marks.advance("fan1", tracked(0))
     client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
     drain(client)
@@ -290,7 +310,7 @@ def test_a_voice_note_still_without_text_after_the_wait_goes_out_empty(client, c
     with caplog.at_level(logging.WARNING):
         (msg,), _ = drain(client)
 
-    assert (msg.type, msg.content) == ("voice", "")
+    assert (msg.type, msg.content) == ("voice", None)
     assert any("no transcript" in r.getMessage() for r in caplog.records)
 
 

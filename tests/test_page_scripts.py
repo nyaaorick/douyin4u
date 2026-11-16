@@ -14,6 +14,7 @@ import json
 import pytest
 
 from douyin4u import Douyin
+from douyin4u.ingest import read_panel_messages
 from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
@@ -108,6 +109,35 @@ def test_the_panel_reads_the_open_conversation_in_on_screen_order(fake_page):
     assert all(i["server_id"] and i["short_id"] == "7001" for i in items)
     assert [i["created_at_ms"] for i in items] == [T0, T0 + 1000, T0 + 2000, T0 + 3000]
     assert not any(i["self_only"] for i in items)
+
+
+def _messages(page):
+    panel = run(page, JS_READ_PANEL)
+    return read_panel_messages(panel["items"], panel["active_short_id"]).messages
+
+
+@pytest.mark.xfail(strict=True, reason="S13: a bubble's kind and text come from its CSS-module class")
+def test_a_renamed_text_bubble_class_keeps_the_text(fake_page):
+    """F18: the kind came from a DOM class and the text was read only for a
+    text bubble, so a renamed class indexed every fan message as unknown and
+    empty, for good. The message object's own type and content JSON say both."""
+    load(fake_page, textBubbleClass="ChatBubbleTextcontainer", textInnerClass="ChatBubbleTextinner")
+
+    first = _messages(fake_page)[0]
+
+    assert (first.kind, first.text) == ("text", "在吗")
+
+
+@pytest.mark.xfail(strict=True, reason="S13: an image's content is dropped")
+def test_an_images_key_and_urls_pass_through_the_panel_read(fake_page):
+    load(fake_page)
+
+    image = _messages(fake_page)[3]
+
+    assert (image.kind, image.text) == ("image", None)
+    assert (image.image.skey, image.image.data_size) == ("ab" * 32, 1234)
+    assert set(image.image.urls) == {"original", "large", "thumbnail"}
+    assert all(url.startswith("https://") for url in image.image.urls.values())
 
 
 def test_a_bubble_the_server_has_not_acknowledged_carries_no_ids(fake_page):
