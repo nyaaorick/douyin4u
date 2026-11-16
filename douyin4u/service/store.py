@@ -216,8 +216,11 @@ class Store:
         """Store ``messages`` and set the conversation's position, in one write.
 
         A message already stored (same conversation, same Douyin id) is
-        skipped, so a redelivery after a failed write changes nothing. Returns
-        the rows inserted. Raises, with nothing written, when any part fails.
+        skipped, so a redelivery after a failed write changes nothing -- except
+        ``self_only`` turning true, the one delivery signal there is, which is
+        recorded in place: no new seq, so a forward cursor does not show it
+        again; a backward read does. It never turns false again. Returns the
+        rows inserted. Raises, with nothing written, when any part fails.
         """
         at = self._clock()
         inserted = []
@@ -226,6 +229,9 @@ class Store:
             for msg in messages:
                 if db.execute("SELECT 1 FROM messages WHERE conversation_id = ? AND server_id = ?",
                               (conversation_id, msg.server_id)).fetchone():
+                    if msg.self_only:
+                        db.execute("UPDATE messages SET self_only = 1 WHERE conversation_id = ? AND server_id = ?",
+                                   (conversation_id, msg.server_id))
                     continue
                 inserted.append(self._insert_message(db, conversation_id, msg, at))
             db.execute(

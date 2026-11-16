@@ -8,7 +8,8 @@ Contract clauses proven here:
   advance the cursor past what was scanned, bound to one account, valid
   across restarts.
 - douyin_list_messages: wait_ms returns as soon as a matching message past
-  the cursor is indexed; ignored with direction "backward".
+  the cursor is indexed; ignored with direction "backward"; self_only turning
+  true updates the message in place (seen backward, not by a forward cursor).
 - douyin_list_chats: rows upserted on every roster read; sendable only while
   the row was on screen at the last read, else identity "stale" and
   TARGET_UNVERIFIABLE; stranger reported; conversation_id is the secUid.
@@ -209,7 +210,6 @@ def test_an_own_message_has_no_sender_id_and_reports_self_only(ctx, store):
     assert m["sent_at"] is None and m["self_only"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="F-06: a stored message is skipped whole, self_only included")
 def test_self_only_turning_true_updates_the_message_in_place(ctx, store):
     store.on_messages(FAN, [msg("o", 1, is_self=True, body="在吗")], position=1)
     ahead = call_messages(ctx)["next_cursor"]
@@ -222,6 +222,9 @@ def test_self_only_turning_true_updates_the_message_in_place(ctx, store):
     # ... in place: no new seq, so a forward cursor never shows it again.
     assert call_messages(ctx, cursor=ahead)["messages"] == []
     assert store.max_seq() == 1
+    # A later read that misses the flag does not take the signal back.
+    store.on_messages(FAN, [msg("o", 1, is_self=True, body="在吗")], position=1)
+    assert call_messages(ctx, direction="backward")["messages"][0]["self_only"] is True
 
 
 def test_a_voice_note_without_transcript_has_null_text(ctx, store):

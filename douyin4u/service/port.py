@@ -205,7 +205,9 @@ class IngestSink(Protocol):
     ``on_messages`` stores the messages and moves the conversation's
     position in one transaction, and raises when it cannot: the page thread
     then keeps its own idea of what is new unchanged, stops reading, and
-    reads the same messages again later. ``on_roster`` is called on every
+    reads the same messages again later. A message already stored whose
+    ``self_only`` the page now shows true is reported again through it, and
+    the stored message is updated in place. ``on_roster`` is called on every
     roster read; ``on_page_state`` on every change of the tab's state, which
     is the page history.
     """
