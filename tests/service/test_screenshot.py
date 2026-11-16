@@ -16,6 +16,7 @@ Clauses proven here (douyin-mcp.md, douyin_get_screenshot):
 import asyncio
 import base64
 import hashlib
+import io
 import threading
 import time
 
@@ -203,3 +204,48 @@ def test_screenshot_over_mcp(service):
     result = asyncio.run(scenario())
     env = envelope_of(result)
     assert env["ok"] is True and result.content[1].type == "image"
+
+
+@pytest.mark.xfail(strict=True, reason="F-09: the grab and the media fetch share the loop's one executor")
+def test_hung_grabs_never_starve_a_media_fetch(tmp_path, channel, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from douyin4u.service import capture as capture_module
+    from douyin4u.service.port import PageImage, PageMessage
+    from douyin4u.service.tools import FetchMediaInput, fetch_media
+
+    monkeypatch.setattr(capture_module, "GRAB_TIMEOUT_S", 0.2)
+    release = threading.Event()
+
+    def hung(display):
+        release.wait(10)
+        return Image.new("RGB", (4, 4))
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(buf, format="PNG")
+    key, nonce = bytes(32), bytes(12)
+    blob = nonce + AESGCM(key).encrypt(nonce, buf.getvalue(), None)
+    settings = Settings(token="t", data_dir=str(tmp_path / "d"), display=":99", media_timeout_s=1.0)
+    svc = Service(settings, channel, grab=hung, fetch=lambda url, timeout_s, max_bytes=None: blob)
+    image = PageImage(skey=key.hex(), urls={"large": "https://p3-sign.douyinpic.com/l"})
+    (row,) = svc.store.on_messages(FAN, [PageMessage(server_id="i", seq=1, is_self=False, type="image",
+                                                     image=image)], 1)
+
+    async def scenario():
+        # A server's loop: one executor of a few threads for everything that uses the default.
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(2))
+        try:
+            for _ in range(2):
+                with pytest.raises(ServiceError):
+                    await screenshot(ScreenshotInput(inline="never"), ToolCtx(svc, "default"))
+            return await fetch_media(FetchMediaInput(media_id=row["media_id"], inline="never"),
+                                     ToolCtx(svc, "default"))
+        finally:
+            release.set()
+
+    try:
+        assert asyncio.run(scenario()).data["image"]["mime_type"] == "image/png"
+    finally:
+        svc.store.close()

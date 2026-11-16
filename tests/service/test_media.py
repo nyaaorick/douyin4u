@@ -180,6 +180,16 @@ class _Origin(http.server.BaseHTTPRequestHandler):
             self.end_headers()  # no Content-Length: only the read can stop it
             for _ in range(9):
                 self.wfile.write(b"\0" * (1 << 20))
+        elif self.path == "/drip":
+            self.send_response(200)
+            self.end_headers()
+            try:
+                for _ in range(30):  # a byte every 0.1 s: no single read ever times out
+                    self.wfile.write(b"\0")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass  # the client hung up
         elif self.path == "/elsewhere":
             self.send_response(200)
             self.end_headers()
@@ -376,3 +386,48 @@ def test_the_media_route_answers_an_expired_url_with_410(service, cdn, image_mes
     response = asyncio.run(scenario())
     assert response.status_code == 410 and response.json()["error"]["code"] == "MEDIA_EXPIRED"
     assert response.json()["meta"]["operation"] == "GET /v1/accounts/{account_id}/media/{media_id}/content"
+
+
+# --------------------------------------------- the fetch's threads and budget
+@pytest.mark.xfail(strict=True, reason="F-09: the budget applies to each socket read, not the fetch")
+def test_the_real_fetch_has_one_budget_for_the_whole_body(origin):
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        media_module.http_fetch(f"{origin}/drip", 0.5)  # 30 bytes over 3 s
+    assert time.monotonic() - started < 1.5
+
+
+@pytest.mark.xfail(strict=True, reason="F-09: a timed-out fetch keeps a thread nobody counts")
+def test_a_timed_out_fetch_holds_its_worker_and_a_call_past_the_pool_is_refused(tmp_path, channel, monkeypatch):
+    monkeypatch.setattr(media_module, "FETCH_WORKERS", 2, raising=False)
+    release, calls = threading.Event(), []
+
+    def hung(url, timeout_s, max_bytes=None):
+        calls.append(url)
+        release.wait(10)
+        raise media_module.FetchError(None, "ConnectionResetError")
+
+    svc = Service(Settings(token="t", data_dir=str(tmp_path / "d"), media_timeout_s=0.2), channel, fetch=hung)
+    image = PageImage(skey="00" * 32, urls={"large": "https://p3-sign.douyinpic.com/hung"})
+    (row,) = svc.store.on_messages(FAN, [PageMessage(server_id="i", seq=1, is_self=False, type="image",
+                                                     image=image)], 1)
+
+    async def calls_of(n):
+        out = []
+        for _ in range(n):
+            with pytest.raises(ServiceError) as err:
+                await svc.media.get(row["media_id"], "large")
+            out.append((err.value.code, err.value.details.get("reason_code")))
+        return out
+
+    try:
+        # Two calls time out and keep their threads; the third is refused at once, no thread started.
+        assert asyncio.run(calls_of(3)) == [("OPERATION_TIMEOUT", None)] * 2 + [
+            ("RUNTIME_UNAVAILABLE", "workers_busy")]
+        assert len(calls) == 2
+        release.set()  # the hung fetches end and give their threads back
+        time.sleep(0.2)
+        assert asyncio.run(calls_of(1)) == [("RUNTIME_UNAVAILABLE", "network_error")]
+    finally:
+        release.set()
+        svc.store.close()
