@@ -19,20 +19,64 @@ import douyin4u.supervisor as supervisor_module
 from douyin4u import Douyin, browser
 from douyin4u.status import BrowserStatus
 from fake_chrome import ChromeLaunches, Clock
-from fakes import CHAT_URL
+from fakes import CHAT_URL, FakePage
 
 CDP_URL = "http://127.0.0.1:38917"
+CLOSED = "Target page, context or browser has been closed"
 
 
 def _tab(url=CHAT_URL):
     return SimpleNamespace(url=url, is_closed=lambda: False)
 
 
+class Tab(FakePage):
+    """A FakePage that can be closed: then every call on it raises, as
+    Playwright's does, and it leaves its context's tabs."""
+
+    def __init__(self, context=None, **kw):
+        super().__init__(**kw)
+        self.context = context
+        self.closed = False
+
+    def is_closed(self):
+        return self.closed
+
+    def close(self):
+        self.closed = True
+        self.context.pages.remove(self)
+
+    def evaluate(self, js, *args, **kwargs):
+        if self.closed:
+            raise RuntimeError(CLOSED)
+        return super().evaluate(js, *args, **kwargs)
+
+    def wait_for_timeout(self, ms):
+        if self.closed:
+            raise RuntimeError(CLOSED)
+        super().wait_for_timeout(ms)
+
+
+class Context:
+    """A browser's default context: its tabs, and a new one on request."""
+
+    def __init__(self, *pages):
+        self.pages = list(pages)
+        for page in self.pages:
+            page.context = self
+        self.opened = []
+
+    def new_page(self):
+        tab = Tab(context=self, url="about:blank")
+        self.pages.append(tab)
+        self.opened.append(tab)
+        return tab
+
+
 class FakeBrowser:
     """A browser reached over CDP: its default context's tabs."""
 
     def __init__(self, *pages, version="157.0.8103.78"):
-        self.contexts = [SimpleNamespace(pages=list(pages))]
+        self.contexts = [Context(*pages)]
         self.version = version
         self.connected = True
 
@@ -99,6 +143,38 @@ def driver(monkeypatch):
 
 def _client(exe, tmp_path, **kw):
     return Douyin(CDP_URL, browser_path=exe, profile_dir=str(tmp_path / "profile"), **kw)
+
+
+def _until(predicate, seconds=5.0, what="the condition"):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    pytest.fail(f"timed out after {seconds}s waiting for {what}")
+
+
+@pytest.fixture
+def running(monkeypatch, driver):
+    """A client whose real page thread runs on a fake browser it found
+    running, its one tab on the chat page; stopped after the test."""
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: True)
+    clients = []
+
+    def run(*browsers):
+        fake = driver(*(browsers or (FakeBrowser(Tab()),)))
+        dy = Douyin(CDP_URL, tick_min_seconds=0.2, tick_max_seconds=0.3)
+        heard = []
+        dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
+        assert dy.start() is True, dy.last_error
+        clients.append(dy)
+        _until(lambda: dy.status().state == "ready", what="the first ready check")
+        return dy, fake, heard
+
+    yield run
+    for dy in clients:
+        dy.cleanup()
+        dy._thread.join(5)
 
 
 def _idle_loop(dy):
@@ -267,3 +343,28 @@ def test_a_chrome_stopped_with_the_client_reads_stopped(exe, tmp_path, chromes, 
     dy._thread.join(5)
 
     assert dy.status().browser.process == "stopped"
+
+
+# ------------------------------------------- re-attach and reopen (F10)
+@pytest.mark.xfail(strict=True, reason="F10: a closed tab ends the page thread for good")
+def test_a_chat_tab_closed_under_the_client_is_reopened_and_the_thread_goes_on(running):
+    dy, fake, heard = running()
+    context = fake.browsers[0].contexts[0]
+
+    context.pages[0].close()
+
+    _until(lambda: context.opened and dy.status().state == "ready", what="a reopened chat tab")
+    assert dy.is_running and context.opened[0].gotos == [(CHAT_URL, "load")]
+    assert ("starting", ) == heard[-2][:1] and heard[-1] == ("ready", None)
+
+
+@pytest.mark.xfail(strict=True, reason="F10: nothing re-attaches after the CDP connection drops")
+def test_a_dropped_connection_to_the_browser_is_re_attached(running):
+    first, second = FakeBrowser(Tab()), FakeBrowser(Tab())
+    dy, fake, heard = running(first, second)
+
+    first.connected = False
+
+    _until(lambda: fake.connects == 2 and dy._page is second.contexts[0].pages[0], what="a re-attach")
+    _until(lambda: dy.status().state == "ready", what="the re-attached tab read ready")
+    assert dy.is_running and second.contexts[0].opened == []  # its chat tab was found, none opened
