@@ -120,7 +120,7 @@ def message_out(row: dict, account_id: str) -> dict:
     if row["media_id"]:
         attachments.append({"media_id": row["media_id"], "kind": "image", "filename": None,
                             "original_availability": "referenced"})
-    return {
+    out = {
         "message_id": row["message_id"],
         "seq": row["seq"],
         "account_id": account_id,
@@ -142,6 +142,11 @@ def message_out(row: dict, account_id: str) -> dict:
         "origin": row["origin"] if is_self else None,
         "self_only": bool(row["self_only"]),
     }
+    if row.get("gap_before") is not None:
+        # Only on the first message delivered past a gap: absent, not null,
+        # everywhere else (douyin-mcp.md, a gap).
+        out["gap_before"] = row["gap_before"]
+    return out
 
 
 def _messages_page(inp: ListMessagesInput, ctx, position: int, filters: dict) -> dict:

@@ -119,7 +119,9 @@ class PageMessage:
     on; ``seq`` is its ``indexInConversationV2``. ``type`` is the contract's
     word (``text``, ``voice``, ``image``, ...); ``raw_type`` Douyin's number.
     ``text`` is None for an image, and for a voice note whose transcript did
-    not arrive in time.
+    not arrive in time. ``gap_before`` is set on the first message delivered
+    past a gap that did not close: how many messages before it were not
+    retrieved (douyin-mcp.md, a gap); None on every other message.
     """
 
     server_id: str
@@ -131,6 +133,7 @@ class PageMessage:
     created_at_ms: Optional[int] = None
     self_only: bool = False
     image: Optional[PageImage] = field(default=None)
+    gap_before: Optional[int] = None
 
 
 # ================================================================ sending

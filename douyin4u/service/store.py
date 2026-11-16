@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS messages (
     self_only       INTEGER NOT NULL DEFAULT 0,
     media_id        TEXT,
     job_id          TEXT,
+    gap_before      INTEGER,
     UNIQUE (conversation_id, server_id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, seq);
@@ -139,8 +140,11 @@ CREATE TABLE IF NOT EXISTS page_events (
 
 _MESSAGE_COLUMNS = (
     "seq, message_id, conversation_id, server_id, source_seq, direction, type, raw_type, text, "
-    "sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id"
+    "sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id, gap_before"
 )
+# Columns added after the first schema, with their type: an index written
+# before them gains them when it is opened.
+_ADDED_COLUMNS = {"messages": (("gap_before", "INTEGER"),)}
 _JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation")
 # An own message may claim, by text, a ledger line written within this long of
 # the message's own time, either side (clock skew, a late listener). Later:
@@ -152,7 +156,7 @@ _LEDGER_SKEW_MS = 5_000
 _MESSAGE_SELECT = (
     "SELECT m.seq, m.message_id, m.conversation_id, m.server_id, m.source_seq, m.direction, m.type, "
     "m.raw_type, m.text, m.sent_at_ms, m.observed_at_ms, m.origin, m.self_only, m.media_id, m.job_id, "
-    "c.display_name AS chat_name FROM messages m LEFT JOIN chats c ON c.conversation_id = m.conversation_id"
+    "m.gap_before, c.display_name AS chat_name FROM messages m LEFT JOIN chats c ON c.conversation_id = m.conversation_id"
 )
 
 
@@ -171,6 +175,11 @@ class Store:
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
         with self._write() as db:
+            for table, columns in _ADDED_COLUMNS.items():
+                have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                for name, kind in columns:
+                    if name not in have:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
             # On screen means at a roster read of this run: the last run's does not count.
             db.execute("UPDATE chats SET on_screen = 0 WHERE on_screen = 1")
             db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('first_start_ms', ?)",
@@ -283,11 +292,11 @@ class Store:
                           if msg.is_self else (None, None))
         cursor = db.execute(
             "INSERT INTO messages (message_id, conversation_id, server_id, source_seq, direction, type, "
-            "raw_type, text, sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "raw_type, text, sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id, gap_before) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (message_id, conversation_id, msg.server_id, msg.seq,
              "outbound" if msg.is_self else "inbound", msg.type, msg.raw_type, msg.text,
-             msg.created_at_ms, at, origin, int(bool(msg.self_only)), media_id, job_id),
+             msg.created_at_ms, at, origin, int(bool(msg.self_only)), media_id, job_id, msg.gap_before),
         )
         if msg.created_at_ms is not None:
             db.execute("UPDATE chats SET last_message_at_ms = MAX(COALESCE(last_message_at_ms, 0), ?) "
