@@ -17,9 +17,11 @@ someone else's: attached to, never started or stopped.
 
 Repair is the owner's rule (Q5, 2026-11-16; contract, douyin_account_status,
 Repair), and no more: when the chat tab or the connection is lost, re-attach
-over CDP and find the chat tab again, or open one. Each attempt is one
-``_repair_step`` on the page thread, the waits between them grow, and once
-they are spent the client reports itself lost and stops, for a person.
+over CDP and find the chat tab again, or open one; restart Chrome only when
+it is dead -- its process exited, or its debug port stopped answering -- and
+only a Chrome this client started. Each attempt is one ``_repair_step`` on
+the page thread, the waits between them grow, and once they are spent the
+client reports itself lost and stops, for a person.
 Every action and its outcome reaches the page-state listeners as the state
 ``starting`` (the contract's state while the service repairs) with what was
 done in ``detail``; a repair that worked is followed by the tab's own state.
@@ -52,6 +54,20 @@ _TAB_POLL_SECONDS = 0.5
 # this; it only must end.
 _REPAIR_WAITS_MS = (1000, 2000, 4000, 8000, 16000)
 _REPAIR_STEPS = len(_REPAIR_WAITS_MS) + 1
+
+# How many restarts of a dead Chrome the service makes by itself: wechat-
+# heron's client restart budget, 5 in 600 s (its 06-contracts-runtime.md).
+# The Douyin contract leaves the number open ("How many in a row use the
+# limit up has no number yet"), so the one already in force on the other
+# channel is used until the owner sets one.
+RESTART_LIMIT = 5
+RESTART_WINDOW_MS = 600_000
+# The wait before the 1st..5th restart in the window, counted from the one
+# before it: a Chrome that keeps dying is restarted more and more slowly.
+_RESTART_WAITS_MS = (0, 2000, 4000, 8000, 16000)
+# A Chrome that runs and whose debug port has not answered for this long is
+# dead by the contract's second test ("its debug port does not answer").
+_PORT_SILENT_MS = 10_000
 
 
 def _sync_playwright():
@@ -90,6 +106,12 @@ class BrowserSupervisor:
         self._repair_steps = 0
         self._repair_due_ms = 0
         self._lost_why = ""
+        # When this client restarted its Chrome, within RESTART_WINDOW_MS;
+        # since when that Chrome's debug port has been silent; and whether
+        # the next attach is to a Chrome that is still opening its first tab.
+        self._restarts = []
+        self._port_silent_since = None
+        self._just_restarted = False
         # The Chrome this client started, once it has; None for a browser it
         # found already running.
         self._chrome = None
@@ -220,6 +242,11 @@ class BrowserSupervisor:
         """Why the tab or the browser is gone, or ``""`` while both are
         there. Cheap: Playwright's own bookkeeping and a poll of the Chrome
         this client started; nothing is asked of the page."""
+        # Chrome's own exit first: the closed tab and the dropped connection
+        # follow from it, and say less.
+        chrome = self._chrome
+        if chrome is not None and chrome.exit_code() is not None:
+            return chrome.exit_detail()
         chat = self._chat
         if chat is None:
             return "no tab is attached"
@@ -231,9 +258,6 @@ class BrowserSupervisor:
                 return "the connection to the browser dropped"
         except Exception as e:
             return f"the tab cannot be checked ({e})"
-        chrome = self._chrome
-        if chrome is not None and chrome.exit_code() is not None:
-            return chrome.exit_detail()
         return ""
 
     def _check_lost(self) -> bool:
@@ -252,6 +276,8 @@ class BrowserSupervisor:
         self._open_sec_uid = ""
         self._lost_why = why
         self._publish(lost=True, repairing=True)
+        if self._chrome is not None:
+            self._publish_browser(**self._process_facts())
         self._note_repair(f"lost: {why}; repairing")
 
     def _note_repair(self, detail: str) -> None:
@@ -262,9 +288,11 @@ class BrowserSupervisor:
 
     def _pass_held(self) -> None:
         """A pass of the loop went by with the tab in hand: the last repair
-        held, and the next loss starts the count again."""
+        held, and the next loss starts the count again (restarts keep
+        theirs: RESTART_WINDOW_MS)."""
         self._repair_steps = 0
         self._repair_due_ms = 0
+        self._port_silent_since = None
 
     def _repair_step(self) -> int:
         """One step of repairing a lost tab or browser. Returns how long to
@@ -272,6 +300,9 @@ class BrowserSupervisor:
         now = self._clock()
         if now < self._repair_due_ms:
             return self._repair_due_ms - now
+        chrome = self._chrome
+        if chrome is not None and chrome.exit_code() is not None:
+            return self._restart_chrome(now, chrome.exit_detail())
         if self._repair_steps >= _REPAIR_STEPS:
             # Each step re-attached, and the tab was lost again before a
             # pass went by: that is no repair either.
@@ -280,17 +311,71 @@ class BrowserSupervisor:
         self._repair_steps += 1
         if not debug_port_answers(self.cdp_url):
             self._publish_browser(debug_port_answers=False)
-            return self._retry_later(now, f"nothing answers on the debug port at {self.cdp_url}")
+            if chrome is None:
+                return self._retry_later(now, f"nothing answers on the debug port at {self.cdp_url}, and "
+                                              "this client did not start that browser, so it does not restart it")
+            if self._port_silent_since is None:
+                self._port_silent_since = now
+            silent_ms = now - self._port_silent_since
+            if silent_ms >= _PORT_SILENT_MS:
+                return self._restart_chrome(now, f"Chrome (pid {chrome.pid}) runs, but its debug port has not "
+                                                 f"answered for {silent_ms / 1000:g} s")
+            return self._retry_later(now, f"Chrome's debug port at {self.cdp_url} does not answer")
+        self._port_silent_since = None
         self._publish_browser(debug_port_answers=True)
-        error = self._reattach()
+        error = self._reattach(_LAUNCHED_TAB_WAIT_SECONDS if self._just_restarted else 0.0)
         if error:
             return self._retry_later(now, error)
+        self._just_restarted = False
         # Held only once a pass goes by (_pass_held); lost again before
         # that, the next step waits as after a failure.
         self._repair_due_ms = now + self._repair_wait_ms()
         self._publish(lost=False, repairing=False)
         self._publish_browser(**self._process_facts())
         logger.info("[Douyin4u] re-attached to the chat tab")
+        return 0
+
+    def _restart_chrome(self, now: int, why: str) -> int:
+        """Restart the Chrome this client started, which is dead (*why*),
+        within RESTART_LIMIT in RESTART_WINDOW_MS. Returns the wait before
+        the next step."""
+        self._restarts = [at for at in self._restarts if now - at < RESTART_WINDOW_MS]
+        if len(self._restarts) >= RESTART_LIMIT:
+            self._give_up(f"{why}; Chrome was restarted {RESTART_LIMIT} times in the last "
+                          f"{RESTART_WINDOW_MS // 1000} s, the most the service does by itself", process="failed")
+            return 0
+        number = len(self._restarts) + 1
+        if self._restarts:
+            due = self._restarts[-1] + _RESTART_WAITS_MS[number - 1]
+            if now < due:
+                self._repair_due_ms = due
+                self._publish_browser(process="backoff")
+                self._note_repair(f"{why}; restarting it in {(due - now) / 1000:g} s "
+                                  f"(restart {number} of {RESTART_LIMIT} in {RESTART_WINDOW_MS // 1000} s)")
+                return due - now
+        chrome = self._chrome
+        self._note_repair(f"{why}; restarting it (restart {number} of {RESTART_LIMIT} "
+                          f"in {RESTART_WINDOW_MS // 1000} s)")
+        self._publish_browser(process=STATE_STARTING)
+        chrome.stop()  # a wedged one does not go on SIGTERM; stop() kills it after the grace
+        self._teardown()  # the connection was to the browser that died
+        self._restarts.append(now)
+        self._publish_browser(restart_count=self._supervision.browser.restart_count + 1)
+        refused = chrome.start()
+        if refused:
+            # Nothing started: a flag, the executable, or the profile held by
+            # another live Chrome. A person has to look; trying again would
+            # only find the same.
+            self._give_up(refused, process="failed")
+            return 0
+        detail = chrome.wait_for_port()
+        self._publish_browser(**self._process_facts())
+        if detail:
+            chrome.stop()  # never answered: dead too, and it holds the profile
+            self._note_repair(f"the restarted Chrome is no use: {detail}")
+            return 0
+        self._repair_steps, self._port_silent_since, self._just_restarted = 0, None, True
+        self._note_repair(f"Chrome restarted (pid {chrome.pid}); re-attaching")
         return 0
 
     def _repair_wait_ms(self) -> int:
@@ -306,18 +391,20 @@ class BrowserSupervisor:
                           f"(repair step {self._repair_steps} of {_REPAIR_STEPS})")
         return wait
 
-    def _give_up(self, why: str) -> None:
+    def _give_up(self, why: str, process: str = "") -> None:
         """The repairs the service may make by itself are spent: report it
         lost, stop, and wait for a person."""
         self.last_error = f"{why}: the repairs the service may make by itself are spent; a person is needed"
         logger.error(f"[Douyin4u] {self.last_error}")
         self._publish(repairing=False)
+        if process:
+            self._publish_browser(process=process)
         self._note_repair(self.last_error)
         self._running = False
 
-    def _reattach(self) -> str:
+    def _reattach(self, settle_seconds: float = 0.0) -> str:
         """Attach again where needed and find the chat tab, or open one:
-        ``""``, or why not."""
+        ``""``, or why not. ``settle_seconds``: see _find_or_open_chat_page."""
         browser = self._browser
         if browser is None or not browser.is_connected():
             try:
@@ -328,7 +415,7 @@ class BrowserSupervisor:
                 self._teardown()  # a fresh driver next time
                 return f"could not attach over CDP: {e}"
             self._publish_browser(version=getattr(self._browser, "version", None))
-        page = self._first_douyin_page()
+        page = self._find_or_open_chat_page(settle_seconds)
         if page is None:
             try:
                 page = self._open_chat_tab()

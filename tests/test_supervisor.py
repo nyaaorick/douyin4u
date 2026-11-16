@@ -484,3 +484,137 @@ def test_a_failed_attach_over_cdp_is_retried_on_a_fresh_driver(monkeypatch):
     assert _repair(dy, clock) == [1000, 0]
     assert stale.stopped == 1 and dy._browser is good
     assert "could not attach over CDP: connect ECONNREFUSED" in heard[1][1]
+
+
+# ---------------------------------------- restart Chrome only when it is dead
+@pytest.fixture
+def managed(monkeypatch, tmp_path, exe, chromes):
+    """A client mid-life on the test's thread, attached to a Chrome it
+    started itself (a FakeChrome), through a driver whose every connect
+    finds a fresh browser with the chat tab, as a restarted Chrome has."""
+    clock = Clock()
+    dy = _client(exe, tmp_path, clock=clock)
+    assert dy._launch_chrome() == ""
+    driver = FakeDriver(FakeBrowser(Tab()))
+    driver.connect_over_cdp = lambda url: driver.browsers.append(FakeBrowser(Tab())) or driver.browsers[-1]
+    monkeypatch.setattr(supervisor_module, "_sync_playwright", lambda: driver)
+    dy._running = True
+    dy._playwright, dy._browser = driver, driver.browsers[0]
+    dy._page = dy._browser.contexts[0].pages[0]
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event))
+    return dy, clock, heard
+
+
+def _dies(dy, chromes, code=-11):
+    chromes.last.die(code)
+    dy._browser.connected = False
+    assert dy._check_lost()
+
+
+def test_a_chrome_whose_process_exited_is_restarted_and_re_attached(managed, chromes):
+    dy, clock, heard = managed
+    first = chromes.last
+    _dies(dy, chromes, code=-11)
+    assert dy.status().browser.process == "exited"
+
+    assert _repair(dy, clock) == [0, 0]  # the restart, then the attach
+
+    assert len(chromes.procs) == 2 and chromes.last.args == first.args
+    status = dy.status()
+    assert (status.lost, status.repairing) == (False, False)
+    assert (status.browser.process, status.browser.pid, status.browser.restart_count) == \
+        ("running", chromes.last.pid, 1)
+    assert dy._page is dy._browser.contexts[0].pages[0]
+    told = [detail for _, detail, _ in heard]
+    assert "exited with code -11" in told[0]
+    assert any("restarting it (restart 1 of 5 in 600 s)" in d for d in told)
+    assert any("Chrome restarted (pid" in d for d in told)
+
+
+def test_a_chrome_that_runs_with_a_silent_debug_port_is_killed_and_restarted(managed, chromes, monkeypatch):
+    """Dead by the contract's second test: its debug port does not answer.
+    Not at the first silent probe, though: only once it has been silent for
+    ten seconds."""
+    dy, clock, _ = managed
+    wedged = chromes.last
+    wedged.ignores_term = True
+    answers = lambda url, **kw: chromes.last is not wedged  # noqa: E731
+    monkeypatch.setattr(browser, "debug_port_answers", answers)
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", answers)
+    dy._browser.connected = False
+    dy._check_lost()
+
+    waits = _repair(dy, clock)
+
+    assert waits[:3] == [1000, 2000, 4000] and sum(waits) >= 10_000
+    assert wedged.signals == ["TERM", "KILL"]
+    assert len(chromes.procs) == 2 and dy.status().browser.restart_count == 1
+    assert dy.status().lost is False
+
+
+def test_after_five_restarts_in_600_s_chrome_is_left_dead_and_a_person_is_needed(managed, chromes):
+    """wechat-heron's restart budget, 5 in 600 s; each restart in a crash
+    loop waits longer than the one before."""
+    dy, clock, heard = managed
+    waits = []
+    for _ in range(5):
+        _dies(dy, chromes)
+        waits.append(_repair(dy, clock))
+        dy._pass_held()
+    assert [sum(w) for w in waits] == [0, 2000, 4000, 8000, 16000]
+    assert dy.status().browser.restart_count == 5
+
+    _dies(dy, chromes)
+    _repair(dy, clock)
+
+    assert len(chromes.procs) == 6  # the first launch and five restarts
+    status = dy.status()
+    assert dy.is_running is False
+    assert (status.lost, status.repairing, status.browser.process) == (True, False, "failed")
+    assert "restarted 5 times in the last 600 s" in dy.last_error and "a person is needed" in dy.last_error
+    assert "a person is needed" in heard[-1][1]
+
+
+def test_restarts_older_than_600_s_no_longer_count(managed, chromes):
+    dy, clock, _ = managed
+    for _ in range(5):
+        _dies(dy, chromes)
+        _repair(dy, clock)
+        dy._pass_held()
+        clock.advance(130_000)  # five restarts over ~10 minutes
+
+    _dies(dy, chromes)
+    _repair(dy, clock)
+
+    assert dy.is_running is True and dy.status().browser.restart_count == 6
+
+
+def test_a_restart_the_profile_lock_refuses_gives_up_at_once_and_keeps_the_lock(managed, chromes, tmp_path):
+    """Another live Chrome took the profile meanwhile: fail closed, never
+    delete the lock of a live process."""
+    import os
+    import socket
+
+    dy, clock, _ = managed
+    _dies(dy, chromes)
+    lock = tmp_path / "profile" / "SingletonLock"
+    os.symlink(f"{socket.gethostname()}-{os.getpid()}", lock)
+
+    _repair(dy, clock)
+
+    assert len(chromes.procs) == 1 and dy.is_running is False
+    assert "another Chrome" in dy.last_error and os.path.islink(lock)
+    assert dy.status().browser.process == "failed"
+
+
+def test_a_browser_this_client_did_not_start_is_never_restarted(monkeypatch, chromes):
+    clock = Clock()
+    dy, heard = _attached(monkeypatch, clock, answers=lambda: False)
+    dy._browser.connected = False
+    dy._check_lost()
+
+    _repair(dy, clock)
+
+    assert chromes.procs == [] and dy.is_running is False
+    assert "did not start that browser" in dy.last_error
