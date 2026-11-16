@@ -449,6 +449,28 @@ def test_a_browser_that_will_not_start_is_reported_not_raised(monkeypatch, tmp_p
     assert "Access is denied" in _chrome_process(chrome, tmp_path / "p").start()
 
 
+def test_chrome_never_inherits_a_token_or_a_secret_from_its_host(chromes, chrome, tmp_path, monkeypatch):
+    """The service holds the MCP bearer token in its environment; a child
+    that inherited it would hand it to every process Chrome starts and to
+    anything that can read /proc/<pid>/environ. Chrome is given an explicit
+    environment: the host's, minus every variable that names a token, a
+    secret or a password. What Chrome needs (the display, the locale, home)
+    stays."""
+    for name, value in {"DOUYIN4U_MCP_TOKEN": "bearer-value", "DOUYIN4U_TUNNEL_TOKEN": "tunnel-value",
+                        "GH_TOKEN": "gh", "my_token_file": "/x", "AWS_SECRET_ACCESS_KEY": "s",
+                        "DOUYIN4U_VNC_PASSWORD_FILE": "/run/secrets/vnc", "DISPLAY": ":99",
+                        "LANG": "zh_CN.UTF-8", "HOME": "/home/douyin4u"}.items():
+        monkeypatch.setenv(name, value)
+
+    _chrome_process(chrome, tmp_path / "p").start()
+
+    env = chromes.last.kwargs.get("env")
+    assert env is not None, "Chrome inherits the host's whole environment"
+    assert not [name for name in env if any(w in name.upper() for w in ("TOKEN", "SECRET", "PASSWORD"))]
+    assert "bearer-value" not in env.values()
+    assert (env["DISPLAY"], env["LANG"], env["HOME"]) == (":99", "zh_CN.UTF-8", "/home/douyin4u")
+
+
 def test_chrome_runs_in_a_session_of_its_own(chromes, chrome, tmp_path):
     """A Ctrl+C or a signal aimed at the host's process group does not reach
     it; the client stops it itself, asked first (ChromeProcess.stop)."""
