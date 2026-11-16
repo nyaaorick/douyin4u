@@ -524,3 +524,35 @@ def test_send_text_over_mcp(service, channel):
     assert env["ok"] is True and env["data"]["deduplicated"] is False
     assert env["data"]["job"]["state"] == "locally_confirmed"
     assert env["data"]["job"]["type"] == "send_text" and env["data"]["job"]["account_id"] == "default"
+
+
+# ============================================== the executor never wedges
+def test_a_send_handed_back_unstarted_is_not_handed_again_in_a_hot_loop(service, channel):
+    channel.on_submit = lambda handle: handle.finish(None)  # the page side gives it straight back
+    job = submit(service)["job"]
+    time.sleep(1.0)
+    assert service.store.job(job["job_id"])["state"] == "queued"
+    assert len(channel.submitted) <= 4  # backs off like an idle tick, not 10 hand-offs a second
+
+
+def test_a_page_thread_that_dies_mid_send_does_not_wedge_the_executor(service, channel, monkeypatch):
+    from douyin4u.service import jobs as jobs_module
+
+    monkeypatch.setattr(jobs_module, "PAGE_GONE_GRACE_MS", 300, raising=False)
+    started = threading.Event()
+
+    def die_while_typing(handle):
+        handle.begin()
+        started.set()
+        channel.set(thread_running=False)  # ... and the handle is never finished
+
+    channel.on_submit = die_while_typing
+    job = submit(service, "在吗")["job"]
+    assert started.wait(5)
+    lost = wait_for(service, job["job_id"], "unknown")
+    assert lost["error"]["details"]["cause"] == "executor_interrupted"
+    # The page side comes back: the next job runs.
+    channel.set(thread_running=True)
+    play_with(channel, lines_outcome(1, ("sent",)))
+    later = submit(service, "还在吗")["job"]
+    wait_for(service, later["job_id"], "locally_confirmed")
