@@ -141,13 +141,23 @@ class SendHandle:
     Enter -- returns to ``pending`` at the front of the queue, still
     withdrawable, with ``blocked_reason`` saying why (``page_not_ready``)
     until the page thread takes it again.
+
+    ``on_change(handle)``, when given, hears each of these as it happens, on
+    the thread that made it: taken (``started``), given back (``started``
+    False again, ``blocked_reason`` set) and ended (``done``), a cancel
+    included. So a host that owns sends (the MCP service's job queue) follows
+    them without a thread polling each one. It must be quick; it may call
+    ``cancel()`` on the handle, and nothing else of the client. One that
+    raises is logged and changes nothing.
     """
 
-    def __init__(self, receiver: str, text: str, total: int, before_enter=None, image: Optional[str] = None):
+    def __init__(self, receiver: str, text: str, total: int, before_enter=None, image: Optional[str] = None,
+                 on_change: Optional[Callable[["SendHandle"], None]] = None):
         self.receiver = receiver
         self.text = text
         self.total = total
         self.before_enter = before_enter
+        self._on_change = on_change
         # The image file's path for an image send (``text`` is empty then).
         self.image = image
         self.result: Optional[SendResult] = None
@@ -191,18 +201,31 @@ class SendHandle:
                 return False
             self._state = "started"
             self.blocked_reason = ""
-            return True
+        self._changed()
+        return True
 
     def _release(self, reason: str) -> None:
         """Back to ``pending``: taken, and nothing of it reached an Enter."""
         with self._lock:
-            if self._state == "started":
-                self._state = "pending"
-                self.blocked_reason = reason
+            if self._state != "started":
+                return
+            self._state = "pending"
+            self.blocked_reason = reason
+        self._changed()
 
     def _finish(self, result: SendResult) -> None:
         self.result = result
         self._done.set()
+        self._changed()
+
+    def _changed(self) -> None:
+        """Tell the host's ``on_change``, outside the lock (it may cancel)."""
+        if self._on_change is None:
+            return
+        try:
+            self._on_change(self)
+        except Exception as e:
+            logger.error(f"[Douyin4u] a send handle's on_change listener failed: {e}")
 
 
 class SendQueue:
@@ -507,7 +530,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
             self._sent_listeners.append(callback)
 
     def submit_text(self, msg: str, receiver: str, *,
-                    before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendHandle:
+                    before_enter: Optional[Callable[[str, int, str], None]] = None,
+                    on_change: Optional[Callable[[SendHandle], None]] = None) -> SendHandle:
         """Queue *msg* for *receiver*'s conversation and return at once.
 
         The send runs on the page thread like every other: one message per
@@ -527,13 +551,19 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         it reads as "may have gone" rather than "never went". If it raises,
         that line is not sent and the send stops there. It must be quick and
         must not call back into the client.
+
+        ``on_change(handle)`` hears the handle taken, given back and ended
+        (see ``SendHandle``); a handle answered at once is already ended when
+        this returns, and its host reads that from the handle.
         """
         receiver = (receiver or "").strip()
         total = len(reply_lines(msg))
-        return self._queue(SendHandle(receiver, msg, total, before_enter), bool(receiver and total))
+        return self._queue(SendHandle(receiver, msg, total, before_enter, on_change=on_change),
+                           bool(receiver and total))
 
     def submit_image(self, receiver: str, path: str, *,
-                     before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendHandle:
+                     before_enter: Optional[Callable[[str, int, str], None]] = None,
+                     on_change: Optional[Callable[[SendHandle], None]] = None) -> SendHandle:
         """Queue the image file at *path* (jpg, png or gif) for *receiver*'s
         conversation and return at once: ``submit_text``'s handle, for a send
         of one line.
@@ -550,7 +580,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         """
         receiver = (receiver or "").strip()
         path = path or ""
-        return self._queue(SendHandle(receiver, "", 1, before_enter, image=path), bool(receiver and path.strip()))
+        return self._queue(SendHandle(receiver, "", 1, before_enter, image=path, on_change=on_change),
+                           bool(receiver and path.strip()))
 
     def _queue(self, handle: SendHandle, valid: bool) -> SendHandle:
         """Hand *handle* to the page thread, or answer it at once when it is
