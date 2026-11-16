@@ -261,15 +261,38 @@ class BrowserSupervisor:
         if stop:
             self._stop_chrome()
 
-    def _stop_supervision(self) -> None:
+    def _stop_supervision(self, wait_seconds: Optional[float] = None) -> bool:
         """cleanup()'s half, from any thread: the page thread stops Chrome on
-        its way out, or, when that thread has already ended, this does."""
+        its way out, or, when that thread has already ended, this does.
+        True once the page thread has ended (or never ran).
+
+        With ``wait_seconds``, the thread is waited for that long, and if it
+        is still busy (typing a long reply, in a blocked page's 30 s wait, in
+        a repair's) this stops the Chrome it started itself: a host's own
+        stop has a deadline (compose's 30 s), and Chrome is asked first, so
+        the profile is flushed. The page thread's next call on the page then
+        fails, and it ends on its own; its own stop on the way out finds
+        Chrome gone and does nothing. The browser block may then be written
+        from two threads at once: at shutdown, a lost "stopped" costs
+        nothing."""
         with self._exit_lock:
             self._stopping = True
             self._running = False
             stop = self._exited
         if stop:
             self._stop_chrome()
+        thread = self._thread
+        if thread is None or not thread.is_alive():
+            return True
+        if wait_seconds is None:
+            return False
+        thread.join(wait_seconds)
+        if not thread.is_alive():
+            return True
+        logger.warning(f"[Douyin4u] the page thread is still busy after {wait_seconds:.0f}s; "
+                       "stopping the Chrome it started without it")
+        self._stop_chrome()
+        return False
 
     def _stop_chrome(self) -> None:
         chrome = self._chrome

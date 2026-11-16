@@ -626,7 +626,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # Already typing: the page thread finishes every send it takes.
         return handle.wait()
 
-    def cleanup(self) -> None:
+    def cleanup(self, wait_seconds: Optional[float] = None) -> bool:
         """Ask the page thread to stop, and stop the Chrome this client started.
 
         Every Playwright object here belongs to the page thread, so closing the
@@ -636,8 +636,13 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         down on the way out. A Chrome this client launched is its child and
         ends with it, asked first so the profile is flushed (supervisor.py); a
         browser it found already running stays open.
+
+        ``wait_seconds`` bounds it, for a host whose own stop has a deadline:
+        the page thread is waited for that long, and a Chrome this client
+        started is stopped by this call if the thread is still busy then.
+        True once the page thread has ended.
         """
-        self._stop_supervision()
+        return self._stop_supervision(wait_seconds)
 
     # ============================================================ page thread
     def _main(self):
