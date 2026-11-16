@@ -24,7 +24,8 @@ from contextlib import contextmanager
 from typing import Callable, Dict, List, Mapping, Optional, Sequence
 
 from douyin4u.service.clock import new_id, now_ms
-from douyin4u.service.port import PageMessage
+from douyin4u.service.notify import Signal
+from douyin4u.service.port import PageMessage, RosterRow
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -138,6 +139,12 @@ _MESSAGE_COLUMNS = (
     "seq, message_id, conversation_id, server_id, source_seq, direction, type, raw_type, text, "
     "sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id"
 )
+# A message as it is returned: its row plus the fan's name at read time.
+_MESSAGE_SELECT = (
+    "SELECT m.seq, m.message_id, m.conversation_id, m.server_id, m.source_seq, m.direction, m.type, "
+    "m.raw_type, m.text, m.sent_at_ms, m.observed_at_ms, m.origin, m.self_only, m.media_id, m.job_id, "
+    "c.display_name AS chat_name FROM messages m LEFT JOIN chats c ON c.conversation_id = m.conversation_id"
+)
 
 
 class Store:
@@ -146,6 +153,8 @@ class Store:
     def __init__(self, path: str, *, clock: Callable[[], int] = now_ms):
         self._clock = clock
         self._lock = threading.RLock()
+        # Bumped after every write that added a message (douyin_list_messages' wait_ms).
+        self.messages_changed = Signal()
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -213,7 +222,27 @@ class Store:
                 "updated_ms = excluded.updated_ms",
                 (conversation_id, int(position), at),
             )
+        if inserted:
+            self.messages_changed.bump()
         return inserted
+
+    def on_roster(self, rows: Sequence[RosterRow]) -> None:
+        """Upsert every row of one roster read; only these are on screen now."""
+        at = self._clock()
+        with self._write() as db:
+            db.execute("UPDATE chats SET on_screen = 0 WHERE on_screen = 1")
+            for row in rows:
+                db.execute(
+                    "INSERT INTO chats (conversation_id, display_name, stranger, on_screen, "
+                    "last_message_at_ms, first_seen_ms, updated_ms) VALUES (?, ?, ?, 1, ?, ?, ?) "
+                    "ON CONFLICT (conversation_id) DO UPDATE SET display_name = excluded.display_name, "
+                    "stranger = excluded.stranger, on_screen = 1, updated_ms = excluded.updated_ms, "
+                    "last_message_at_ms = CASE WHEN excluded.last_message_at_ms IS NULL "
+                    "THEN chats.last_message_at_ms ELSE MAX(COALESCE(chats.last_message_at_ms, 0), "
+                    "excluded.last_message_at_ms) END",
+                    (row.conversation_id, row.nickname or "", int(bool(row.stranger)),
+                     row.last_message_at_ms, at, at),
+                )
 
     def _ensure_chat(self, db, conversation_id: str, at: int) -> None:
         # A message can arrive for a fan the roster has not been recorded for
@@ -248,6 +277,48 @@ class Store:
     def messages_after(self, seq: int, *, limit: int) -> List[dict]:
         return self._rows(f"SELECT {_MESSAGE_COLUMNS} FROM messages WHERE seq > ? ORDER BY seq LIMIT ?",
                           (seq, limit))
+
+    def max_seq(self) -> int:
+        return self._scalar("SELECT COALESCE(MAX(seq), 0) FROM messages")
+
+    def last_ingested_ms(self) -> Optional[int]:
+        return self._scalar("SELECT MAX(observed_at_ms) FROM messages")
+
+    def scan_messages(self, *, forward: bool, position: int, limit: int, conversation_id: str = None,
+                      types: Sequence[str] = (), since_ms: int = None, until_ms: int = None):
+        """One page of the cursor scan: ``(rows, top)``.
+
+        Forward reads ``seq > position`` ascending, backward ``seq <= position``
+        descending, ``limit + 1`` rows so the caller can tell ``has_more``.
+        ``top`` is the highest seq when the page was read, taken under the
+        same lock, so a forward cursor can move past everything scanned.
+        """
+        where, args = ["m.seq > ?" if forward else "m.seq <= ?"], [position]
+        if conversation_id is not None:
+            where.append("m.conversation_id = ?")
+            args.append(conversation_id)
+        if types:
+            where.append(f"m.type IN ({', '.join('?' for _ in types)})")
+            args.extend(types)
+        if since_ms is not None:
+            where.append("m.observed_at_ms >= ?")
+            args.append(since_ms)
+        if until_ms is not None:
+            where.append("m.observed_at_ms < ?")
+            args.append(until_ms)
+        order = "ASC" if forward else "DESC"
+        sql = f"{_MESSAGE_SELECT} WHERE {' AND '.join(where)} ORDER BY m.seq {order} LIMIT ?"
+        with self._lock:
+            top = self.max_seq()
+            rows = self._rows(sql, args + [limit + 1])
+        return rows, top
+
+    def chat(self, conversation_id: str) -> Optional[dict]:
+        rows = self._rows("SELECT * FROM chats WHERE conversation_id = ?", (conversation_id,))
+        return rows[0] if rows else None
+
+    def chats(self) -> List[dict]:
+        return self._rows("SELECT * FROM chats")
 
     def media(self, media_id: str) -> Optional[dict]:
         rows = self._rows("SELECT * FROM media WHERE media_id = ?", (media_id,))

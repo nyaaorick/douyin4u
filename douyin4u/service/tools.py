@@ -1,0 +1,276 @@
+# encoding:utf-8
+
+"""The MCP tools' bodies: validated input in, the contract's ``data`` out.
+
+Each tool is an input model (the published input schema and its validator)
+and an async handler that answers from the index. A handler raises
+``ServiceError`` for a contract error; the envelope is built around it by
+the server. Nothing here touches the page: every answer comes from the store
+and from state the page thread already reported.
+
+Shapes are wechat-heron's (03-contracts-mcp.md) with the differences of
+douyin-mcp.md; where a field is Douyin's own it says so.
+"""
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import json
+from typing import List, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from douyin4u.service.clock import ms_to_timestamp, timestamp_to_ms
+from douyin4u.service.errors import ServiceError
+
+SOURCE_KIND = "browser_page"
+BACKFILL_NOTE = ("After downtime the service delivers what the page still shows beyond each fan's "
+                 "persisted position, and nothing older.")
+WAIT_SLICE_S = 30.0
+
+
+class ToolInput(BaseModel):
+    """Strict: a wrong type or an unknown argument is INVALID_ARGUMENT."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    account_id: Optional[str] = Field(default=None, description="Defaults to the one account, \"default\".")
+
+
+def invalid(field: str, reason: str, message: str = "Tool arguments failed validation.") -> ServiceError:
+    return ServiceError("INVALID_ARGUMENT", message, details={"field": field, "reason": reason})
+
+
+def parse_time(value: Optional[str], field: str) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        return timestamp_to_ms(value)
+    except ValueError:
+        raise invalid(field, "timestamp") from None
+
+
+def stamp(ms: Optional[int]) -> Optional[str]:
+    return None if ms is None else ms_to_timestamp(ms)
+
+
+def index_status(ctx) -> dict:
+    return {
+        "source_kind": SOURCE_KIND,
+        "collecting": bool(ctx.collecting()),
+        "last_ingested_at": stamp(ctx.store.last_ingested_ms()),
+        "backfill": "unknown",
+        "note": BACKFILL_NOTE,
+    }
+
+
+# ============================================================== the cursor
+# Opaque to callers: "c1." + base64url("<account>:<seq>"). Bound to one
+# account and valid across restarts, because seq is the index's own key.
+_CURSOR_PREFIX = "c1."
+
+
+def encode_cursor(account_id: str, seq: int) -> str:
+    raw = f"{account_id}:{seq}".encode("utf-8")
+    return _CURSOR_PREFIX + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_cursor(text: str, account_id: str, store) -> int:
+    if text == "earliest":
+        return 0
+    if text == "latest":
+        return store.max_seq()
+    bad = ServiceError("INVALID_CURSOR", "The cursor is malformed or belongs to another account.",
+                       details={"kind": "cursor"})
+    if not text.startswith(_CURSOR_PREFIX):
+        raise bad
+    body = text[len(_CURSOR_PREFIX):]
+    try:
+        raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode("utf-8")
+        owner, _, seq = raw.rpartition(":")
+        position = int(seq)
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        raise bad from None
+    if owner != account_id or position < 0:
+        raise bad
+    return position
+
+
+# ===================================================== douyin_list_messages
+class ListMessagesInput(ToolInput):
+    conversation_id: Optional[str] = Field(default=None, description="Only this conversation (the fan's secUid).")
+    cursor: Optional[str] = Field(default=None, description="Opaque cursor, or \"earliest\" / \"latest\".")
+    direction: Literal["forward", "backward"] = "forward"
+    limit: int = Field(default=50, ge=1, le=200)
+    types: Optional[List[str]] = Field(default=None, min_length=1, max_length=20)
+    since: Optional[str] = Field(default=None, description="On observed_at, inclusive (RFC 3339).")
+    until: Optional[str] = Field(default=None, description="On observed_at, exclusive (RFC 3339).")
+    wait_ms: int = Field(default=0, ge=0, le=30000,
+                         description="Forward only: return as soon as a matching message is indexed.")
+
+
+def message_out(row: dict, account_id: str) -> dict:
+    is_self = row["direction"] == "outbound"
+    attachments = []
+    if row["media_id"]:
+        attachments.append({"media_id": row["media_id"], "kind": "image", "filename": None,
+                            "original_availability": "referenced"})
+    return {
+        "message_id": row["message_id"],
+        "seq": row["seq"],
+        "account_id": account_id,
+        "conversation_id": row["conversation_id"],
+        "direction": row["direction"],
+        "sender": {
+            "source_id": None if is_self else row["conversation_id"],
+            "display_name": None if is_self else (row.get("chat_name") or None),
+            "is_self": is_self,
+        },
+        "sent_at": stamp(row["sent_at_ms"]),
+        "observed_at": stamp(row["observed_at_ms"]),
+        "type": row["type"],
+        "text": row["text"],
+        "source": {"kind": SOURCE_KIND, "source_message_id": row["server_id"], "identity": "source_id"},
+        "attachments": attachments,
+        # Douyin's own fields. origin is reported for the account's own
+        # messages only; an inbound message has none to report.
+        "origin": row["origin"] if is_self else None,
+        "self_only": bool(row["self_only"]),
+    }
+
+
+def _messages_page(inp: ListMessagesInput, ctx, position: int, filters: dict) -> dict:
+    forward = inp.direction == "forward"
+    rows, top = ctx.store.scan_messages(forward=forward, position=position, limit=inp.limit, **filters)
+    has_more = len(rows) > inp.limit
+    rows = rows[:inp.limit]
+    if forward:
+        # Past everything scanned: with filters, the rows skipped too.
+        next_position = rows[-1]["seq"] if has_more else max(position, top)
+    else:
+        next_position = rows[-1]["seq"] - 1 if has_more else 0
+    return {
+        "messages": [message_out(r, ctx.account_id) for r in rows],
+        "next_cursor": encode_cursor(ctx.account_id, next_position),
+        "has_more": has_more,
+        "index": index_status(ctx),
+    }
+
+
+async def list_messages(inp: ListMessagesInput, ctx) -> dict:
+    since_ms = parse_time(inp.since, "since")
+    until_ms = parse_time(inp.until, "until")
+    if since_ms is not None and until_ms is not None and since_ms >= until_ms:
+        raise invalid("since", "since_not_before_until")
+    if inp.conversation_id is not None and ctx.store.chat(inp.conversation_id) is None:
+        raise ServiceError("CONVERSATION_NOT_FOUND", "Unknown conversation.",
+                           details={"conversation_id": inp.conversation_id})
+    default = "earliest" if inp.direction == "forward" else "latest"
+    position = decode_cursor(inp.cursor if inp.cursor is not None else default, ctx.account_id, ctx.store)
+    filters = {"conversation_id": inp.conversation_id, "types": inp.types or (),
+               "since_ms": since_ms, "until_ms": until_ms}
+
+    signal = ctx.store.messages_changed
+    loop_deadline = None
+    while True:
+        seen = signal.version
+        page = _messages_page(inp, ctx, position, filters)
+        if page["messages"] or inp.direction != "forward" or inp.wait_ms == 0:
+            return page
+        now = asyncio.get_running_loop().time()
+        if loop_deadline is None:
+            loop_deadline = now + inp.wait_ms / 1000.0
+        if now >= loop_deadline:
+            return page
+        # Nothing matched: the scan moved the cursor past what it skipped.
+        position = decode_cursor(page["next_cursor"], ctx.account_id, ctx.store)
+        if not await signal.wait(seen, min(WAIT_SLICE_S, loop_deadline - now)):
+            return page
+
+
+# ======================================================== douyin_list_chats
+class ListChatsInput(ToolInput):
+    query: Optional[str] = Field(default=None, max_length=100,
+                                 description="Case-insensitive substring of display_name; a search aid only.")
+    kind: Optional[Literal["direct", "group", "official", "system", "unknown"]] = None
+    identity_status: Optional[Literal["verified", "unverified", "ambiguous", "stale"]] = None
+    limit: int = Field(default=50, ge=1, le=200)
+    page_token: Optional[str] = None
+
+
+def chat_out(row: dict, *, send_available: bool, duplicate: bool) -> dict:
+    # A fan can be opened only through its visible row, so a known fan whose
+    # row was not on screen at the last roster read cannot be sent to.
+    on_screen = bool(row["on_screen"])
+    if not on_screen:
+        reason = "TARGET_UNVERIFIABLE"
+    elif not send_available:
+        reason = "UNSUPPORTED"
+    else:
+        reason = None
+    return {
+        "conversation_id": row["conversation_id"],
+        "kind": "direct",
+        "display_name": row["display_name"],
+        "remark": None,
+        "identity_status": "verified" if on_screen else "stale",
+        "sendable": reason is None,
+        "not_sendable_reason": reason,
+        "source": {"kind": SOURCE_KIND, "source_conversation_id": row["conversation_id"]},
+        "duplicate_display_name": duplicate,
+        "member_count": None,
+        "last_message_at": stamp(row["last_message_at_ms"]),
+        "created_at": stamp(row["first_seen_ms"]),
+        "updated_at": stamp(row["updated_ms"]),
+        "stranger": bool(row["stranger"]),
+    }
+
+
+def _chat_key(chat: dict, row: dict) -> list:
+    """Order: last_message_at descending with nulls last, then conversation_id."""
+    at = row["last_message_at_ms"]
+    return [at is None, -(at or 0), chat["conversation_id"]]
+
+
+def _filters_fingerprint(inp: ListChatsInput) -> str:
+    bound = json.dumps([inp.query, inp.kind, inp.identity_status], ensure_ascii=False)
+    return hashlib.sha256(bound.encode("utf-8")).hexdigest()[:16]
+
+
+def _decode_page_token(token: str, fingerprint: str) -> list:
+    try:
+        body = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+        if body["f"] == fingerprint and isinstance(body["k"], list) and len(body["k"]) == 3:
+            return body["k"]
+    except (binascii.Error, ValueError, KeyError, TypeError):
+        pass
+    raise ServiceError("INVALID_CURSOR", "The page token is malformed or was made for other filters.",
+                       details={"kind": "page_token"})
+
+
+async def list_chats(inp: ListChatsInput, ctx) -> dict:
+    fingerprint = _filters_fingerprint(inp)
+    after = _decode_page_token(inp.page_token, fingerprint) if inp.page_token else None
+    rows = ctx.store.chats()
+    names = [r["display_name"] for r in rows]
+    entries = []
+    for row in rows:
+        chat = chat_out(row, send_available=ctx.send_available,
+                        duplicate=bool(row["display_name"]) and names.count(row["display_name"]) > 1)
+        if inp.query is not None and inp.query.lower() not in chat["display_name"].lower():
+            continue
+        if inp.kind is not None and chat["kind"] != inp.kind:
+            continue
+        if inp.identity_status is not None and chat["identity_status"] != inp.identity_status:
+            continue
+        entries.append((_chat_key(chat, row), chat))
+    entries.sort(key=lambda e: e[0])
+    if after is not None:
+        entries = [e for e in entries if e[0] > after]
+    page = entries[:inp.limit]
+    token = None
+    if len(entries) > inp.limit:
+        raw = json.dumps({"f": fingerprint, "k": page[-1][0]}, ensure_ascii=False).encode("utf-8")
+        token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return {"chats": [chat for _, chat in page], "next_page_token": token, "index": index_status(ctx)}
