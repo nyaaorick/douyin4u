@@ -37,19 +37,24 @@ def _row(seq, kind="text", is_me=False, text="t", short_id=SHORT, server_id=None
 
 
 def _bubble(seq, **kw):
-    """A message as the page renders it: a divider row, then the bubble,
-    both sitting on the same message object."""
-    return [_row(seq, kind="divider", text=""), _row(seq, **kw)]
+    """A message as the page renders it: one row, for its bubble."""
+    return [_row(seq, **kw)]
 
 
 # ------------------------------------------------------------ read_panel_messages
-def test_a_divider_and_its_bubble_become_one_message():
+def test_each_bubble_becomes_one_message():
     read = read_panel_messages(_bubble(59, text="hi") + _bubble(60, text="yo"), SHORT)
 
     assert [m.seq for m in read.messages] == [59, 60]
     assert [m.text for m in read.messages] == ["hi", "yo"]
     assert read.complete is True
     assert read.foreign is False
+
+
+def test_a_message_the_page_renders_twice_is_kept_once():
+    read = read_panel_messages(_bubble(59, text="hi") + _bubble(59, text="hi") + _bubble(60), SHORT)
+
+    assert [m.seq for m in read.messages] == [59, 60]
 
 
 def test_rows_left_over_from_another_conversation_make_the_whole_read_foreign():

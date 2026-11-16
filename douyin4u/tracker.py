@@ -53,7 +53,6 @@ from typing import List, NamedTuple, Optional
 logger = logging.getLogger(__name__)
 
 _MARKS_VERSION = 1
-_KIND_DIVIDER = "divider"
 # How far from its newest end the message list may sit and still count as
 # showing it: a sub-pixel scroll offset is not the operator scrolling away.
 _NEWEST_EDGE_PX = 4
@@ -123,9 +122,7 @@ def _parse_ms(value) -> Optional[int]:
 def read_panel_messages(items: list, active_short_id: str) -> PanelRead:
     """Turn JS_READ_PANEL's rows into this conversation's messages, in order.
 
-    Divider rows are skipped (they sit on the same message object as the
-    bubble they head, so their ids would only duplicate it); a message whose
-    server id already appeared is kept once.
+    A message whose server id already appeared is kept once.
     """
     if not active_short_id:
         return PanelRead([], complete=False, foreign=True)
@@ -137,8 +134,6 @@ def read_panel_messages(items: list, active_short_id: str) -> PanelRead:
         short_id = str(item.get("short_id") or "")
         if short_id and short_id != active_short_id:
             return PanelRead([], complete=False, foreign=True)
-        if item.get("kind") == _KIND_DIVIDER:
-            continue
         server_id = str(item.get("server_id") or "")
         seq = _parse_seq(item.get("seq"))
         if not short_id or not server_id or server_id == "0" or seq is None:

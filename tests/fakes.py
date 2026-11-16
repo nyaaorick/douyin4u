@@ -231,18 +231,14 @@ def now_ms():
 
 
 def msg_rows(seq, text="t", is_me=False, kind="text", short_id=SHORT, server_id=None, created_at_ms=None):
-    """One message as JS_READ_PANEL reports it: its date-divider row and its
-    bubble row, both sitting on the same message object."""
+    """One message as JS_READ_PANEL reports it: a row per message bubble."""
     ids = {
         "server_id": server_id or f"sid{seq}",
         "seq": str(seq),
         "created_at_ms": now_ms() if created_at_ms is None else created_at_ms,
         "short_id": short_id,
     }
-    return [
-        {"index": 0, "kind": "divider", "is_me": False, "text": "", **ids},
-        {"index": 0, "kind": kind, "is_me": is_me, "text": text, **ids},
-    ]
+    return [{"index": 0, "kind": kind, "is_me": is_me, "text": text, **ids}]
 
 
 def panel(*messages):
