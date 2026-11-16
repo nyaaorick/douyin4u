@@ -9,7 +9,14 @@ knobs was added for a failure seen live; see each class for which.
 import json
 import time
 
-from douyin4u.page.scripts import JS_COMPOSER_STATE
+from douyin4u.page.scripts import (
+    JS_COMPOSER_STATE,
+    JS_CONVERT_VOICE,
+    JS_DETECT_STATE,
+    JS_READ_PANEL,
+    JS_READ_ROSTER,
+    JS_SCROLL_TO_NEWEST,
+)
 from douyin4u.tracker import PanelMessage
 
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
@@ -23,9 +30,8 @@ CREATOR_CHAT_URL = "https://creator.douyin.com/creator-micro/data/following/chat
 
 class FakePage:
     """Stands in for a Playwright Page: mostly ``evaluate()``. Dispatches on
-    which JS snippet was passed -- the scripts are distinguishable by a
-    substring unique to each (the panel script builds a ``header_text`` key,
-    the page-state script a ``chat_ready`` key).
+    which of the page scripts was passed, by identity: a substring of the
+    script text would stop telling them apart as soon as they share code.
 
     ``active_sec_uid`` is what the real panel script reports as the
     conversation currently on screen; it defaults to the id the drain tests
@@ -84,17 +90,17 @@ class FakePage:
 
     def evaluate(self, js, *args, **kwargs):
         self.evaluated.append(js)
-        if "voice_convert" in js:
+        if js is JS_CONVERT_VOICE:
             self.voice_converts.append(args[0] if args else None)
             return json.dumps({"voice_convert": "clicked"})
-        if "scrolled_back" in js:
+        if js is JS_SCROLL_TO_NEWEST:
             self.scrolled_back += 1
             return json.dumps({"scrolled_back": True, "before": 1400})
-        if "chat_ready" in js:
+        if js is JS_DETECT_STATE:
             if self.state_raises:
                 raise RuntimeError("page went away mid-read")
             return json.dumps(self.state)
-        if "header_text" in js:
+        if js is JS_READ_PANEL:
             if self.panel_raises:
                 raise RuntimeError("page went away mid-read")
             if self.panels:
@@ -105,7 +111,9 @@ class FakePage:
             payload.setdefault("active_sec_uid", self.active_sec_uid)
             payload.setdefault("active_short_id", SHORT)
             return json.dumps(payload)
-        return json.dumps(self.roster)
+        if js is JS_READ_ROSTER:
+            return json.dumps(self.roster)
+        raise AssertionError("evaluate() was given a script the fake does not know")
 
 
 class _FakeKeyboard:
@@ -204,7 +212,7 @@ class FakeSendPage(FakePage):
         })
 
     def evaluate(self, js, *args, **kwargs):
-        if js == JS_COMPOSER_STATE:
+        if js is JS_COMPOSER_STATE:
             self.evaluated.append(js)
             return json.dumps({"text": self.composer, "focused": self.focused})
         return super().evaluate(js, *args, **kwargs)
