@@ -3,8 +3,8 @@
 # uid/gid 1000 with no capabilities and execs the session (docker/session.sh), which starts the display stack and
 # runs the command (CMD: the service).
 #
-# Fails closed: a missing or short noVNC password, or a profile locked by another host, stops the container here,
-# before any browser can start.
+# Fails closed: a missing or short noVNC password, a missing MCP bearer token, or a profile locked by another host,
+# stops the container here, before any browser can start.
 set -eu
 
 log() { echo "douyin4u-entrypoint: $*" >&2; }
@@ -76,6 +76,19 @@ one (compose: DOUYIN4U_VNC_PASSWORD_FILE), or set DOUYIN4U_VNC=off to run withou
 elif [ "${DOUYIN4U_VNC}" != "off" ]; then
   die "DOUYIN4U_VNC must be 'on' or 'off', not '${DOUYIN4U_VNC}'"
 fi
+
+# The MCP bearer token, from a secret file for the same reason as the password: the environment and the image both show
+# in docker inspect. The service reads it from DOUYIN4U_MCP_TOKEN only, so the session hands it to that one process
+# (docker/session.sh) from a private copy, which it deletes once read. Nothing else in the container, and nothing in
+# the image or the Compose file, ever holds it. The service itself refuses a token it cannot use (blank, non-ASCII).
+token_src=${DOUYIN4U_MCP_TOKEN_FILE:-/run/secrets/mcp_token}
+[ -f "$token_src" ] && [ -r "$token_src" ] || die "the MCP bearer token file $token_src is missing or unreadable. \
+Mount one (compose: DOUYIN4U_MCP_TOKEN_FILE): the service never runs without authentication."
+token=$(head -n 1 "$token_src" | tr -d '\r')
+[ -n "$token" ] || die "the MCP bearer token file $token_src is empty"
+( umask 077; printf '%s\n' "$token" > "$private_dir/mcp-token" )
+chown "$USER_ID:$GROUP_ID" "$private_dir/mcp-token"
+unset token
 
 export HOME="$home" USER=douyin4u LOGNAME=douyin4u XDG_RUNTIME_DIR="$runtime_dir"
 exec setpriv --reuid="$USER_ID" --regid="$GROUP_ID" --init-groups --inh-caps=-all \

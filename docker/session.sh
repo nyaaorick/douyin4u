@@ -7,7 +7,9 @@
 #   openbox     window manager; its bottom margin makes the work area 40 px shorter than the screen
 #   pulseaudio  one null sink, so the page sees an audio output device
 #   x11vnc      VNC on 127.0.0.1:5900 inside the container only, password from the entrypoint (DOUYIN4U_VNC=on)
-#   websockify  noVNC's web client and WebSocket bridge on port 6080, the only port published (to host loopback)
+#   websockify  noVNC's web client and WebSocket bridge on port 6080 (published to host loopback by Compose)
+#   service     the command (the MCP service, on port 8080, also published to host loopback only), last: it starts
+#               Chrome itself, on this display
 set -euo pipefail
 
 log() { echo "douyin4u-session: $*" >&2; }
@@ -72,7 +74,18 @@ else
   log "noVNC is off (DOUYIN4U_VNC=off): nobody can see or touch this display"
 fi
 
-start service "$@"
+# The service alone gets the MCP bearer token, which the entrypoint left in a private file: read once, deleted at
+# once, exported inside this subshell only. The display stack above never saw it.
+run_service() {
+  local token_file=/run/douyin4u/mcp-token
+  if [ -f "$token_file" ]; then
+    DOUYIN4U_MCP_TOKEN=$(head -n 1 "$token_file")
+    export DOUYIN4U_MCP_TOKEN
+    rm -f "$token_file"
+  fi
+  exec "$@"
+}
+start service run_service "$@"
 
 set +e
 wait -n -p exited_pid

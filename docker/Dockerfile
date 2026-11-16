@@ -2,8 +2,9 @@
 # check=skip=InvalidDefaultArgInFrom
 #
 # douyin4u image: Google Chrome Stable on an X display a person can reach through noVNC, presented as a Chinese
-# desktop (UOS identity, China time, Simplified Chinese, CJK and emoji fonts). The MCP service, built later, launches
-# and supervises Chrome itself; until then CMD is a placeholder that keeps the display stack up.
+# desktop (UOS identity, China time, Simplified Chinese, CJK and emoji fonts), and the MCP service
+# (`python -m douyin4u.service`, the image's CMD) that launches and supervises that Chrome itself and is the only
+# surface the agent sees.
 #
 # Build only through docker/build.sh: it reads docker/lock.env and passes every value as a build argument. Built
 # without them, the FROM and ADD lines below are invalid and the build stops.
@@ -40,6 +41,37 @@ ADD --checksum=sha256:${NOVNC_SHA256} https://github.com/novnc/noVNC/archive/ref
     /novnc.tar.gz
 
 ########################################################################################################################
+# The service's Python environment, built in a stage of its own so that pip, setuptools and the source tree never
+# reach the image. Every dependency is installed from docker/requirements.txt with its hash checked (a rebuild gets
+# the same bytes or fails); the package is then built from the checkout, with the pinned setuptools of
+# docker/requirements-build.txt and no build isolation, so nothing is fetched while it builds. Only the douyin4u
+# package, the `[mcp]` extra's dependencies and Playwright's pip driver go in: `playwright install` is never run (the
+# service attaches to the Chrome below, it never launches a managed browser) and the fake page (tests/) is not in
+# the build context at all.
+FROM ${BASE_IMAGE}@${BASE_IMAGE_DIGEST} AS venv
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m venv /opt/venv
+
+COPY docker/requirements.txt docker/requirements-build.txt /tmp/requirements/
+RUN /opt/venv/bin/pip install --require-hashes --no-deps -r /tmp/requirements/requirements-build.txt \
+      -r /tmp/requirements/requirements.txt
+
+COPY pyproject.toml README.md /src/
+COPY douyin4u /src/douyin4u
+RUN /opt/venv/bin/pip install --no-build-isolation --no-deps /src \
+ && /opt/venv/bin/pip check \
+# Nothing installs anything in a running container: no pip and no setuptools left in the environment.
+ && /opt/venv/bin/pip uninstall -y pip setuptools \
+ && /opt/venv/bin/python -c "import douyin4u.service, mcp, cryptography, PIL, playwright"
+
+########################################################################################################################
 FROM ${BASE_IMAGE}@${BASE_IMAGE_DIGEST} AS image
 
 ARG TARGETARCH
@@ -58,7 +90,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
 # tini: PID 1, forwards docker stop's SIGTERM and reaps orphans (Chrome leaves some).
       tini \
-# python3: tools/fingerprint.py (standard library only) and, later, the MCP service.
+# python3: the interpreter of the service's environment (/opt/venv, built above), and what runs
+# tools/fingerprint.py and the health check (standard library only).
       python3 \
 # procps: ps/pgrep for an operator diagnosing the process tree with `docker exec`.
       procps \
@@ -149,17 +182,29 @@ COPY docker/chrome-flags /etc/douyin4u/
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/douyin4u-entrypoint
 COPY --chmod=0755 docker/session.sh /usr/local/bin/douyin4u-session
 COPY --chmod=0755 docker/healthcheck.sh /usr/local/bin/douyin4u-health
-COPY --chmod=0755 docker/service-placeholder.sh /usr/local/bin/douyin4u-service
 COPY --chmod=0644 tools/fingerprint.py /usr/local/lib/douyin4u/fingerprint.py
+# Owned by root and read-only at run time (compose.yaml mounts the root filesystem read-only; uid 1000 cannot write
+# here either).
+COPY --from=venv /opt/venv /opt/venv
 
-# The contract between the image and whoever launches Chrome (tools/fingerprint.py now, the MCP service later):
+# The contract between the image and whoever launches Chrome (the MCP service, and tools/fingerprint.py):
 #   DOUYIN4U_CHROME             the browser binary (no search for an installed browser: douyin4u fails closed)
 #   DOUYIN4U_CHROME_FLAGS_FILE  the image's Chrome flags, one per line
 #   DOUYIN4U_PROFILE_DIR        --user-data-dir: the logged-in session, a volume of its own
 #   DOUYIN4U_CDP_PORT           --remote-debugging-port: not 9222 (a page can probe the default), bound to
 #                               127.0.0.1 by Chrome, never published
 #   DOUYIN4U_SCREEN             Xvfb's screen 0
-ENV DISPLAY=:99 \
+# The service's own fixed settings (the operator's are in compose.yaml; the bearer token is in neither: the
+# entrypoint reads it from the secret file DOUYIN4U_MCP_TOKEN_FILE and hands it to the service process alone):
+#   DOUYIN4U_HOST               0.0.0.0, inside the container's own network namespace: Docker forwards a published
+#                               port to the container's interface, not to its loopback. Compose publishes it on the
+#                               host's 127.0.0.1 only
+#   DOUYIN4U_DISPLAY            the X display of the screen, which the screenshot grabs
+ENV PATH=/opt/venv/bin:$PATH \
+    VIRTUAL_ENV=/opt/venv \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    DISPLAY=:99 \
     XDG_RUNTIME_DIR=/run/user/1000 \
     DOUYIN4U_CHROME=/usr/bin/google-chrome-stable \
     DOUYIN4U_CHROME_FLAGS_FILE=/etc/douyin4u/chrome-flags \
@@ -168,16 +213,24 @@ ENV DISPLAY=:99 \
     DOUYIN4U_CDP_PORT=38917 \
     DOUYIN4U_SCREEN=1920x1080x24 \
     DOUYIN4U_VNC=on \
-    DOUYIN4U_VNC_PASSWORD_FILE=/run/secrets/vnc_password
+    DOUYIN4U_VNC_PASSWORD_FILE=/run/secrets/vnc_password \
+    DOUYIN4U_MCP_TOKEN_FILE=/run/secrets/mcp_token \
+    DOUYIN4U_HOST=0.0.0.0 \
+    DOUYIN4U_PORT=8080 \
+    DOUYIN4U_DISPLAY=:99
 
 VOLUME ["/data", "/profile"]
-# noVNC only. The CDP port is never exposed.
-EXPOSE 6080
+# The MCP service and noVNC. Neither is published by the image: compose.yaml publishes both on the host's loopback.
+# The CDP port is never exposed.
+EXPOSE 8080 6080
 WORKDIR /home/douyin4u
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["/usr/local/bin/douyin4u-health"]
+# Probes that fail in the first 60 s do not count (the service, and the Chrome it starts, are coming up); after that
+# three misses in a row mark the container unhealthy.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["/usr/local/bin/douyin4u-health"]
 
 # tini is PID 1; the entrypoint prepares volumes and runtime state as root, drops to uid 1000 and execs the session,
-# which starts the display stack and then runs CMD (the service) as its child.
+# which starts the display stack and then runs CMD (the service) as its child. The service launches Chrome as its own
+# supervised child, and exits when it must: the session then stops the rest and the container restarts as a whole.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/douyin4u-entrypoint"]
-CMD ["/usr/local/bin/douyin4u-service"]
+CMD ["/opt/venv/bin/python", "-m", "douyin4u.service"]
