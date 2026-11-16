@@ -340,20 +340,17 @@ async (serverId) => {
 # on 2026-09-17 a fan received only the tail of a reply for what looks like
 # exactly this reason, while the operator was on the same page. activeElement
 # is the authority (the contenteditable itself takes focus, but a child node is
-# tolerated too); document.hasFocus() is reported alongside as advisory only --
-# a browser window that is merely behind another one still types fine, so it
-# must never gate a send.
+# tolerated too). The window's own focus (document.hasFocus()) is deliberately
+# not read: a browser window that is merely behind another one still types
+# fine, so it must never gate a send.
 JS_COMPOSER_STATE = r"""
 () => {
   const el = document.querySelector('[data-e2e="msg-input"] [contenteditable="true"]');
-  const pageFocused = document.hasFocus();
-  if (!el) return JSON.stringify({ present: false, text: '', focused: false, page_focused: pageFocused });
+  if (!el) return JSON.stringify({ text: '', focused: false });
   const active = document.activeElement;
   return JSON.stringify({
-    present: true,
     text: String(el.innerText || '').replace(/[​-‍﻿]/g, ''),
     focused: Boolean(active && (active === el || el.contains(active))),
-    page_focused: pageFocused,
   });
 }
 """

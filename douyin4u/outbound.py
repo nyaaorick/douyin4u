@@ -321,7 +321,7 @@ class OutboundMixin:
         try:
             return json.loads(self._page.evaluate(JS_COMPOSER_STATE))
         except Exception:
-            return {"present": False, "text": "", "focused": False, "page_focused": False}
+            return {"text": "", "focused": False}
 
     def _composer_text(self) -> str:
         return self._composer_state().get("text") or ""

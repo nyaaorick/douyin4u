@@ -9,6 +9,7 @@ knobs was added for a failure seen live; see each class for which.
 import json
 import time
 
+from douyin4u.page_scripts import JS_COMPOSER_STATE
 from douyin4u.tracker import PanelMessage
 
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
@@ -209,12 +210,9 @@ class FakeSendPage(FakePage):
         })
 
     def evaluate(self, js, *args, **kwargs):
-        if "page_focused" in js:
+        if js == JS_COMPOSER_STATE:
             self.evaluated.append(js)
-            return json.dumps({
-                "present": True, "text": self.composer,
-                "focused": self.focused, "page_focused": True,
-            })
+            return json.dumps({"text": self.composer, "focused": self.focused})
         return super().evaluate(js, *args, **kwargs)
 
 
