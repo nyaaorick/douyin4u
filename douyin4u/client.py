@@ -363,6 +363,10 @@ class Douyin(PageLoop, InboundScanMixin):
         # sec_uid -> when its open panel was first seen scrolled away from its
         # newest message this episode (see _note_behind).
         self._behind_since = {}
+        # The account's own messages handed to the sink unflagged, by server id,
+        # oldest first: what a later self_only flip is offered again for (see
+        # inbound._offer_flips).
+        self._unflagged = {}
         # A voice note held for its transcript: serverId -> (sec_uid,
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}

@@ -27,6 +27,10 @@ the order of operations around it:
    directions: the account's own messages are handed out too, flagged
    ``is_self``, because only the host knows which of them it sent and which
    a person typed on the real page or app.
+   An own message handed out that a later read shows flagged ``self_only``
+   (Douyin kept it to its sender) is handed out once more with the flag, in a
+   call that leaves the position where it is (``_offer_flips``): the open
+   conversation's panel, or the roster's newest message of any other.
 4. A voice note is held until its transcript is on the page: the first
    read clicks its 转文字 and stops there, and a later read hands it out with
    the text (``_hold_for_voice_text``). The one click per note is a person's
@@ -48,6 +52,7 @@ from douyin4u.ingest import (
     STEP_BASELINE,
     STEP_DELIVER,
     STEP_OPEN,
+    STEP_QUIET,
     first_sight_position,
     messages_after,
     newest_at_ms,
@@ -83,6 +88,11 @@ _BASELINE_RECHECK_MS = 800
 # clicked. Live it took about a second (2026-10-07); past this the note is
 # handed out without text rather than holding up every message behind it.
 _VOICE_TEXT_WAIT_SECONDS = 10.0
+
+# How many handed-out own messages are watched for a later self_only flip, the
+# oldest dropped first: a flip comes within minutes of the send, and only a
+# message the page still shows can be seen flipping.
+_UNFLAGGED_MAX = 1000
 
 
 def _active_row(roster: list):
@@ -162,7 +172,11 @@ class InboundScanMixin:
             if not sec_uid or row.get("is_group") or sec_uid == skip_sec_uid:
                 continue
             step = roster_step(row, self._sink.position(sec_uid), self._first_start_ms)
-            if step.action == STEP_DELIVER:
+            if step.action == STEP_QUIET and step.message is not None:
+                # Already past the position: only a self_only flip is news.
+                if not self._offer_flips(sec_uid, row, [step.message]):
+                    return False
+            elif step.action == STEP_DELIVER:
                 if not self._hand_out(sec_uid, row, [step.message]):
                     return False
             elif step.action == STEP_BASELINE:
@@ -278,6 +292,8 @@ class InboundScanMixin:
             return False
 
         row = next((r for r in roster if r.get("sec_uid") == sec_uid), None) or {}
+        if not self._offer_flips(sec_uid, row, read.messages):
+            return False
         behind = panel_is_behind(read.messages, newest_seq(row), panel.get("scrolled_px"))
         self._note_behind(sec_uid, behind, newest_seq(row), read.messages[-1].seq)
         # A send typing into this conversation reads it and touches nothing.
@@ -500,30 +516,55 @@ class InboundScanMixin:
             "the page and page/selectors.py needs updating"
         )
 
+    def _dymsg(self, sec_uid: str, row: dict, message) -> DyMsg:
+        """One panel message as it is handed out, named as the roster row names its fan."""
+        return DyMsg(
+            id=message.server_id,
+            seq=message.seq,
+            type=message.kind,
+            content=message.text,
+            peer=sec_uid,
+            peer_nickname=row.get("nickname") or "",
+            is_self=message.is_me,
+            is_stranger=bool(row.get("is_stranger")),
+            created_at_ms=message.created_at_ms,
+            self_only=message.self_only,
+            callback_code=message.callback_code,
+            raw_type=message.raw_type,
+            image=message.image,
+        )
+
     def _hand_out(self, sec_uid: str, row: dict, new: list) -> bool:
         """Hand the new messages to the sink, oldest first, and move the
         fan's position past them; False when the sink refused them."""
-        nickname = row.get("nickname") or ""
-        is_stranger = bool(row.get("is_stranger"))
-        messages = [
-            DyMsg(
-                id=message.server_id,
-                seq=message.seq,
-                type=message.kind,
-                content=message.text,
-                peer=sec_uid,
-                peer_nickname=nickname,
-                is_self=message.is_me,
-                is_stranger=is_stranger,
-                created_at_ms=message.created_at_ms,
-                self_only=message.self_only,
-                callback_code=message.callback_code,
-                raw_type=message.raw_type,
-                image=message.image,
-            )
-            for message in new
-        ]
-        return self._deliver(sec_uid, messages, new[-1].seq)
+        if not self._deliver(sec_uid, [self._dymsg(sec_uid, row, message) for message in new], new[-1].seq):
+            return False
+        for message in new:
+            if message.is_me and not message.self_only:
+                self._unflagged[message.server_id] = None
+        while len(self._unflagged) > _UNFLAGGED_MAX:
+            del self._unflagged[next(iter(self._unflagged))]
+        return True
+
+    def _offer_flips(self, sec_uid: str, row: dict, messages: list) -> bool:
+        """Offer again each of the account's own messages that was handed out
+        unflagged and that *messages* (a read of the conversation) now show as
+        ``self_only``: Douyin kept it to its sender, so the fan never received
+        it, and the sink updates the stored message in place by its id. In a
+        call that leaves the position where it is, once per message. A message
+        this process did not hand out is not offered -- the sink holds no
+        such message to update (history a first sight skipped, anything from
+        before a restart). False when the sink refused it, and the same flip
+        is offered again on a later read."""
+        flipped = [m for m in messages if m.is_me and m.self_only and m.server_id in self._unflagged]
+        position = self._sink.position(sec_uid)
+        if not flipped or position is None:
+            return True
+        if not self._deliver(sec_uid, [self._dymsg(sec_uid, row, m) for m in flipped], position):
+            return False
+        for message in flipped:
+            del self._unflagged[message.server_id]
+        return True
 
     def _deliver(self, sec_uid: str, messages: list, position: int) -> bool:
         """The one place a position moves: the sink stores *messages* and

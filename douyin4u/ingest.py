@@ -319,5 +319,10 @@ class Sink(Protocol):
         position moves. A raise means neither happened: the page thread
         counts nothing as delivered and offers the same messages again on a
         later read, so a sink deduplicates a redelivery by the message's
-        ``id`` (Douyin's server id)."""
+        ``id`` (Douyin's server id).
+
+        A message already handed out can come again, once, with ``self_only``
+        now True (Douyin kept it to its sender): the same ``id``, the same
+        ``seq``, and the fan's *current* position, which has not moved. The
+        sink updates the stored message in place."""
 

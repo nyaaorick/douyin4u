@@ -12,13 +12,8 @@ call that leaves the position where it is; the sink updates the stored message
 in place by its id (``ingest.Sink``).
 """
 
-import pytest
-
 from douyin4u import Douyin
 from fakes import FakePage, RecordingSink, msg_rows, panel, row
-
-
-RED = pytest.mark.xfail(strict=True, reason="a flip below the position is never offered again")
 
 
 class RecordingMessagesSink(RecordingSink):
@@ -54,7 +49,6 @@ def _drain(dy):
     dy._drain_open_panel("fan1", [row("fan1")])
 
 
-@RED
 def test_an_own_message_that_flips_self_only_is_offered_again_with_the_new_value_and_the_same_position():
     sink = RecordingMessagesSink({"fan1": 60})
     dy = _client(sink, msg_rows(60), _own(61))
@@ -69,7 +63,6 @@ def test_an_own_message_that_flips_self_only_is_offered_again_with_the_new_value
     assert sink.positions["fan1"] == 61
 
 
-@RED
 def test_a_flip_is_offered_once_not_on_every_read_after_it():
     sink = RecordingMessagesSink({"fan1": 60})
     dy = _client(sink, msg_rows(60), _own(61))
@@ -117,7 +110,6 @@ def test_a_fans_own_flag_means_nothing_and_is_never_offered():
     assert sink.messages == [[("sid61", False)]]
 
 
-@RED
 def test_a_sink_that_cannot_take_the_flip_is_offered_it_again_on_the_next_read():
     sink = RecordingMessagesSink({"fan1": 60})
     dy = _client(sink, msg_rows(60), _own(61))
@@ -133,7 +125,6 @@ def test_a_sink_that_cannot_take_the_flip_is_offered_it_again_on_the_next_read()
     assert len(sink.calls) == 3
 
 
-@RED
 def test_a_flip_in_a_conversation_that_is_not_open_is_read_from_the_roster_with_nothing_opened():
     """The newest message of a conversation is on the roster whether or not
     it is open: after a reply the creator's tab often moves on."""
