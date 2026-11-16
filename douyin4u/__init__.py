@@ -16,7 +16,8 @@ page research behind it.
 """
 
 from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL, focus_chat_tab
-from douyin4u.client import (
+from douyin4u.client import Douyin, SendHandle
+from douyin4u.loop import (
     PAGE_CHALLENGE,
     PAGE_CHAT_NOT_RENDERED,
     PAGE_LOADING,
@@ -25,8 +26,6 @@ from douyin4u.client import (
     PAGE_STATES,
     PAGE_UNREADABLE,
     PAGE_WRONG_PAGE,
-    Douyin,
-    SendHandle,
 )
 from douyin4u.dymsg import TYPE_TEXT, TYPE_VOICE, DyMsg
 from douyin4u.humanize import SendBudget, in_quiet_hours, parse_quiet_hours

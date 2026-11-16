@@ -17,12 +17,8 @@ import pytest
 import douyin4u.client as client_module
 from douyin4u import PAGE_STATES, STATUS_OK, Douyin
 from douyin4u.browser import cdp_port_open
-from douyin4u.client import (
-    _RETURN_RETRY_SECONDS,
-    _WRONG_PAGE_GRACE_SECONDS,
-    SendHandle,
-    _on_chat_page,
-)
+from douyin4u.client import SendHandle, _on_chat_page
+from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
 from fakes import CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, reported, tracked
 
 
