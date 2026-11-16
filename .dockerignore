@@ -1,0 +1,24 @@
+# Build context for docker/Dockerfile: an allow-list. Everything is excluded, then only what the image copies is let
+# back in. browser-profile/ is a logged-in Douyin session (account credentials): it must never reach a build context,
+# a layer or a registry.
+*
+!docker/
+!tools/fingerprint.py
+
+# Never, even if a line above is widened later (in .dockerignore the last matching line wins, so these stay last).
+**/browser-profile
+**/browser-profile/**
+**/.git
+**/.env
+**/.env.*
+**/*.env
+!docker/lock.env
+**/secrets
+**/vnc_password*
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.venv
+**/*.egg-info
+tests/
+data/
