@@ -39,7 +39,7 @@ from douyin4u.outbound import reply_lines
 from douyin4u.service.clock import ms_to_timestamp, new_id
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.notify import Signal
-from douyin4u.service.port import SendOutcome
+from douyin4u.service.port import LineResult, SendOutcome
 from douyin4u.tracker import alnum_only
 
 logger = logging.getLogger(__name__)
@@ -498,21 +498,31 @@ class Jobs:
     def _finish(self, job_id: str, outcome: Optional[SendOutcome]) -> None:
         job = self._store.job(job_id)
         total = job["lines_total"]
+        # A started send that says nothing, or whose outcome leaves out a line
+        # the page thread reported entered, broke SendOutcome's promise. Such a
+        # line may be on the fan's screen: it is unconfirmed, and the job can
+        # end unknown at best, never failed with "nothing was sent".
+        broken = outcome is None
         if outcome is None:
             outcome = SendOutcome(lines_total=total, raised="the page side reported no outcome")
+        listed = {line.index for line in outcome.lines}
+        omitted = tuple(LineResult(index=row["line_index"], outcome="unconfirmed")
+                        for row in self._store.sent_lines_of(job_id) if row["line_index"] not in listed)
+        broken = broken or bool(omitted)
+        lines = tuple(sorted(outcome.lines + omitted, key=lambda line: line.index))
         # The ledger follows the outcome: a line that may be on the page stays.
-        for line in outcome.lines:
+        for line in lines:
             if line.outcome in ("sent", "unconfirmed"):
                 self._store.add_sent_line(job_id=job_id, conversation_id=job["conversation_id"],
                                           line_index=line.index, norm_text=self._norm(job, line.index),
                                           server_id=line.server_id, confirmed=line.outcome == "sent")
             else:
                 self._store.drop_sent_line(job_id, line.index)
-        sent = sum(1 for line in outcome.lines if line.outcome == "sent")
+        sent = sum(1 for line in lines if line.outcome == "sent")
         counts = {"lines_sent": sent, "lines_total": total}
         now = self._clock()
-        if any(line.outcome == "unconfirmed" for line in outcome.lines):
-            cause = "adapter_error_after_commit" if outcome.raised else "confirm_timeout"
+        if broken or any(line.outcome == "unconfirmed" for line in lines):
+            cause = "adapter_error_after_commit" if broken or outcome.raised else "confirm_timeout"
             self._store.transition(job_id, ("running",), "unknown",
                                    {"error": _error("OUTCOME_UNKNOWN", {"cause": cause, **counts}),
                                     "lines_sent": sent, "reconciliation": self._pending()},
@@ -524,7 +534,7 @@ class Jobs:
                                    {"result": self._result(job_id, total, sent), "lines_sent": sent,
                                     "finished_ms": now}, step="local_result_observed", detail=counts)
         elif sent == 0:
-            first = outcome.lines[0] if outcome.lines else None
+            first = lines[0] if lines else None
             if first is not None and first.outcome == "not_sent" and first.reason == "suspended":
                 # A logout or a challenge before anything was typed: back in the
                 # queue, and not an attempt, since nothing reached the page.

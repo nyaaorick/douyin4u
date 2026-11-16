@@ -194,7 +194,6 @@ def started_then(channel, service, *, entered=(), outcome=None):
     channel.on_submit = lambda handle: threading.Thread(target=run, args=(handle,), daemon=True).start()
 
 
-@pytest.mark.xfail(strict=True, reason="F-02: a started send with no outcome ends failed, nothing sent")
 @pytest.mark.parametrize("entered", [(0,), ()], ids=["a_line_entered", "nothing_reported"])
 def test_a_started_send_that_reports_no_outcome_is_unknown_never_failed(service, channel, entered):
     started_then(channel, service, entered=entered, outcome=None)
@@ -212,7 +211,6 @@ def test_a_started_send_that_reports_no_outcome_is_unknown_never_failed(service,
     assert submit_error(service, "在吗\n吃了吗").code == "PRIOR_OUTCOME_UNKNOWN"
 
 
-@pytest.mark.xfail(strict=True, reason="F-02: a ledger row the outcome omits is dropped from the decision")
 def test_a_raise_whose_outcome_omits_an_entered_line_is_unknown(service, channel):
     started_then(channel, service, entered=(0,), outcome=lines_outcome(2, raised="tab crashed"))
     job = submit(service, "在吗\n吃了吗")["job"]
