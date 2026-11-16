@@ -274,3 +274,91 @@ async def list_chats(inp: ListChatsInput, ctx) -> dict:
         raw = json.dumps({"f": fingerprint, "k": page[-1][0]}, ensure_ascii=False).encode("utf-8")
         token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     return {"chats": [chat for _, chat in page], "next_page_token": token, "index": index_status(ctx)}
+
+
+# =================================================== douyin_account_status
+class AccountStatusInput(ToolInput):
+    pass
+
+
+async def account_status(inp: AccountStatusInput, ctx) -> dict:
+    return ctx.service.account_status(ctx.account_id)
+
+
+# ================================================== douyin_get_diagnostics
+DIAGNOSTIC_SECTIONS = ("account", "runtime", "events", "jobs", "collection", "storage", "environment",
+                       "capabilities")
+
+
+class DiagnosticsInput(ToolInput):
+    sections: Optional[List[Literal["account", "runtime", "events", "jobs", "collection", "storage",
+                                    "environment", "capabilities"]]] = None
+    min_severity: Literal["info", "warning", "error"] = "warning"
+    since: Optional[str] = None
+    event_limit: int = Field(default=20, ge=1, le=200)
+    job_limit: int = Field(default=20, ge=1, le=200)
+
+
+async def diagnostics(inp: DiagnosticsInput, ctx) -> dict:
+    service = ctx.service
+    since_ms = parse_time(inp.since, "since")
+    wanted = set(inp.sections or DIAGNOSTIC_SECTIONS)
+    page = service.page()
+    now = service.clock()
+    history = [{"at": ms_to_timestamp(e["at_ms"]), "state": e["state"], "detail": e["detail"]}
+               for e in service.store.page_history(inp.event_limit)
+               if since_ms is None or e["at_ms"] >= since_ms]
+    health = page.selector_health
+    browser = page.browser
+    return {
+        "generated_at": ms_to_timestamp(now),
+        "account": service.account_status(ctx.account_id) if "account" in wanted else None,
+        "runtime": ({"managed": True, "uptime_ms": now - service.started_ms, "processes": []}
+                    if "runtime" in wanted else None),
+        "events": [] if "events" in wanted else None,
+        "jobs": service.jobs_diagnostics(inp.job_limit) if "jobs" in wanted else None,
+        "collection": index_status(ctx) if "collection" in wanted else None,
+        "storage": service.storage() if "storage" in wanted else None,
+        "environment": None,
+        "capabilities": None,
+        # Douyin's own blocks, always present.
+        "page_history": history,
+        "browser": {
+            "name": browser.name, "version": browser.version, "process": browser.process,
+            "pid": browser.pid, "started_at": stamp(browser.started_at_ms),
+            "restart_count": browser.restart_count, "reload_count": browser.reload_count,
+            "debug_port_answers": browser.debug_port_answers,
+        },
+        "selector_health": {"checked_at": stamp(health.checked_at_ms), "status": health.status,
+                            "failing": list(health.failing)},
+    }
+
+
+# ================================================================ registry
+class ToolOutput:
+    """A handler result with image blocks to attach after the envelope."""
+
+    def __init__(self, data: dict, images=()):
+        self.data = data
+        self.images = list(images)
+
+
+class ToolSpec:
+    def __init__(self, name: str, description: str, input_model, handler, *, job: bool = False):
+        self.name = name
+        self.description = description
+        self.input_model = input_model
+        self.handler = handler
+        self.job = job
+
+
+TOOLS = [
+    ToolSpec("douyin_account_status", "Account, page and runtime state of the one Douyin account.",
+             AccountStatusInput, account_status),
+    ToolSpec("douyin_list_chats", "Conversations (fans) the page has shown since the service began.",
+             ListChatsInput, list_chats),
+    ToolSpec("douyin_list_messages", "Indexed messages by cursor; wait_ms long-polls for the next one.",
+             ListMessagesInput, list_messages),
+    ToolSpec("douyin_get_diagnostics", "Runtime health, page history, browser and selector health.",
+             DiagnosticsInput, diagnostics),
+]

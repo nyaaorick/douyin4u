@@ -12,10 +12,63 @@ Plain data only: nothing here imports Playwright or the service's storage.
 """
 
 from dataclasses import dataclass, field
-from typing import Mapping, Optional, Protocol, Sequence
+from typing import Mapping, Optional, Protocol, Sequence, Tuple
 
 # Douyin's own numeric message type for an IM image (measured 2026-11-16).
 RAW_TYPE_IMAGE = 27
+
+# The contract's PageState: what the attached tab shows.
+PAGE_STATES = ("starting", "ready", "logged_out", "challenge", "wrong_page", "loading",
+               "chat_not_rendered", "page_unreadable")
+
+
+@dataclass(frozen=True)
+class SelectorHealth:
+    """The last read-only check of the page's selectors (``ok``/``stale``/``unknown``)."""
+
+    status: str = "unknown"
+    checked_at_ms: Optional[int] = None
+    failing: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BrowserStatus:
+    """The browser process as the page side sees it.
+
+    ``process`` is wechat-heron's client-process vocabulary (``running``,
+    ``starting``, ``stopped``, ``exited``, ``backoff``, ``failed``).
+    """
+
+    name: str = "Google Chrome"
+    version: Optional[str] = None
+    process: str = "starting"
+    pid: Optional[int] = None
+    started_at_ms: Optional[int] = None
+    restart_count: int = 0
+    reload_count: int = 0
+    debug_port_answers: Optional[bool] = None
+
+
+@dataclass(frozen=True)
+class PageStatus:
+    """A snapshot of the page side. Reading it never blocks and never touches the page.
+
+    ``checked_at_ms`` is when the page thread last classified the tab: the
+    heartbeat. ``lost`` says the browser or the chat tab is gone; ``repairing``
+    that the page side is re-attaching, reopening or restarting it.
+    ``reload_available`` is False once the hourly reload of Repair is spent,
+    or when nothing on the page side can reload.
+    """
+
+    state: str = "starting"
+    detail: Optional[str] = None
+    checked_at_ms: Optional[int] = None
+    thread_running: bool = False
+    lost: bool = False
+    repairing: bool = False
+    reload_available: bool = False
+    selector_health: SelectorHealth = field(default_factory=SelectorHealth)
+    browser: BrowserStatus = field(default_factory=BrowserStatus)
 
 
 @dataclass(frozen=True)
@@ -74,8 +127,10 @@ class IngestSink(Protocol):
 
     ``on_messages`` stores the messages and moves the conversation's
     position in one transaction, and raises when it cannot: the page thread
-    then keeps its own idea of what is new unchanged and reads the same
-    messages again later. ``on_roster`` is called on every roster read.
+    then keeps its own idea of what is new unchanged, stops reading, and
+    reads the same messages again later. ``on_roster`` is called on every
+    roster read; ``on_page_state`` on every change of the tab's state, which
+    is the page history.
     """
 
     def first_start_ms(self) -> int: ...
@@ -85,3 +140,17 @@ class IngestSink(Protocol):
     def on_roster(self, rows: Sequence[RosterRow]) -> None: ...
 
     def on_messages(self, conversation_id: str, messages: Sequence[PageMessage], position: int) -> None: ...
+
+    def on_page_state(self, state: str, detail: Optional[str], at_ms: int) -> None: ...
+
+
+class Channel(Protocol):
+    """What the service needs of the library's page side."""
+
+    def start(self, sink: IngestSink) -> None:
+        """Begin: the page thread calls ``sink`` from now on."""
+
+    def stop(self) -> None:
+        """Ask the page thread to finish; never closes the operator's browser."""
+
+    def page_status(self) -> PageStatus: ...

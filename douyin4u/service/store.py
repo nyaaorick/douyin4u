@@ -313,6 +313,18 @@ class Store:
             rows = self._rows(sql, args + [limit + 1])
         return rows, top
 
+    def record_page_event(self, at_ms: int, state: str, detail: Optional[str]) -> None:
+        with self._write() as db:
+            db.execute("INSERT INTO page_events (at_ms, state, detail) VALUES (?, ?, ?)", (at_ms, state, detail))
+
+    def page_history(self, limit: int) -> List[dict]:
+        """The last ``limit`` page-state transitions, oldest first."""
+        rows = self._rows("SELECT at_ms, state, detail FROM page_events ORDER BY seq DESC LIMIT ?", (limit,))
+        return rows[::-1]
+
+    def job_counts(self) -> Dict[str, int]:
+        return {r["state"]: r["n"] for r in self._rows("SELECT state, COUNT(*) AS n FROM jobs GROUP BY state")}
+
     def chat(self, conversation_id: str) -> Optional[dict]:
         rows = self._rows("SELECT * FROM chats WHERE conversation_id = ?", (conversation_id,))
         return rows[0] if rows else None

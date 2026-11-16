@@ -18,6 +18,18 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+# The MCP service (douyin4u/service/), the package's only surface. The library
+# itself never imports it, so a library-only install stays playwright alone.
+mcp = [
+    # The transport the agent's client speaks; the same pin as wechat-heron.
+    # Brings starlette, uvicorn, pydantic and httpx2 with it. Needs Python 3.10+.
+    "mcp==2.3.0",
+    # AES-256-GCM for douyin_fetch_media: the standard library has no AES.
+    # mcp already installs it; named here because the service imports it.
+    "cryptography",
+    # The screenshot (ImageGrab of the container's X display) and image sizes.
+    "pillow",
+]
 
 [tool.setuptools.packages.find]
 include = ["douyin4u*"]
