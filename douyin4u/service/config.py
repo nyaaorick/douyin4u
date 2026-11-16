@@ -138,7 +138,8 @@ def page_options(env: Mapping[str, str] = None) -> dict:
         raise ConfigError(f"DOUYIN4U_PROFILE_DIR: {locked}")
     port = _int(env, "DOUYIN4U_CDP_PORT", minimum=1)
     if port is None or port > 65535:
-        raise ConfigError(f"DOUYIN4U_CDP_PORT must be Chrome's debug port, 1-65535, got {env.get('DOUYIN4U_CDP_PORT')!r}")
+        raise ConfigError("DOUYIN4U_CDP_PORT must be Chrome's debug port, 1-65535, "
+                          f"got {env.get('DOUYIN4U_CDP_PORT')!r}")
     if port in REFUSED_CDP_PORTS:
         raise ConfigError(f"DOUYIN4U_CDP_PORT must not be {port}: a page can probe the default debug port")
     hours = (env.get("DOUYIN4U_ACTIVE_HOURS") or "").strip() or None
