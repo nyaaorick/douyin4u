@@ -191,28 +191,12 @@ def test_a_line_whose_caret_was_stolen_midway_is_aborted_not_sent(client):
     assert client._page.composer == ""
 
 
-def test_an_unreadable_panel_lets_the_line_count_as_sent(client):
-    """An unreadable read is the standing "change nothing" case; asserting a
-    negative from it would drop the rest of a reply that may well have gone."""
-    page = FakeSendPage(enter_behaviour="empty_only")
-    page.panel_raises = True
-    client._page = page
-
-    assert client._type_and_send_line("你好呀").outcome == LINE_SENT
-
-
 def test_every_line_raises_the_tab_not_only_the_first(client):
     client._page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
 
     assert client._send_now("fan1", "第一行\n第二行").sent == 2
     # Once in _send_now, then once per line.
     assert client._page.brought_to_front == 3
-
-
-def test_an_emoji_only_line_is_confirmed_by_the_composer_alone(client):
-    client._page = FakeSendPage(enter_behaviour="empty_only")
-
-    assert client._type_and_send_line("😊").outcome == LINE_SENT
 
 
 # ------------------------------------------------ confirmation fails closed
@@ -228,7 +212,6 @@ def _panel_breaks_after_enter(page):
     return page
 
 
-@pytest.mark.xfail(strict=True, reason="red: an emoji-only line counts as sent unseen")
 def test_an_emoji_only_line_is_unconfirmed(client):
     """Nothing in it survives the comparison the panel is read with, so no
     bubble can confirm it -- and an empty composer is not proof."""
@@ -239,7 +222,6 @@ def test_an_emoji_only_line_is_unconfirmed(client):
     assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "unconfirmable", True)
 
 
-@pytest.mark.xfail(strict=True, reason="red: a panel unreadable after Enter counts the line as sent")
 def test_a_panel_unreadable_after_enter_leaves_the_line_unconfirmed(client):
     client._page = _panel_breaks_after_enter(FakeSendPage(enter_behaviour="empty_only"))
 
@@ -248,7 +230,6 @@ def test_a_panel_unreadable_after_enter_leaves_the_line_unconfirmed(client):
     assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "panel_unreadable", True)
 
 
-@pytest.mark.xfail(strict=True, reason="red: a line is typed and sent with no way to confirm it")
 def test_a_panel_unreadable_before_typing_stops_the_line_untyped(client):
     """With no count of matching bubbles to compare against, nothing after
     Enter could confirm the line, so it is not typed at all."""

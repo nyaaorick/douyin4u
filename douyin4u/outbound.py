@@ -56,9 +56,6 @@ STATUS_EMPTY = -4
 _SEND_CONFIRM_RETRY_MS = 1200
 # How long Douyin is given to clear the composer and paint the new bubble.
 _POST_ENTER_SETTLE_MS = 1500
-# confirm_sent's answer for a panel that could not be read. Truthy, so it
-# ends the wait at once.
-_UNREADABLE = "unreadable"
 
 
 def reply_lines(text: str) -> list:
@@ -111,6 +108,8 @@ REASON_ERROR_AFTER_ENTER = "error_after_enter"      # an error, after this line'
 REASON_ENTER_FAILED = "enter_failed"                # the key press raised
 REASON_REFUSED = "refused"                          # Enter, and the composer kept the line
 REASON_CONFIRM_TIMEOUT = "confirm_timeout"          # Enter, and no new bubble
+REASON_PANEL_UNREADABLE = "panel_unreadable"        # no panel to count bubbles on
+REASON_UNCONFIRMABLE = "unconfirmable"              # nothing in the line a bubble can match
 
 
 class LineOutcome(NamedTuple):
@@ -333,7 +332,15 @@ def send_line(chat, text: str, before_enter=None) -> LineOutcome:
     # line's own bubble from an identical one sent earlier in the same
     # conversation -- the text alone cannot.
     expected = alnum_only(text)
-    baseline = own_bubble_count(chat, expected) if expected else None
+    baseline = None
+    if expected:
+        baseline = own_bubble_count(chat, expected)
+        if baseline is None:
+            # Nothing after Enter could confirm the line, so it is not sent:
+            # a panel that cannot be read now is a page going wrong, and a
+            # line pressed into it would only come back unconfirmed.
+            logger.error("[Douyin4u] the panel cannot be read, so this line could not be confirmed; not typing it")
+            return not_sent(REASON_PANEL_UNREADABLE)
 
     try:
         type_like_a_person(chat, text)
@@ -385,12 +392,13 @@ def send_line(chat, text: str, before_enter=None) -> LineOutcome:
         clear_composer(chat)
         return not_sent(REASON_REFUSED, entered=True)
 
-    if not confirm_sent(chat, expected, baseline):
+    unconfirmed = confirm_sent(chat, expected, baseline)
+    if unconfirmed:
         logger.error(
-            f"[Douyin4u] the composer emptied but no matching message appeared on the "
-            f"panel, so whether this line reached the fan is not known: {text[:40]!r}"
+            f"[Douyin4u] no bubble of this line confirmed it ({unconfirmed}), so whether "
+            f"it reached the fan is not known: {text[:40]!r}"
         )
-        return LineOutcome(text, LINE_UNCONFIRMED, REASON_CONFIRM_TIMEOUT, entered=True)
+        return LineOutcome(text, LINE_UNCONFIRMED, unconfirmed, entered=True)
     return LineOutcome(text, LINE_SENT, entered=True)
 
 
@@ -413,36 +421,32 @@ def own_bubble_count(chat, expected: str):
     )
 
 
-def confirm_sent(chat, expected: str, baseline) -> bool:
-    """Did a new bubble of our own actually appear for this line?
+def confirm_sent(chat, expected: str, baseline) -> str:
+    """Did a new bubble of our own appear for this line? ``""`` when one
+    did, else why the line stays unconfirmed.
 
     An empty composer is not proof of a send, and treating it as one is
     how replies a fan never received came to read as delivered
     (2026-09-17). See the module docstring.
 
-    Fails open, loudly, when the panel cannot be read. An unreadable read
-    is this client's standing "change nothing" case everywhere else, and
-    asserting a negative from it would drop the rest of a reply that may
-    well have gone out.
+    Fails closed: a line nothing can confirm -- an emoji-only line, whose
+    text the comparison drops entirely, or a panel that cannot be read -- is
+    unconfirmed, never sent. A caller can act on "unconfirmed" (look at the
+    conversation, stand down); a "sent" that was a guess it cannot.
     """
-    if not expected or baseline is None:
-        # Nothing the panel's own text extraction can match on (an
-        # emoji-only line), or no baseline to compare against.
-        return True
+    if not expected:
+        return REASON_UNCONFIRMABLE
 
     def bubble_appeared():
         count = own_bubble_count(chat, expected)
-        return _UNREADABLE if count is None else count > baseline
+        # The reason is truthy, so an unreadable panel ends the wait at once.
+        return REASON_PANEL_UNREADABLE if count is None else count > baseline
 
     # Looked at once now and once more after the retry wait.
     answer = chat.wait_until(bubble_appeared, _SEND_CONFIRM_RETRY_MS, _SEND_CONFIRM_RETRY_MS)
-    if answer is _UNREADABLE:
-        logger.warning(
-            "[Douyin4u] could not read the panel back to confirm the line was sent; "
-            "treating it as sent"
-        )
-        return True
-    return answer
+    if answer is True:
+        return ""
+    return answer or REASON_CONFIRM_TIMEOUT
 
 
 def type_like_a_person(chat, text: str):
