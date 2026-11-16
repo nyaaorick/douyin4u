@@ -248,14 +248,16 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     return report
 
 
-def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, notify_sent,
-                before_enter, guard, pause) -> None:
-    """send_reply's steps, filling *report* as they go."""
+def _reach_conversation(chat, sec_uid, report, *, open_conversation, pause, reading_chars):
+    """The first steps of any send: *sec_uid*'s roster row, with its
+    conversation open and read. The row, or None with ``report.reason`` saying
+    why the send cannot start. ``reading_chars`` sizes the reading pause that
+    follows a click this send made (a reply's length; an image has no text)."""
     read = chat.read_roster()
     if not read.ok:
         logger.error(f"[Douyin4u] cannot send to {sec_uid}: the conversation list could not be read")
         report.reason = REASON_ROSTER_UNREADABLE
-        return
+        return None
     row = next((r for r in read.value.rows if r.get("sec_uid") == sec_uid), None)
     if row is None:
         logger.error(
@@ -263,7 +265,7 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
             "conversation list (searching or scrolling for it is not supported)"
         )
         report.reason = REASON_ROW_NOT_ON_SCREEN
-        return
+        return None
 
     # Reads (roster/panel/page-state, all plain evaluate()) work fine on a
     # background tab, but a real send does not: a click requires the
@@ -274,24 +276,29 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
     # already open still needs this if its tab is not the active one.
     chat.bring_to_front()
 
-    opened = False
     if not row.get("is_active"):
         if not open_conversation(row["index"], sec_uid):
             logger.error(f"[Douyin4u] send to {sec_uid} aborted: could not open the right conversation")
             report.reason = REASON_OPEN_FAILED
-            return
-        opened = True
+            return None
+        # Reading time. Nobody starts typing the instant a conversation opens.
+        #
+        # Only after a click this client just made. When the conversation was
+        # already open -- the usual case, since a fan's message is read where
+        # it arrived -- the last thing the page saw was that message, followed
+        # by the host's seconds of thinking. The gap this pause creates is
+        # already there, and pausing again only made every such reply wait
+        # another 0.6-6s on top of it.
+        pause(sample_reading_ms(reading_chars))
+    return row
 
-    # Reading time. Nobody starts typing the instant a conversation opens.
-    #
-    # Only after a click this client just made. When the conversation was
-    # already open -- the usual case, since a fan's message is read where
-    # it arrived -- the last thing the page saw was that message, followed
-    # by the host's seconds of thinking. The gap this pause creates is
-    # already there, and pausing again only made every such reply wait
-    # another 0.6-6s on top of it.
-    if opened:
-        pause(sample_reading_ms(len(text or "")))
+
+def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, notify_sent,
+                before_enter, guard, pause) -> None:
+    """send_reply's steps, filling *report* as they go."""
+    if _reach_conversation(chat, sec_uid, report, open_conversation=open_conversation, pause=pause,
+                           reading_chars=len(text or "")) is None:
+        return
 
     for position, line in enumerate(report.lines):
         if position:
