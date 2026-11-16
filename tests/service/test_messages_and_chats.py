@@ -16,6 +16,7 @@ Contract clauses proven here:
 """
 
 import asyncio
+import dataclasses
 import threading
 
 import pytest
@@ -225,6 +226,31 @@ def test_self_only_turning_true_updates_the_message_in_place(ctx, store):
     # A later read that misses the flag does not take the signal back.
     store.on_messages(FAN, [msg("o", 1, is_self=True, body="在吗")], position=1)
     assert call_messages(ctx, direction="backward")["messages"][0]["self_only"] is True
+
+
+def test_gap_before_is_on_the_first_message_past_a_gap_and_absent_from_every_other(ctx, store):
+    """douyin-mcp.md, a gap: the first message delivered past a gap carries
+    gap_before, the number of messages before it that were not retrieved;
+    the field is absent (not null) from every other message."""
+    store.on_messages(FAN, [msg("a", 3)], position=3)
+    store.on_messages(FAN, [dataclasses.replace(msg("b", 40), gap_before=36), msg("c", 41)], position=41)
+    a, b, c = call_messages(ctx)["messages"]
+    assert b["gap_before"] == 36
+    assert "gap_before" not in a and "gap_before" not in c
+
+
+def test_gap_before_survives_an_index_made_before_the_field(tmp_path):
+    """An index file written before gap_before existed gains the column."""
+    import sqlite3
+
+    path = str(tmp_path / "index.sqlite3")
+    Store(path).close()
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE messages DROP COLUMN gap_before")
+    store = Store(path)
+    store.on_messages(FAN, [dataclasses.replace(msg("a", 9), gap_before=8)], position=9)
+    (m,) = call_messages(Ctx(store))["messages"]
+    assert m["gap_before"] == 8
 
 
 def test_a_voice_note_without_transcript_has_null_text(ctx, store):
