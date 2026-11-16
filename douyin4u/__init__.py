@@ -1,14 +1,15 @@
 # encoding:utf-8
 
-"""douyin4u -- Douyin private messages behind a ``wcferry``-shaped client.
+"""douyin4u -- Douyin private messages, driven through the web chat page.
 
     from douyin4u import Douyin
 
     dy = Douyin("http://127.0.0.1:9222", marks_path="inbound_marks.json")
     if dy.start():
         dy.enable_receiving_msg()
-        msg = dy.get_msg()                  # a DyMsg, shaped like wcferry's WxMsg
-        dy.send_text("收到", msg.peer)       # SendResult(status=0, sent=1, total=1)
+        msg = dy.get_msg()                  # a DyMsg (queue.Empty after a second of nothing)
+        handle = dy.submit_text("收到", msg.peer)
+        result = handle.wait()              # SendResult: status, sent, total, lines, reason
 
 See client.py for what the client does and why, and docs/RPA_NOTES.md for the
 page research behind it.

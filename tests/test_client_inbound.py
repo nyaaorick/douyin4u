@@ -77,18 +77,14 @@ def test_a_message_past_the_mark_is_handed_out_exactly_once(client):
     assert client._marks.seq("fan1") == 61
 
 
-def test_a_handed_out_message_reads_like_a_wxmsg(client):
-    """The host's one inbound pipeline reads id/type/sender/content/ts, and
-    from_self()/from_group()/is_text(), on either platform's message."""
+def test_a_handed_out_message_carries_its_ids_its_fan_and_its_time(client):
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(panel=panel(msg_rows(61, "在吗", created_at_ms=1789653186726)))
 
     (msg,), _ = drain(client)
 
     assert (msg.id, msg.seq, msg.type, msg.content) == ("sid61", 61, "text", "在吗")
-    assert (msg.sender, msg.peer, msg.roomid) == ("fan1", "fan1", "")
-    assert msg.ts == 1789653186
-    assert (msg.from_self(), msg.from_group(), msg.is_text()) == (False, False, True)
+    assert (msg.peer, msg.is_self, msg.created_at_ms) == ("fan1", False, 1789653186726)
 
 
 def test_the_2026_09_17_empty_read_replay_cannot_happen(client):
@@ -171,8 +167,7 @@ def test_the_accounts_own_messages_are_handed_out_flagged_as_self(client):
 
     (msg,), _ = drain(client)
 
-    assert msg.from_self() is True
-    assert msg.sender == ""
+    assert msg.is_self is True
     assert msg.peer == "fan1"
 
 
@@ -195,7 +190,7 @@ def test_a_non_text_message_is_handed_out_with_its_type(client):
 
     (msg,), _ = drain(client)
 
-    assert msg.type == "image" and msg.is_text() is False
+    assert msg.type == "image"
 
 
 # ---------------------------------------------------------------- voice notes
