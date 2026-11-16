@@ -9,6 +9,7 @@ launcher all replaced, so no browser is ever dialled or started.
 
 import logging
 import socket
+import threading
 import time
 from types import SimpleNamespace
 
@@ -374,6 +375,43 @@ def test_a_send_a_challenge_stops_before_its_first_key_stays_queued(client):
     page.state = dict(page.state, challenge=False)
     client._run_sends()
     assert command.result.status == STATUS_OK and page.delivered == ["你好"]
+
+
+def test_a_host_hears_every_change_of_its_handle_as_it_happens(client):
+    """A job queue owns a send without a thread polling each handle: it is
+    told, on the thread that made the change, when the page thread takes
+    the send, gives it back unstarted (``started`` turns False again, and
+    ``blocked_reason`` says why), and ends it."""
+    page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
+    client._page = page
+    client._running = True
+    _challenged_at_detect_read(page, 2)  # before line 1's first key: given back
+    heard = []
+    handle = client.submit_text("你好", "fan1", on_change=lambda h: heard.append(
+        (h.started, h.done, h.blocked_reason, threading.current_thread() is threading.main_thread())))
+
+    client._run_sends()
+    page.state = dict(page.state, challenge=False)
+    client._run_sends()
+
+    assert heard == [(True, False, "", True), (False, False, "page_not_ready", True),
+                     (True, False, "", True), (True, True, "", True)]
+    assert handle.result.status == STATUS_OK
+
+
+def test_a_host_hears_its_cancel_and_a_listener_that_raises_breaks_nothing(client, caplog):
+    client._running = True
+    heard = []
+    handle = client.submit_image("fan1", "/tmp/a.png", on_change=lambda h: heard.append((h.started, h.done)))
+    noisy = client.submit_text("你好", "fan1", on_change=lambda h: 1 / 0)
+    client._send_now = lambda sec_uid, text, before_enter=None: reported(text, 1)
+
+    assert handle.cancel() is True
+    client._run_sends()
+
+    assert heard == [(False, True)]
+    assert noisy.done and noisy.result.status == STATUS_OK
+    assert any("on_change" in r.getMessage() for r in caplog.records)
 
 
 def test_an_early_wake_sends_but_never_scans(client):
