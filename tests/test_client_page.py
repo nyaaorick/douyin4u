@@ -404,6 +404,31 @@ def test_stopping_the_client_cuts_the_idle_wait_short(client):
     assert client._page.waits == []
 
 
+@pytest.mark.xfail(strict=True, reason="S10: the idle wait waits a slice before it looks at the queue")
+def test_a_send_queued_before_the_idle_wait_is_taken_before_it_waits(client):
+    client._page_state = "ready"
+    client._running = True
+    waited_before = []
+    client._send_now = lambda sec_uid, text, before_enter=None: (
+        waited_before.append(list(client._page.waits)) or reported(text, 1))
+    _queue_send(client)
+
+    client._idle(60)
+
+    assert waited_before == [[]]
+
+
+@pytest.mark.xfail(strict=True, reason="S10: the idle wait looks at the queue every 0.5 s")
+def test_the_idle_wait_looks_at_the_queue_at_least_every_tenth_of_a_second(client):
+    """A send queued during the wait is picked up in under 0.1 s, not 0-0.5 s."""
+    client._page_state = "ready"
+    client._running = True
+
+    client._idle(300)
+
+    assert client._page.waits and max(client._page.waits) <= 100
+
+
 def test_an_idle_wait_on_an_unusable_page_is_one_plain_sleep(client):
     client._page_state = "logged_out"
     _queue_send(client)

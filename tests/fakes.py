@@ -118,6 +118,63 @@ class FakePage:
         raise AssertionError("evaluate() was given a script the fake does not know")
 
 
+class ClickablePage(FakePage):
+    """FakePage whose roster rows can be clicked open.
+
+    A click on row *index* opens that row's conversation; the page shows it
+    once ``switch_after_ms`` of waiting has passed since the click, which is
+    how a panel slower than a fixed wait is simulated. The roster's
+    ``is_active`` follows whichever conversation is open. ``clicked`` lists
+    the conversations clicked, in order.
+    """
+
+    def __init__(self, *args, switch_after_ms=0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.switch_after_ms = switch_after_ms
+        self.clicked = []
+        self._switching = None  # [sec_uid, ms waited since its click]
+
+    def locator(self, selector):
+        page = self
+
+        class _Row:
+            def __init__(self, index):
+                self.index = index
+
+            def click(self, timeout=None):
+                page.click_row(self.index)
+
+        class _Rows:
+            def nth(self, index):
+                return _Row(index)
+
+        return _Rows()
+
+    def click_row(self, index):
+        target = next(r for r in self.roster if r.get("index") == index)
+        self.clicked.append(target["sec_uid"])
+        self._switching = [target["sec_uid"], 0]
+        self._switch_if_due()
+
+    def wait_for_timeout(self, ms):
+        super().wait_for_timeout(ms)
+        if self._switching is not None:
+            self._switching[1] += ms
+            self._switch_if_due()
+
+    def _switch_if_due(self):
+        if self._switching is not None and self._switching[1] >= self.switch_after_ms:
+            self.active_sec_uid = self._switching[0]
+            self._switching = None
+
+    def evaluate(self, js, *args, **kwargs):
+        if js is JS_READ_ROSTER:
+            self.evaluated.append(js)
+            rows = [dict(r, is_active=r.get("sec_uid") == self.active_sec_uid) for r in self.roster]
+            return json.dumps({"found": len(rows), "rows": rows})
+        return super().evaluate(js, *args, **kwargs)
+
+
 class _FakeKeyboard:
     def __init__(self, page):
         self._page = page

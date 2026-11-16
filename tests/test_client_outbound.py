@@ -25,7 +25,7 @@ from douyin4u import (
     STATUS_UNCONFIRMED,
 )
 from douyin4u.outbound import LineOutcome, composer_holds
-from fakes import FakePage, FakeSendPage, confirmed, reported, row
+from fakes import ClickablePage, FakePage, FakeSendPage, confirmed, msg_rows, panel, reported, row
 
 
 # -------------------------------------------------------- tab to the front
@@ -414,6 +414,64 @@ def test_an_unconfirmed_line_after_sent_ones_is_not_a_plain_partial(client):
     assert result.status >= 0 and result.status not in (STATUS_OK, STATUS_PARTIAL)
     assert result.status == STATUS_UNCONFIRMED
     assert (result.sent, result.total) == (1, 3)
+
+
+# ------------------------------------------- polls, not fixed waits (S10)
+def _waits_after_enter(page):
+    """Note where *page*'s waits stood at each Enter; the list fills as it goes."""
+    marks = []
+    press = page.press_key
+
+    def press_key(key):
+        press(key)
+        if key == "Enter":
+            marks.append(len(page.waits))
+    page.press_key = press_key
+    return marks
+
+
+@pytest.mark.xfail(strict=True, reason="S10: a fixed 1.5 s follows every Enter")
+def test_a_line_whose_bubble_shows_at_once_waits_for_nothing_after_enter(client):
+    """The wait after Enter is the time until the bubble shows, not a fixed
+    1.5 s: half of a one-line reply, 15 s of a ten-line one."""
+    page = FakeSendPage()
+    marks = _waits_after_enter(page)
+    client._page = page
+
+    assert client._type_and_send_line("你好呀").outcome == LINE_SENT
+    assert page.waits[marks[0]:] == []
+
+
+@pytest.mark.xfail(strict=True, reason="S10: the bubble is looked for twice, 1.5 s and 2.7 s after Enter")
+def test_a_line_with_no_bubble_is_polled_for_in_short_steps_up_to_2_7_s(client):
+    page = FakeSendPage(enter_behaviour="empty_only")
+    marks = _waits_after_enter(page)
+    client._page = page
+
+    assert client._type_and_send_line("你好呀").reason == "confirm_timeout"
+    after = page.waits[marks[0]:]
+    assert sum(after) == 2700 and max(after) <= 100
+
+
+@pytest.mark.xfail(strict=True, reason="S10: a fixed 0.6 s follows the click")
+def test_a_conversation_whose_panel_shows_at_once_is_opened_without_a_fixed_wait(client):
+    page = ClickablePage(roster=[row("fan1", index=0), row("fan2", index=1)], panel=panel(msg_rows(5)))
+    client._page = page
+
+    assert client._open_conversation(1, "fan2") is True
+    assert page.waits == []
+
+
+@pytest.mark.xfail(strict=True, reason="S10: a panel slower than 0.6 s fails the open")
+def test_a_conversation_whose_panel_is_slow_is_still_opened(client):
+    """A slower panel used to fail the first drain, and the message waited
+    out another tick (and, once opened by the scan, the reopen cooldown)."""
+    page = ClickablePage(roster=[row("fan1", index=0), row("fan2", index=1)], panel=panel(msg_rows(5)),
+                         switch_after_ms=1200)
+    client._page = page
+
+    assert client._open_conversation(1, "fan2") is True
+    assert sum(page.waits) >= 1200 and max(page.waits) <= 100
 
 
 # --------------------------------------------------------------- send_text
