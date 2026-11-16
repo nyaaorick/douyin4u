@@ -442,10 +442,17 @@ class Jobs:
                 return
             self._store.transition(job_id, ("queued",), None, {"blocked_reason": None}, step="handed_to_page")
             channel = self._service.channel
-            if job["type"] == "send_media":
-                handle = channel.submit_image(job["conversation_id"], job["payload"]["path"])
-            else:
-                handle = channel.submit_text(job["conversation_id"], job["payload"]["lines"])
+            # Current before submit_*: the page thread may enter a line before
+            # it returns, and on_line_sent reads this without the lock.
+            self._current = (job_id, job["conversation_id"], None)
+            try:
+                if job["type"] == "send_media":
+                    handle = channel.submit_image(job["conversation_id"], job["payload"]["path"])
+                else:
+                    handle = channel.submit_text(job["conversation_id"], job["payload"]["lines"])
+            except BaseException:
+                self._current = None
+                raise
             self._current = (job_id, job["conversation_id"], handle)
         try:
             if not self._wait_for_start(job, handle):
@@ -466,7 +473,12 @@ class Jobs:
                 self._durably(f"{job_id}: the outcome write", lambda: self._finish(job_id, handle.outcome))
         finally:
             with self._lock:
-                self._current = None
+                # A send the page thread still holds, started and not ended (the
+                # service is stopping, or gave it up as interrupted), stays
+                # current until the next hand-over: a line it enters later is
+                # still this job's.
+                if not handle.started.is_set() or handle.done.is_set():
+                    self._current = None
                 self._withdrawn.discard(job_id)
 
     def _wait_for_done(self, job: dict, handle) -> bool:
@@ -513,6 +525,8 @@ class Jobs:
                 if job_id in self._withdrawn:
                     return False  # cancelled by the caller; already recorded
             if handle.done.is_set():
+                if handle.started.is_set():
+                    return True  # it started and ended since the wait above: its outcome counts
                 # The page side gave it back unstarted: it stays queued, and is
                 # not handed again before a pause.
                 self._stop.wait(HAND_BACK_PAUSE_S)
@@ -686,9 +700,12 @@ class Jobs:
 
     # ============================================ from the page thread (sink)
     def on_line_sent(self, line) -> None:
-        """Ledger write for a line the page thread just entered. Fast; on the page thread."""
-        with self._lock:
-            current = self._current
+        """Ledger write for a line the page thread just entered. Fast; on the page thread.
+
+        Reads the hand-over without ``_lock``: the executor holds it across
+        ``submit_*``, which may wait on a lock the page thread holds here.
+        """
+        current = self._current  # one reference read
         job = None
         if current is not None and current[1] == line.conversation_id:
             job = self._store.job(current[0])

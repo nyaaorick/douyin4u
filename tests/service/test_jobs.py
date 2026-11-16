@@ -793,7 +793,6 @@ def test_jobs_created_in_the_same_millisecond_run_in_submission_order(tmp_path):
 
 
 # ========================================================== the hand-over
-@pytest.mark.xfail(strict=True, reason="F-12: a line reported after the executor stopped loses its job")
 def test_a_line_entered_after_the_executor_stopped_is_still_its_jobs(settings):
     channel = FakeChannel()
     svc = Service(settings, channel)
@@ -817,7 +816,6 @@ def test_a_line_entered_after_the_executor_stopped_is_still_its_jobs(settings):
         again.store.close()
 
 
-@pytest.mark.xfail(strict=True, reason="F-18: on_line_sent waits on the lock held across submit_*")
 def test_the_sink_never_waits_on_the_hand_over(service, channel):
     page_lock, entered = threading.Lock(), threading.Event()
     real_submit = channel.submit_text
@@ -857,7 +855,6 @@ class _StartsInTheGap(threading.Event):
         return False
 
 
-@pytest.mark.xfail(strict=True, reason="F-19: a send that starts and ends between two checks is a give-back")
 def test_a_send_that_starts_and_ends_between_two_polls_keeps_its_outcome(service, channel):
     def racy(handle):
         handle._state = "started"
