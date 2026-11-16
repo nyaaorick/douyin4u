@@ -19,6 +19,7 @@ Clauses proven here (douyin-mcp.md, douyin_send_text; wechat-heron CON-SM-JOB):
 """
 
 import asyncio
+import sqlite3
 import threading
 import time
 
@@ -358,6 +359,68 @@ def test_recovery_confirms_once_every_line_is_seen(settings):
         gate.set()
         again.stop()
         again.store.close()
+
+
+def failing_once(monkeypatch, store, to_state):
+    """``store.transition`` to ``to_state`` raises once, as a locked or full disk would."""
+    real = store.transition
+    failed = []
+
+    def flaky(job_id, from_states, state, fields, **kw):
+        if state == to_state and not failed:
+            failed.append(job_id)
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(job_id, from_states, state, fields, **kw)
+
+    monkeypatch.setattr(store, "transition", flaky)
+    return failed
+
+
+@pytest.mark.xfail(strict=True, reason="F-03: a failed running write leaves the job queued while it types")
+def test_a_failed_running_write_never_hands_the_started_send_again(service, channel, monkeypatch):
+    failed = failing_once(monkeypatch, service.store, "running")
+    play_with(channel, lines_outcome(1, ("sent",)))
+    job = submit(service, "只发一次")["job"]
+    done = wait_for(service, job["job_id"], "locally_confirmed")
+    assert failed == [job["job_id"]]
+    assert len(channel.submitted) == 1  # typed once
+    assert done["attempt"] == 1 and len(service.store.sent_lines_of(job["job_id"])) == 1
+
+
+@pytest.mark.xfail(strict=True, reason="F-03: a failed outcome write leaves the job running")
+def test_a_failed_outcome_write_is_written_again_until_it_lands(service, channel, monkeypatch):
+    failed = failing_once(monkeypatch, service.store, "locally_confirmed")
+    play_with(channel, lines_outcome(1, ("sent",)))
+    job = submit(service, "好")["job"]
+    wait_for(service, job["job_id"], "locally_confirmed", timeout=3)
+    assert failed == [job["job_id"]]
+
+
+@pytest.mark.xfail(strict=True, reason="F-03: recovery hands a queued job with ledger lines over again")
+def test_recovery_treats_a_queued_job_with_ledger_lines_as_interrupted(settings):
+    first = Service(settings, FakeChannel(state="loading"))
+    first.store.on_roster([RosterRow(FAN, "Fan One")])
+    first.start()
+    job = submit(first, "在吗")["job"]
+    # The page thread entered the line, and the running write never landed.
+    first.store.add_sent_line(job_id=job["job_id"], conversation_id=FAN, line_index=0, norm_text="在吗")
+    first.stop()
+    first.store.close()
+
+    channel = FakeChannel()
+    second = Service(settings, channel)
+    second.start()
+    try:
+        recovered = second.store.job(job["job_id"])
+        assert recovered["state"] == "unknown" and recovered["commit_attempted"] == 1
+        assert recovered["error"]["details"]["cause"] == "executor_interrupted"
+        time.sleep(0.3)
+        assert channel.submitted == []  # never typed again
+        second.sink.on_messages(FAN, [own("s1", "在吗")], position=1)
+        assert second.store.job(job["job_id"])["state"] == "locally_confirmed"
+    finally:
+        second.stop()
+        second.store.close()
 
 
 # ======================================================== submission checks
