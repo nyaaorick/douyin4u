@@ -1,0 +1,263 @@
+# encoding:utf-8
+
+"""``python -m douyin4u.service``: the service as the container runs it.
+
+Clauses proven here:
+- it reads only its environment: the contract's Configuration variables and
+  the image's (DOUYIN4U_CHROME, DOUYIN4U_CHROME_FLAGS_FILE, DOUYIN4U_PROFILE_DIR,
+  DOUYIN4U_CDP_PORT, DOUYIN4U_ACTIVE_HOURS);
+- bad configuration: one clear line on stderr and a non-zero exit, before
+  anything starts;
+- the flags file: one flag per line, blanks and "#" comments dropped;
+- the bearer token leaves the process environment once it is read, and the
+  Chrome the service starts never sees it;
+- first_start_ms is the index's, set at the first start and never moved;
+- SIGTERM: the process stops Chrome and exits within compose's 30 s.
+"""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import textwrap
+import time
+import urllib.request
+
+import pytest
+
+pytest.importorskip("mcp")
+
+from douyin4u.service import __main__ as entry  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+@pytest.fixture
+def chrome(tmp_path):
+    path = tmp_path / "google-chrome-stable"
+    path.write_text("#!/bin/sh\nexit 0\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.fixture
+def env(tmp_path, chrome):
+    flags = tmp_path / "chrome-flags"
+    flags.write_text("# the image's flags\n--no-first-run\n\n   \n  # indented comment\n--lang=zh-CN\n")
+    return {
+        "DOUYIN4U_MCP_TOKEN": "a-token-for-tests",
+        "DOUYIN4U_DATA_DIR": str(tmp_path / "data"),
+        "DOUYIN4U_CHROME": chrome,
+        "DOUYIN4U_CHROME_FLAGS_FILE": str(flags),
+        "DOUYIN4U_PROFILE_DIR": str(tmp_path / "profile"),
+        "DOUYIN4U_CDP_PORT": "38917",
+        "DOUYIN4U_ACTIVE_HOURS": "09:00-23:30",
+    }
+
+
+class Served:
+    """Stands in for uvicorn: keeps the service it was handed."""
+
+    def __init__(self):
+        self.service = None
+
+    def __call__(self, service):
+        self.service = service
+
+
+def _run(env, monkeypatch):
+    monkeypatch.setattr(entry.os, "environ", dict(env))
+    served = Served()
+    code = entry.main(serve=served)
+    return code, served
+
+
+# ------------------------------------------------------------- refusals
+REFUSALS = [
+    ({"DOUYIN4U_MCP_TOKEN": None}, "DOUYIN4U_MCP_TOKEN"),
+    ({"DOUYIN4U_DATA_DIR": "data"}, "DOUYIN4U_DATA_DIR"),
+    ({"DOUYIN4U_CHROME": None}, "DOUYIN4U_CHROME"),
+    ({"DOUYIN4U_CHROME": "/nonexistent/chrome"}, "DOUYIN4U_CHROME"),
+    ({"DOUYIN4U_CHROME_FLAGS_FILE": "/nonexistent/flags"}, "DOUYIN4U_CHROME_FLAGS_FILE"),
+    ({"DOUYIN4U_PROFILE_DIR": None}, "DOUYIN4U_PROFILE_DIR"),
+    ({"DOUYIN4U_PROFILE_DIR": "profile"}, "DOUYIN4U_PROFILE_DIR"),
+    ({"DOUYIN4U_CDP_PORT": None}, "DOUYIN4U_CDP_PORT"),
+    ({"DOUYIN4U_CDP_PORT": "http"}, "DOUYIN4U_CDP_PORT"),
+    ({"DOUYIN4U_CDP_PORT": "70000"}, "DOUYIN4U_CDP_PORT"),
+    ({"DOUYIN4U_CDP_PORT": "9222"}, "DOUYIN4U_CDP_PORT"),
+    ({"DOUYIN4U_ACTIVE_HOURS": "9am-5pm"}, "DOUYIN4U_ACTIVE_HOURS"),
+    ({"DOUYIN4U_CHAT_URL": "ftp://fake/chat"}, "DOUYIN4U_CHAT_URL"),
+    ({"DOUYIN4U_MAX_SENDS_PER_HOUR": "lots"}, "DOUYIN4U_MAX_SENDS_PER_HOUR"),
+]
+
+
+@pytest.mark.parametrize("change, named", REFUSALS, ids=[
+    "no_token", "relative_data_dir", "no_chrome", "chrome_missing", "flags_file_missing", "no_profile",
+    "relative_profile", "no_cdp_port", "cdp_port_not_a_number", "cdp_port_out_of_range", "cdp_port_9222",
+    "active_hours_unreadable", "chat_url_not_http", "cap_not_a_number"])
+def test_bad_configuration_is_one_line_on_stderr_and_a_non_zero_exit(env, monkeypatch, capsys, change, named):
+    for name, value in change.items():
+        if value is None:
+            env.pop(name)
+        else:
+            env[name] = value
+
+    code, served = _run(env, monkeypatch)
+
+    err = capsys.readouterr().err
+    assert code != 0 and served.service is None
+    assert len(err.strip().splitlines()) == 1 and named in err, err
+
+
+def test_a_flag_the_launcher_forbids_is_refused_before_anything_starts(env, monkeypatch, capsys, tmp_path):
+    (tmp_path / "chrome-flags").write_text("--no-first-run\n--no-sandbox\n")
+    code, served = _run(env, monkeypatch)
+    err = capsys.readouterr().err
+    assert code != 0 and served.service is None and "--no-sandbox" in err and len(err.strip().splitlines()) == 1
+
+
+def test_a_profile_another_live_chrome_holds_is_refused(env, monkeypatch, capsys, tmp_path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    os.symlink(f"{socket.gethostname()}-{os.getpid()}", profile / "SingletonLock")  # this very process: alive
+    code, served = _run(env, monkeypatch)
+    err = capsys.readouterr().err
+    assert code != 0 and served.service is None and "DOUYIN4U_PROFILE_DIR" in err
+
+
+# ------------------------------------------------------------ the wiring
+def test_the_page_side_is_configured_from_the_images_variables(env, monkeypatch):
+    code, served = _run(env, monkeypatch)
+
+    assert code == 0
+    channel = served.service.channel
+    assert channel._cdp_url == "http://127.0.0.1:38917"
+    assert channel._options == {
+        "chat_url": "https://www.douyin.com/chat?isPopup=1", "launch_browser": True,
+        "browser_path": env["DOUYIN4U_CHROME"], "browser_flags": ("--no-first-run", "--lang=zh-CN"),
+        "profile_dir": env["DOUYIN4U_PROFILE_DIR"], "active_hours": "09:00-23:30"}
+    served.service.store.close()
+
+
+def test_without_active_hours_no_conversation_is_ever_opened(env, monkeypatch):
+    env.pop("DOUYIN4U_ACTIVE_HOURS")
+    code, served = _run(env, monkeypatch)
+    assert code == 0 and served.service.channel._options["active_hours"] is None
+    served.service.store.close()
+
+
+def test_the_token_leaves_the_environment_once_it_is_read(env, monkeypatch):
+    code, served = _run(env, monkeypatch)
+    assert code == 0 and served.service.settings.token == "a-token-for-tests"
+    assert "DOUYIN4U_MCP_TOKEN" not in entry.os.environ
+    served.service.store.close()
+
+
+def test_first_start_is_the_indexs_set_once_and_never_moved(env, monkeypatch):
+    code, first = _run(env, monkeypatch)
+    at = first.service.sink.first_start_ms()
+    first.service.store.close()
+    time.sleep(0.01)
+    code, second = _run(env, monkeypatch)
+    assert second.service.sink.first_start_ms() == at
+    second.service.store.close()
+
+
+# ------------------------------------------------------------- the process
+FAKE_CHROME = textwrap.dedent('''\
+    import json, os, signal, sys, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    # A stand-in for Chrome: it answers DevTools' /json/version on its debug
+    # port (so the service finds a browser there), records the environment it
+    # was given and the signal that stops it, and starts nothing.
+    args = dict(a.split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
+    port, profile = int(args["--remote-debugging-port"]), args["--user-data-dir"]
+    with open(os.path.join(profile, "env.json"), "w") as f:
+        json.dump(sorted(os.environ), f)
+
+    class DevTools(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"Browser": "FakeChrome/1"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", port), DevTools)
+
+    def stop(signum, frame):
+        with open(os.path.join(profile, "signals"), "a") as f:
+            f.write(signal.Signals(signum).name + "\\n")
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    server.serve_forever()
+''')
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _until(predicate, seconds, what):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.1)
+    pytest.fail(f"timed out after {seconds}s waiting for {what}")
+
+
+def _healthz(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as resp:
+            return resp.status == 200
+    except OSError:
+        return False
+
+
+def test_sigterm_stops_chrome_and_exits_within_composes_grace(env, tmp_path):
+    """compose.yaml: stop_grace_period 30s. The service stops what it
+    started (Chrome, asked first), and the Chrome it started never held the
+    bearer token in its environment."""
+    script = tmp_path / "fake_chrome.py"
+    script.write_text(FAKE_CHROME)
+    chrome = tmp_path / "chrome"
+    chrome.write_text(f"#!/bin/sh\nexec {sys.executable} -I {script} \"$@\"\n")
+    chrome.chmod(0o755)
+    (tmp_path / "chrome-flags").write_text("--no-first-run\n")
+    service_port, cdp_port = _free_port(), _free_port()
+    assert 9222 not in (service_port, cdp_port)
+    process_env = {k: v for k, v in os.environ.items() if not k.startswith("DOUYIN4U_")}
+    process_env.update(env, DOUYIN4U_CHROME=str(chrome), DOUYIN4U_CDP_PORT=str(cdp_port),
+                       DOUYIN4U_PORT=str(service_port), DOUYIN4U_CHAT_URL="http://127.0.0.1:9/chat",
+                       PYTHONPATH=ROOT)
+    proc = subprocess.Popen([sys.executable, "-m", "douyin4u.service"], cwd=str(tmp_path), env=process_env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        _until(lambda: _healthz(service_port) or proc.poll() is not None, 60, "the service to answer /healthz")
+        assert proc.poll() is None, proc.stdout.read().decode(errors="replace")
+        profile = tmp_path / "profile"
+        names = json.loads(_until(lambda: (profile / "env.json").exists() and (profile / "env.json").read_text(),
+                                  10, "the stand-in Chrome"))
+
+        began = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        code = proc.wait(30)
+
+        assert code == 0 and time.monotonic() - began < 30
+        assert (profile / "signals").read_text().split() == ["SIGTERM"]
+        assert not [name for name in names if "TOKEN" in name.upper()]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
