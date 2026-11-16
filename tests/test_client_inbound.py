@@ -33,6 +33,36 @@ def test_first_sight_of_a_fan_starts_after_the_newest_message_and_hands_out_noth
     assert client._marks.seq("fan1") == 60
 
 
+FIRST_START = 1_789_000_000_000
+
+
+def _first_start_client(**page):
+    dy = Douyin(first_start_ms=FIRST_START)
+    dy.enable_receiving_msg()
+    dy._page = FakePage(**page)
+    return dy
+
+
+@pytest.mark.xfail(strict=True, reason="S14: first sight starts after the newest message, whatever its time")
+def test_a_new_fans_messages_since_the_first_start_are_delivered_and_their_history_is_not():
+    """F01, Q3 (owner, 2026-11-16): a fan seen for the first time has what
+    they sent since the service's first start delivered -- what arrived
+    while it was down included -- and nothing older. First sight used to
+    start after the newest message on screen, so a new fan's first message
+    was never handed out."""
+    dy = _first_start_client(panel=panel(
+        msg_rows(59, "以前的", created_at_ms=FIRST_START - 60_000),
+        msg_rows(60, "以前回的", is_me=True, created_at_ms=FIRST_START - 1),
+        msg_rows(61, "在吗", created_at_ms=FIRST_START),
+        msg_rows(62, "人呢", created_at_ms=FIRST_START + 5_000),
+    ))
+
+    out, trusted = drain(dy)
+
+    assert ([m.content for m in out], trusted) == (["在吗", "人呢"], True)
+    assert dy._marks.seq("fan1") == 62
+
+
 def test_first_sight_waits_while_the_list_is_still_filling_in(client):
     """Two reads must agree on the newest message before it becomes the
     starting point; otherwise the rest of a list still rendering would be
