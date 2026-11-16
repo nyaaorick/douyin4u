@@ -135,7 +135,7 @@ def binary(request: Request, data: bytes, mime_type: str, sha256: str, headers: 
     """The body for GET, the same headers alone for HEAD."""
     body = b"" if request.method == "HEAD" else data
     all_headers = {"content-length": str(len(data)), "etag": f'"sha256-{sha256}"', "x-heron-sha256": sha256,
-                   **NO_STORE, "cache-control": "private, no-store", **headers}
+                   "cache-control": "private, no-store", **headers}
     return Response(body, media_type=mime_type, headers=all_headers)
 
 

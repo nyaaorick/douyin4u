@@ -3,10 +3,20 @@
 """The seam between the service and the page: everything one needs of the other.
 
 The service never touches the page. The library's page thread does, and it
-meets the service only through what is defined here: it hands the service
-what it read (``IngestSink``), and it reads back the positions the service
-persisted. Kept narrow on purpose -- each name here is a promise the library
-has to keep, and a name nobody needs is a promise nobody can check.
+meets the service only through what is defined here, in two directions:
+
+* ``Channel`` is what the service asks of the page side: start and stop, a
+  non-blocking ``page_status()`` snapshot (state, detail, heartbeat, selector
+  health, browser), and ``submit_text`` / ``submit_image``, which queue a send
+  for the page thread and return a ``SendHandle`` (``started``, ``cancel()``,
+  ``done`` + ``outcome`` with each line's result and server id);
+* ``IngestSink`` is what the page thread calls on the service: roster rows and
+  new messages to store, the persisted positions and first start to read back,
+  each page-state change (the page history), and each line it just sent (the
+  origin ledger).
+
+Kept narrow on purpose -- each name here is a promise the library has to
+keep, and a name nobody needs is a promise nobody can check.
 
 Plain data only: nothing here imports Playwright or the service's storage.
 """
