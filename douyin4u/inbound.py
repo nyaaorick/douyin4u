@@ -227,7 +227,9 @@ class InboundScanMixin:
         row = next((r for r in roster if r.get("sec_uid") == sec_uid), None) or {}
         behind = panel_is_behind(read.messages, row.get("last_seq"), panel.get("scrolled_px"))
         self._note_behind(sec_uid, behind, row.get("last_seq"), read.messages[-1].seq)
-        if behind:
+        # A send typing into this conversation reads it and touches nothing.
+        sending = self._send_target is not None
+        if behind and not sending:
             self._scroll_back_if_left_too_long(sec_uid)
 
         up_to_date = read.complete and not behind
@@ -235,8 +237,9 @@ class InboundScanMixin:
         if position is None:
             # A start taken short of the real newest message -- from an
             # older window, or before a row without ids -- would later replay
-            # everything between the two as new.
-            position = self._first_sight(sec_uid, read.messages) if up_to_date else None
+            # everything between the two as new. First sight waits for a
+            # read outside a send: it pauses to read twice.
+            position = self._first_sight(sec_uid, read.messages) if up_to_date and not sending else None
             if position is None:
                 return False
             if position == read.messages[-1].seq:
@@ -274,6 +277,10 @@ class InboundScanMixin:
                 continue
             first_try = self._voice_waits.get(message.server_id)
             if first_try is None:
+                if self._send_target is not None:
+                    # 转文字 is never clicked during a send: the note waits for
+                    # it to end, and its clock starts when reading resumes.
+                    return ready, True
                 self._voice_waits[message.server_id] = (sec_uid, time.time())
                 self._convert_voice(sec_uid, message.server_id)
                 return ready, True

@@ -11,7 +11,7 @@ there would index the line's own bubble before the host has it in its
 ledger, as a message from another device (contract, Latency rules).
 """
 
-import pytest
+import time
 
 from douyin4u import Douyin
 from fakes import FakeSendPage, msg_rows, panel, row
@@ -63,7 +63,6 @@ def _replying(**page_kw):
     return dy, page, clock, sink
 
 
-@pytest.mark.xfail(strict=True, reason="S15a: nothing is read while a send types")
 def test_a_fan_line_written_during_a_reply_is_read_within_two_seconds():
     """The plan's measure: seen in at most 2 s, not after the whole reply."""
     dy, page, clock, sink = _replying()
@@ -75,3 +74,49 @@ def test_a_fan_line_written_during_a_reply_is_read_within_two_seconds():
     assert report.sent == 3
     (fan_line,) = [g for g in sink.got if not g[1]]
     assert fan_line[0] == "人呢" and fan_line[2] - 400 <= 2000 and fan_line[2] < reply_ms
+
+
+def test_no_read_comes_between_a_lines_enter_and_the_host_hearing_it_was_sent():
+    """With bubbles acknowledged at once, a read anywhere after a line's
+    Enter would index it; the host must have heard of the line first."""
+    dy, page, clock, sink = _replying(ack=True)
+    events = []
+    dy.add_sent_listener(lambda sec_uid, line: events.append(("heard", line)))
+    on_messages = sink.on_messages
+
+    def noting(sec_uid, messages, position):
+        events.extend(("indexed", m.content) for m in messages if m.is_self)
+        on_messages(sec_uid, messages, position)
+    sink.on_messages = noting
+
+    assert dy._send_now("fan1", "一二三四五六\n七八九十").sent == 2
+
+    assert ("indexed", "一二三四五六") in events  # read during the reply, not vacuous
+    for line in ("一二三四五六", "七八九十"):
+        if ("indexed", line) in events:
+            assert events.index(("heard", line)) < events.index(("indexed", line))
+
+
+def test_a_voice_note_that_arrives_during_a_reply_waits_unclicked_for_the_reply_to_end():
+    """Owner, 2026-11-16: 转文字 is never clicked mid-send; the note waits,
+    nothing behind it goes first, and its 10 s clock starts when reading
+    resumes."""
+    dy, page, clock, sink = _replying()
+    clock.at[300] = lambda: page.panel["items"].extend(msg_rows(61, "", kind="voice") + msg_rows(62, "后面的"))
+
+    dy._send_now("fan1", "一二三四\n五六七八")
+
+    assert (page.voice_converts, dy._voice_waits) == ([], {})
+    assert [g for g in sink.got if not g[1]] == []
+    dy._drain_open_panel("fan1", [row("fan1")])
+    assert page.voice_converts == ["sid61"]
+    assert time.time() - dy._voice_waits["sid61"][1] < 1
+
+
+def test_outside_a_send_a_wait_is_one_plain_wait():
+    dy, page, clock, sink = _replying()
+
+    dy._send_pause(2500)
+
+    assert page.waits == [2500]
+

@@ -214,7 +214,7 @@ class SendReport:
 
 
 def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
-               notify_sent, before_enter=None, guard=None) -> SendReport:
+               notify_sent, before_enter=None, guard=None, pause=None) -> SendReport:
     """Type and send one reply, a line per message; the ``SendReport``.
 
     How many lines went out is what a host's quota should be charged for: a
@@ -225,7 +225,10 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     that was sent. ``before_enter(sec_uid, index, line)``, when given, runs
     right before each line's Enter (see Douyin.send_text). ``guard()``, when
     given, is asked before each line's first key and again before its Enter
-    (see send_line).
+    (see send_line). ``pause(ms)``, when given, waits out the reading pause
+    and the gaps between lines (the client's, which reads the conversation
+    in them); ``notify_sent`` runs before the next one, so a line's own
+    bubble is never read before its caller heard it was sent.
     """
     # A multi-line reply is sent as separate messages, closer to how a
     # person chats than one message with embedded newlines (Enter sends;
@@ -236,7 +239,7 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     try:
         _send_lines(chat, sec_uid, text, report, open_conversation=open_conversation,
                     type_line=type_line, notify_sent=notify_sent, before_enter=before_enter,
-                    guard=guard)
+                    guard=guard, pause=pause or chat.wait)
     except Exception as e:
         logger.error(f"[Douyin4u] send to {sec_uid} failed partway: {e}")
         report.interrupt()
@@ -246,7 +249,7 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
 
 
 def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, notify_sent,
-                before_enter, guard) -> None:
+                before_enter, guard, pause) -> None:
     """send_reply's steps, filling *report* as they go."""
     read = chat.read_roster()
     if not read.ok:
@@ -288,11 +291,11 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
     # already there, and pausing again only made every such reply wait
     # another 0.6-6s on top of it.
     if opened:
-        chat.wait(sample_reading_ms(len(text or "")))
+        pause(sample_reading_ms(len(text or "")))
 
     for position, line in enumerate(report.lines):
         if position:
-            chat.wait(sample_inter_line_ms(len(line)))
+            pause(sample_inter_line_ms(len(line)))
         report.begin(line)
 
         def commit(index=position, line=line):
@@ -313,7 +316,7 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
         notify_sent(sec_uid, line)
 
 
-def send_line(chat, text: str, before_enter=None, guard=None) -> LineOutcome:
+def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> LineOutcome:
     """Type one line into the open conversation and send it; its outcome.
 
     ``guard()``, when given, answers "" when the page may be touched and a
@@ -322,8 +325,11 @@ def send_line(chat, text: str, before_enter=None, guard=None) -> LineOutcome:
     challenge, a logout or a reload can arrive at any point of a reply that
     takes seconds per line. ``before_enter()``, when given, runs right before
     Enter is pressed. If it raises, Enter is not pressed and the line is not
-    sent.
+    sent. ``pause(ms)``, when given, waits out the keystrokes and the beat
+    before Enter; from Enter on, every wait is a plain one (see
+    confirm_sent).
     """
+    pause = pause or chat.wait
     def not_sent(reason, entered=False):
         return LineOutcome(text, LINE_NOT_SENT, reason, entered)
 
@@ -380,7 +386,7 @@ def send_line(chat, text: str, before_enter=None, guard=None) -> LineOutcome:
             return not_sent(REASON_PANEL_UNREADABLE)
 
     try:
-        type_like_a_person(chat, text)
+        type_like_a_person(chat, text, pause)
     except Exception as e:
         logger.error(f"[Douyin4u] could not type into composer: {e}")
         clear_composer(chat)
@@ -398,7 +404,7 @@ def send_line(chat, text: str, before_enter=None, guard=None) -> LineOutcome:
         return not_sent(REASON_READBACK_MISMATCH if state.ok else REASON_COMPOSER_UNREADABLE)
 
     # The beat where a person re-reads what they just wrote.
-    chat.wait(sample_pre_enter_ms())
+    pause(sample_pre_enter_ms())
     reason = stopped_by_guard("before its Enter")
     if reason:
         return not_sent(reason)
@@ -487,7 +493,7 @@ def confirm_sent(chat, text: str, expected: str, baseline) -> LineOutcome:
     return LineOutcome(text, LINE_UNCONFIRMED, reason, entered=True)
 
 
-def type_like_a_person(chat, text: str):
+def type_like_a_person(chat, text: str, pause=None):
     """Type *text* one character at a time, with sampled gaps.
 
     Playwright's own ``delay=`` applies one fixed interval to the entire
@@ -498,16 +504,17 @@ def type_like_a_person(chat, text: str):
     longer pause once a clause closes -- possible at all.
 
     The cost is real: a long reply takes seconds to type, and this is the
-    same thread that scans for inbound messages, so the client is deaf
-    while it types. That matches how a person behaves and is accepted
-    deliberately.
+    same thread that scans for inbound messages, so the client reads nothing
+    else while it types, except for what ``pause`` reads in its waits (the
+    client's reads the conversation being typed into).
     """
+    pause = pause or chat.wait
     for char in text:
         chat.type(char)
-        chat.wait(sample_keystroke_ms())
-        pause = sample_thinking_pause_ms(char)
-        if pause:
-            chat.wait(pause)
+        pause(sample_keystroke_ms())
+        thinking = sample_thinking_pause_ms(char)
+        if thinking:
+            pause(thinking)
 
 
 def clear_composer(chat):

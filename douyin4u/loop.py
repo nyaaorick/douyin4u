@@ -236,19 +236,66 @@ class PageLoop:
                 return
 
     def _send_now(self, sec_uid: str, text: str, before_enter=None) -> SendReport:
-        """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""
-        return send_reply(
-            self._chat, sec_uid, text,
-            open_conversation=self._open_conversation,
-            type_line=self._type_and_send_line,
-            notify_sent=self._notify_sent,
-            before_enter=before_enter,
-            guard=lambda: self._guard(sec_uid),
-        )
+        """Type one reply into *sec_uid*'s conversation; see outbound.send_reply.
+        *sec_uid*'s conversation is read in the send's waits (_send_pause)."""
+        self._send_target, self._send_waited = sec_uid, 0
+        try:
+            return send_reply(
+                self._chat, sec_uid, text,
+                open_conversation=self._open_conversation,
+                type_line=self._type_and_send_line,
+                notify_sent=self._notify_sent,
+                before_enter=before_enter,
+                guard=lambda: self._guard(sec_uid),
+                pause=self._send_pause,
+            )
+        finally:
+            self._send_target = None
 
     def _type_and_send_line(self, text: str, before_enter=None, guard=None) -> LineOutcome:
         """Type and send one line into the open conversation; see outbound.send_line."""
-        return send_line(self._chat, text, before_enter, guard)
+        return send_line(self._chat, text, before_enter, guard, pause=self._send_pause)
+
+    def _send_pause(self, ms: int) -> None:
+        """A wait inside a send, with the conversation being sent to read in it.
+
+        A fan who adds a line while a reply is typed is not left unread until
+        the reply ends (contract, Latency rules): the conversation is read
+        once per ``_FAST_READ_MS`` of the send's own waiting, and the read's
+        time comes out of the wait, so the send's timing does not change.
+        Only that conversation, and only read: the roster is not, no
+        conversation is opened, no 转文字 is clicked (a voice note waits for
+        the send to end, inbound._hold_for_voice_text), nothing is scrolled.
+
+        Never between a line's Enter and the moment its sent-listeners hear
+        of it: send_line's confirmation waits plainly, and send_reply tells
+        the listeners before its next pause. A read there could index the
+        line's own bubble before the host had it in its ledger, as a message
+        from another device. Outside a send this is a plain wait.
+        """
+        remaining = int(ms)
+        while remaining > 0:
+            reading = self._send_target is not None and self._receiving
+            if reading and self._send_waited >= _FAST_READ_MS:
+                self._send_waited = 0
+                started = time.monotonic()
+                self._read_while_sending(self._send_target)
+                remaining -= int((time.monotonic() - started) * 1000)
+                continue
+            step = min(remaining, _FAST_READ_MS - self._send_waited) if reading else remaining
+            self._chat.wait(step)
+            self._send_waited += step
+            remaining -= step
+
+    def _read_while_sending(self, sec_uid: str) -> None:
+        """Drain *sec_uid*'s open panel, named as the last roster read named
+        it (the roster is not read during a send). A failure is only logged:
+        it must never end the send it sits in."""
+        row = next((c for c in self.get_contacts() if c["sec_uid"] == sec_uid), {"sec_uid": sec_uid})
+        try:
+            self._drain_open_panel(sec_uid, [row])
+        except Exception as e:
+            logger.error(f"[Douyin4u] reading {sec_uid}'s conversation during a send failed: {e}")
 
     def _guard(self, sec_uid: Optional[str] = None) -> str:
         """The one check before any step that acts on the page: each queued

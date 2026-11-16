@@ -63,7 +63,8 @@ def test_a_reply_that_had_to_open_the_conversation_still_reads_first(client):
 
     client._send_now("fan1", "在呢，怎么了")
 
-    assert len(client._page.waits) == 1 and client._page.waits[0] >= 600
+    # Waited out in slices: the conversation is read inside a send's waits.
+    assert sum(client._page.waits) >= 600
 
 
 def test_open_conversation_also_brings_the_tab_to_front(client):

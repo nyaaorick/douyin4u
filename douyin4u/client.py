@@ -318,6 +318,10 @@ class Douyin(PageLoop, InboundScanMixin):
         # A voice note held for its transcript: serverId -> (sec_uid,
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}
+        # The fan a send is typing to, while it does, and how long the send
+        # has waited since it last read their conversation (loop._send_pause).
+        self._send_target = None
+        self._send_waited = 0
 
         # Without a host's sink, off until the host asks: a client nobody
         # reads from must not advance any fan's mark past messages it never
