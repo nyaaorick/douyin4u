@@ -134,7 +134,6 @@ def test_an_index_that_cannot_be_written_is_failed(service, channel):
     assert status["state"] == "failed" and status["next_action"]["code"] == "check_runtime"
 
 
-@pytest.mark.xfail(strict=True, reason="F-07: a failed message write is forgotten at the next roster write")
 def test_a_failed_message_write_stays_failed_until_a_message_write_succeeds(service, channel, caplog):
     from douyin4u.service.port import PageMessage, RosterRow
 

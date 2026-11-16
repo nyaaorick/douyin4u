@@ -18,6 +18,7 @@ import inspect
 import logging
 import os
 import shutil
+import threading
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Optional
 
@@ -58,10 +59,18 @@ def instructions(settings: Settings) -> str:
 
 class Sink:
     """The ``IngestSink`` the page thread is given: the store, plus the record
-    that the index could not be written (the state table's "failed")."""
+    that the index could not be written (the state table's "failed").
+
+    The record is kept per sink method: a failed ``on_messages`` is cleared
+    only by an ``on_messages`` that succeeds, never by the roster write of the
+    next scan tick, which would report ``ready`` while a fan's messages are
+    not being indexed.
+    """
 
     def __init__(self, service: "Service"):
         self._service = service
+        self._lock = threading.Lock()
+        self._failing = set()
 
     def first_start_ms(self) -> int:
         return self._service.store.first_start_ms()
@@ -70,25 +79,30 @@ class Sink:
         return self._service.store.positions()
 
     def on_roster(self, rows) -> None:
-        self._write(self._service.store.on_roster, rows)
+        self._write("on_roster", self._service.store.on_roster, rows)
 
     def on_messages(self, conversation_id, messages, position) -> None:
-        rows = self._write(self._service.store.on_messages, conversation_id, messages, position)
-        self._write(self._service.jobs.on_ingested, conversation_id, rows)
+        rows = self._write("on_messages", self._service.store.on_messages, conversation_id, messages, position)
+        self._write("on_messages", self._service.jobs.on_ingested, conversation_id, rows)
 
     def on_page_state(self, state, detail, at_ms) -> None:
         self._service.monitor.on_page_state(state, detail, at_ms)
 
     def on_line_sent(self, line) -> None:
-        self._write(self._service.jobs.on_line_sent, line)
+        self._write("on_line_sent", self._service.jobs.on_line_sent, line)
 
-    def _write(self, fn, *args):
+    def _write(self, method: str, fn, *args):
         try:
             result = fn(*args)
         except Exception:
-            self._service.monitor.index_writable = False
+            logger.exception(f"[douyin4u.service] {method}: the index write failed")
+            with self._lock:
+                self._failing.add(method)
+                self._service.monitor.index_writable = False
             raise
-        self._service.monitor.index_writable = True
+        with self._lock:
+            self._failing.discard(method)
+            self._service.monitor.index_writable = not self._failing
         return result
 
 
