@@ -221,10 +221,18 @@ JS_READ_PANEL = _script(r"""
     .map((el) => ({ el, top: el.getBoundingClientRect().top }))
     .sort((a, b) => a.top - b.top);
 
+  // The word a sent image's bubble wears while it uploads or after it failed
+  // (S.marker_*), read from the bubble's own text; '' on a bubble with neither.
+  const markerOf = (el) => {
+    const text = norm(el.innerText);
+    return text.includes(S.marker_failed) ? 'failed' : text.includes(S.marker_sending) ? 'sending' : '';
+  };
+
   const items = boxes.map(({ el }, index) => ({
     index,
     ...messageFields(fiberObject(el, 'message')),
     transcript: transcriptOf(el),
+    marker: markerOf(el),
   }));
 
   // How far the list is scrolled from its newest end. The scroller is
@@ -335,6 +343,26 @@ JS_COMPOSER_STATE = _script(r"""
   });
 """)
 
+# The send-file dialog an image send opens, and what it says: `open`, its
+# title with 「发送给」 taken off (the nickname it names; null when no line of it
+# starts with that), and whether it has a button to send with. Read at the
+# moments the send must be sure it is the right dialog (outbound.send_image_line).
+JS_READ_FILE_MODAL = _script(r"""
+  const box = Array.from(document.querySelectorAll(S.file_modal)).find((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  if (!box) return JSON.stringify({ open: false, title: null, can_send: false });
+  const line = String(box.innerText || '').split('\n').map(norm)
+    .find((l) => l.startsWith(S.file_modal_title_prefix));
+  return JSON.stringify({
+    open: true,
+    title: line === undefined ? null : line.slice(S.file_modal_title_prefix.length).trim(),
+    can_send: Array.from(box.querySelectorAll(S.file_modal_button))
+      .some((b) => norm(b.innerText).includes(S.file_modal_send_text)),
+  });
+""")
+
 # Is the attached tab still a usable chat page?
 #
 # This exists because of a real incident: on 2026-09-15 the account was
@@ -412,7 +440,11 @@ JS_DETECT_STATE = _script(r"""
     // (pointer-events), not that something lies over it.
     return Boolean(hit) && !el.contains(hit) && !hit.contains(el);
   };
-  const covered = coveredAt(document.querySelector(S.composer_hook)) || coveredAt(rows[0] || null);
+  // The send-file dialog of an image send lies over the whole page, and it is
+  // this client's own: while it is open nothing is "covered".
+  const fileDialog = Array.from(document.querySelectorAll(S.file_modal)).some(hasLayout);
+  const covered = !fileDialog
+    && (coveredAt(document.querySelector(S.composer_hook)) || coveredAt(rows[0] || null));
 
   return JSON.stringify({
     challenge: challenge,
