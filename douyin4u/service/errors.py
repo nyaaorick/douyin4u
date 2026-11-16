@@ -51,7 +51,9 @@ ERROR_SPECS: Dict[str, ErrorSpec] = {
     "MEDIA_EXPIRED": ErrorSpec(410, False),
     "VARIANT_NOT_AVAILABLE": ErrorSpec(404, False),
     "UNSUPPORTED_MEDIA": ErrorSpec(415, False),
-    "MEDIA_VERIFICATION_FAILED": ErrorSpec(None, False),
+    # A job-only code in wechat-heron; here douyin_fetch_media and the media
+    # route answer it at once, and an upstream that served bad bytes is a 502.
+    "MEDIA_VERIFICATION_FAILED": ErrorSpec(502, False),
     "UPLOAD_TOO_LARGE": ErrorSpec(413, False),
     "UPLOAD_HASH_MISMATCH": ErrorSpec(422, False),
     "UPLOAD_INCOMPLETE": ErrorSpec(400, True),

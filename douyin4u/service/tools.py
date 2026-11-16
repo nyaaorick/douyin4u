@@ -19,6 +19,7 @@ import hashlib
 import json
 from typing import List, Literal, Optional
 
+import mcp_types
 from pydantic import BaseModel, ConfigDict, Field
 
 from douyin4u.service.clock import ms_to_timestamp, timestamp_to_ms
@@ -385,6 +386,38 @@ async def cancel_job(inp: CancelJobInput, ctx) -> dict:
     return {"job": job_out(ctx.service.jobs.cancel(inp.job_id, inp.reason), ctx.account_id)}
 
 
+# ====================================================== douyin_fetch_media
+def image_ref(image, *, path: str, inline: str, settings, expires_at: Optional[str] = None) -> tuple:
+    """``(ImageRef, image blocks)``: attached inline when asked and small enough."""
+    too_large = len(image.data) > settings.inline_image_max_bytes
+    attach = inline == "auto" and not too_large
+    reason = None if attach else ("not_requested" if inline == "never" else "too_large")
+    ref = {
+        "mime_type": image.mime_type, "width": image.width, "height": image.height,
+        "size_bytes": len(image.data), "sha256": image.sha256,
+        "inline": attach, "inline_omitted_reason": reason,
+        "download": {"method": "GET", "path": path,
+                     "url": f"{settings.public_base_url}{path}" if settings.public_base_url else None,
+                     "auth": "bearer", "required_scope": None, "expires_at": expires_at},
+    }
+    blocks = [mcp_types.ImageContent(type="image", data=base64.b64encode(image.data).decode("ascii"),
+                                     mime_type=image.mime_type)] if attach else []
+    return ref, blocks
+
+
+class FetchMediaInput(ToolInput):
+    media_id: str = Field(description="An image message's attachment media_id.")
+    variant: Literal["original", "large", "thumbnail"] = "large"
+    inline: Literal["auto", "never"] = "auto"
+
+
+async def fetch_media(inp: FetchMediaInput, ctx):
+    image = await ctx.service.media.get(inp.media_id, inp.variant)
+    path = f"/v1/accounts/{ctx.account_id}/media/{inp.media_id}/content?variant={inp.variant}"
+    ref, blocks = image_ref(image, path=path, inline=inp.inline, settings=ctx.service.settings)
+    return ToolOutput({"media_id": inp.media_id, "variant": inp.variant, "image": ref}, blocks)
+
+
 # ================================================================ registry
 class ToolOutput:
     """A handler result with image blocks to attach after the envelope."""
@@ -412,6 +445,8 @@ TOOLS = [
              ListMessagesInput, list_messages),
     ToolSpec("douyin_send_text", "Queue a reply to a fan: one message per line, typed by the page thread.",
              SendTextInput, send_text, job=True),
+    ToolSpec("douyin_fetch_media", "An image message's picture, fetched and decrypted now; nothing is stored.",
+             FetchMediaInput, fetch_media),
     ToolSpec("douyin_get_job", "A job by job_id or request_id; wait_ms long-polls until it rests.",
              GetJobInput, get_job),
     ToolSpec("douyin_cancel_job", "Withdraw a job that has not started.", CancelJobInput, cancel_job),

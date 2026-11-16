@@ -34,6 +34,7 @@ from douyin4u.service.clock import now_ms
 from douyin4u.service.config import Settings
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.jobs import Jobs
+from douyin4u.service.media import Media, http_fetch
 from douyin4u.service.port import Channel, PageStatus
 from douyin4u.service.status import PageMonitor, account_status, readiness
 from douyin4u.service.store import Store
@@ -91,7 +92,8 @@ class Sink:
 
 
 class Service:
-    def __init__(self, settings: Settings, channel: Channel, *, clock=now_ms, store: Optional[Store] = None):
+    def __init__(self, settings: Settings, channel: Channel, *, clock=now_ms, store: Optional[Store] = None,
+                 fetch=http_fetch):
         self.settings = settings
         self.channel = channel
         self.clock = clock
@@ -100,6 +102,7 @@ class Service:
         self.store = store or Store(os.path.join(settings.data_dir, "index.sqlite3"), clock=clock)
         self.monitor = PageMonitor(self.store, clock)
         self.jobs = Jobs(self)
+        self.media = Media(self.store, timeout_s=settings.media_timeout_s, fetch=fetch)
         self.sink = Sink(self)
         self.started_ms = clock()
 
@@ -131,7 +134,7 @@ class Service:
 
     @property
     def media_available(self) -> bool:
-        return False
+        return True  # a fetch needs the CDN, not the page
 
     @property
     def send_available(self) -> bool:
@@ -345,7 +348,8 @@ def create_app(service: Service, extra_routes=()):
                                    status=status)
 
     starlette = Starlette(
-        routes=http.health_routes(service) + list(extra_routes) + list(mcp_app.routes),
+        routes=http.health_routes(service) + http.media_routes(service) + list(extra_routes)
+        + list(mcp_app.routes),
         lifespan=lifespan,
         exception_handlers={ServiceError: http_error, HTTPException: http_error, Exception: http_error},
     )

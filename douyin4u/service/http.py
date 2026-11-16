@@ -22,6 +22,7 @@ from starlette.routing import Route
 
 from douyin4u.service import envelope
 from douyin4u.service.errors import ServiceError, http_status_for
+from douyin4u.service.media import VARIANTS
 
 WWW_AUTHENTICATE = 'Bearer realm="douyin4u", error="invalid_token"'
 PUBLIC_PATHS = frozenset({"/healthz", "/readyz"})
@@ -105,6 +106,49 @@ class BearerAuth:
             await self.app(scope, receive, send)
         finally:
             _authenticated.reset(mark)
+
+
+ACCOUNT_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+ID_PATTERN = re.compile(r"^[a-z]+_[0-9A-HJKMNP-TV-Z]{26}$")
+_EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
+
+
+def check_path(request: Request, *names: str) -> str:
+    """wechat-heron's path rules: a malformed id is 400 before any lookup; another account is 404."""
+    account_id = request.path_params["account_id"]
+    if not ACCOUNT_PATTERN.match(account_id):
+        raise ServiceError("INVALID_ARGUMENT", "Malformed account_id.",
+                           details={"field": "account_id", "reason": "pattern"})
+    for name in names:
+        if not ID_PATTERN.match(request.path_params[name]):
+            raise ServiceError("INVALID_ARGUMENT", f"Malformed {name}.", details={"field": name, "reason": "pattern"})
+    if account_id != "default":
+        raise ServiceError("ACCOUNT_NOT_FOUND", "Unknown account.", details={"account_id": account_id})
+    return account_id
+
+
+def binary(request: Request, data: bytes, mime_type: str, sha256: str, headers: dict) -> Response:
+    """The body for GET, the same headers alone for HEAD."""
+    body = b"" if request.method == "HEAD" else data
+    all_headers = {"content-length": str(len(data)), "etag": f'"sha256-{sha256}"', "x-heron-sha256": sha256,
+                   **NO_STORE, "cache-control": "private, no-store", **headers}
+    return Response(body, media_type=mime_type, headers=all_headers)
+
+
+def media_routes(service) -> list:
+    async def media_content(request: Request) -> Response:
+        check_path(request, "media_id")
+        media_id = request.path_params["media_id"]
+        variant = request.query_params.get("variant") or "original"
+        if variant not in VARIANTS:
+            raise ServiceError("INVALID_ARGUMENT", "Unknown variant.", details={"field": "variant", "reason": "enum"})
+        image = await service.media.get(media_id, variant)
+        name = f"{media_id}-{variant}.{_EXTENSIONS.get(image.mime_type, 'bin')}"
+        return binary(request, image.data, image.mime_type, image.sha256, {
+            "content-disposition": f"attachment; filename*=UTF-8''{name}",
+            "x-heron-media-id": media_id, "x-heron-variant": variant})
+
+    return [Route("/v1/accounts/{account_id}/media/{media_id}/content", media_content, methods=["GET", "HEAD"])]
 
 
 def health_routes(service) -> list:
