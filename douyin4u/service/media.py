@@ -14,7 +14,10 @@ the service fetches only ``https`` from a host under ``.douyinpic.com``
 (Douyin's image CDN), follows no redirect, and reads at most what the image
 can be: ``data_size`` plus nonce and tag for the original, 8 MiB for any
 other variant (``large`` is about 60 KB). Anything else is refused before a
-byte is decrypted.
+byte is decrypted. In fake-page mode the fake page serves its own test
+images, so its own host and port are a source too, over http or https: the
+only place plain http is ever fetched from. Redirects and caps hold there as
+well.
 
 Errors: a URL that answers 4xx no longer answers (signed URLs expire):
 ``MEDIA_EXPIRED``. A tag that does not verify, or plaintext that is not an
@@ -65,10 +68,19 @@ class FetchError(Exception):
         self.status = status
 
 
-def allowed_source(url: str) -> bool:
-    """``https`` on Douyin's image CDN, and nothing else (no file://, no loopback)."""
+def _origin(parts):
+    """``(host, port)`` a parsed URL dials, the scheme's default port when none is written."""
+    return parts.hostname or "", parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+
+
+def allowed_source(url: str, fake_page: Optional[str] = None) -> bool:
+    """``https`` on Douyin's image CDN, and nothing else (no file://, no loopback);
+    in fake-page mode also ``fake_page``'s own host and port, over http(s)."""
     try:
         parts = urllib.parse.urlsplit(url)
+        if fake_page is not None and parts.scheme in ("http", "https") \
+                and _origin(parts) == _origin(urllib.parse.urlsplit(fake_page)):
+            return True
         host = parts.hostname or ""
     except ValueError:
         return False
@@ -86,8 +98,11 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 def http_fetch(url: str, timeout_s: float, max_bytes: int = MAX_FETCH_BYTES) -> bytes:
     """A plain GET with no cookies, as measured to work against the CDN; at most
     ``max_bytes``, and ``TimeoutError`` once ``timeout_s`` has passed in all
-    (the socket's own timeout is per read, which a slow sender never trips)."""
-    if not allowed_source(url):
+    (the socket's own timeout is per read, which a slow sender never trips).
+
+    Which host is the caller's rule (``Media.get``, ``allowed_source``); this
+    refuses any scheme but http(s) itself, so a file:// URL is never opened."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         raise _unverified("source")
     deadline = time.monotonic() + timeout_s
     chunks, size = [], 0
@@ -178,8 +193,11 @@ SENDABLE = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif"}
 class Media:
     """``douyin_fetch_media`` and the media download, over one fetch function."""
 
-    def __init__(self, store, *, timeout_s: float, fetch: Callable[[str, float, int], bytes] = http_fetch):
+    def __init__(self, store, *, timeout_s: float, fetch: Callable[[str, float, int], bytes] = http_fetch,
+                 fake_page: Optional[str] = None):
+        """``fake_page``: the chat URL in fake-page mode, whose origin is a source too; None otherwise."""
         self._store = store
+        self._fake_page = fake_page
         self._timeout_s = timeout_s
         self._fetch = fetch
         self._workers = Workers("douyin4u-media", FETCH_WORKERS, component="media_cdn")
@@ -221,7 +239,7 @@ class Media:
         if not url:
             raise ServiceError("VARIANT_NOT_AVAILABLE", "The message carries no URL for this variant.",
                                details={"variant": variant, "kind": "image"})
-        if not allowed_source(url):
+        if not allowed_source(url, self._fake_page):
             raise _unverified("source")
         size = ref.get("data_size")
         cap = size + NONCE_BYTES + TAG_BYTES if variant == "original" and size is not None else MAX_FETCH_BYTES

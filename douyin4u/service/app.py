@@ -117,7 +117,8 @@ class Service:
         self.store = store or Store(os.path.join(settings.data_dir, "index.sqlite3"), clock=clock)
         self.monitor = PageMonitor(self.store, clock)
         self.jobs = Jobs(self)
-        self.media = Media(self.store, timeout_s=settings.media_timeout_s, fetch=fetch)
+        self.media = Media(self.store, timeout_s=settings.media_timeout_s, fetch=fetch,
+                           fake_page=settings.chat_url if settings.fake_page_mode else None)
         self.captures = Captures(os.path.join(settings.data_dir, "captures"), settings.display, clock=clock,
                                  ephemeral_ttl_s=settings.capture_ttl_s, grab=grab)
         self.sink = Sink(self)

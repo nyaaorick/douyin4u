@@ -10,8 +10,10 @@ Clauses proven here (douyin-mcp.md, douyin_fetch_media):
 - the GCM tag is verified and undecrypted bytes are never returned: a
   flipped tag is MEDIA_VERIFICATION_FAILED;
 - a URL that no longer answers is MEDIA_EXPIRED; 15 s, then OPERATION_TIMEOUT;
-- only https on .douyinpic.com is fetched, no redirect is followed (check
-  "source"), and no more is read than the image can be (check "size");
+- only https on .douyinpic.com is fetched -- in fake-page mode the fake
+  page's own host:port too, over http -- no redirect is followed (check
+  "source"), no more is read than the image can be (check "size"), and a
+  body shorter than nonce and tag is check "incomplete";
 - data is {media_id, variant, image: ImageRef}, the image attached inline
   under the usual rule; ImageRef.download is the media route, which fetches
   and decrypts per request; DownloadRef.required_scope is null.
@@ -217,23 +219,17 @@ def loopback():
     """A loopback server; its base URL."""
     _Origin.hits = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Origin)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
     server.server_close()
 
 
-@pytest.fixture
-def origin(loopback, monkeypatch):
-    """The real http_fetch against the loopback server, its source rule widened to reach it."""
-    monkeypatch.setattr(media_module, "allowed_source", lambda url: url.startswith("http://127.0.0.1:"),
-                        raising=False)
-    return loopback
 
 
-def test_the_real_fetch_reports_an_http_404(origin):
+def test_the_real_fetch_reports_an_http_404(loopback):
     with pytest.raises(media_module.FetchError) as err:
-        media_module.http_fetch(f"{origin}/gone", 2.0)
+        media_module.http_fetch(f"{loopback}/gone", 2.0)
     assert err.value.status == 404
 
 
@@ -263,16 +259,16 @@ def test_the_real_fetch_never_opens_a_file_url(tmp_path):
     assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "source"}
 
 
-def test_the_real_fetch_refuses_a_redirect(origin):
+def test_the_real_fetch_refuses_a_redirect(loopback):
     with pytest.raises(ServiceError) as err:
-        media_module.http_fetch(f"{origin}/redirect", 2.0)
+        media_module.http_fetch(f"{loopback}/redirect", 2.0)
     assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "source"}
     assert _Origin.hits == ["/redirect"]
 
 
-def test_the_real_fetch_reads_no_more_than_its_cap(origin):
+def test_the_real_fetch_reads_no_more_than_its_cap(loopback):
     with pytest.raises(ServiceError) as err:
-        media_module.http_fetch(f"{origin}/big", 5.0)  # 9 MiB against the 8 MiB default cap
+        media_module.http_fetch(f"{loopback}/big", 5.0)  # 9 MiB against the 8 MiB default cap
     assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "size"}
 
 
@@ -403,10 +399,10 @@ def test_the_media_route_answers_an_expired_url_with_410(service, cdn, image_mes
 
 
 # --------------------------------------------- the fetch's threads and budget
-def test_the_real_fetch_has_one_budget_for_the_whole_body(origin):
+def test_the_real_fetch_has_one_budget_for_the_whole_body(loopback):
     started = time.monotonic()
     with pytest.raises(TimeoutError):
-        media_module.http_fetch(f"{origin}/drip", 0.5)  # 30 bytes over 3 s
+        media_module.http_fetch(f"{loopback}/drip", 0.5)  # 30 bytes over 3 s
     assert time.monotonic() - started < 1.5
 
 
@@ -460,7 +456,6 @@ def image_at(svc, url, key):
     return row["media_id"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-04 addendum: the fake page cannot serve its own test images")
 def test_in_fake_page_mode_the_pages_own_origin_serves_images_over_http(tmp_path, channel, loopback):
     key = os.urandom(32)
     _Origin.image = seal(picture("WEBP"), key)
@@ -472,7 +467,6 @@ def test_in_fake_page_mode_the_pages_own_origin_serves_images_over_http(tmp_path
         svc.store.close()
 
 
-@pytest.mark.xfail(strict=True, reason="F-04 addendum: the fake page cannot serve its own test images")
 def test_in_fake_page_mode_the_cap_still_holds(tmp_path, channel, loopback):
     svc = fake_page_service(tmp_path, channel, f"{loopback}/chat")
     try:
@@ -480,3 +474,48 @@ def test_in_fake_page_mode_the_cap_still_holds(tmp_path, channel, loopback):
         assert error.code == "MEDIA_VERIFICATION_FAILED" and error.details == {"check": "size"}
     finally:
         svc.store.close()
+
+
+FAKE_PAGE = "http://127.0.0.1:8765/chat?isPopup=1"
+
+
+@pytest.mark.parametrize("url, fake_page, allowed", [
+    ("https://p3-sign.douyinpic.com/x", None, True),
+    ("https://p3-sign.douyinpic.com/x", FAKE_PAGE, True),
+    ("http://127.0.0.1:8765/image", FAKE_PAGE, True),
+    ("https://127.0.0.1:8765/image", FAKE_PAGE, True),
+    ("http://127.0.0.1/image", "http://127.0.0.1:80/chat", True),
+    ("http://127.0.0.1:8765/image", None, False),
+    ("http://127.0.0.1:9222/json", FAKE_PAGE, False),
+    ("http://localhost:8765/image", FAKE_PAGE, False),
+    ("http://p3-sign.douyinpic.com/x", FAKE_PAGE, False),
+    ("file:///etc/passwd", FAKE_PAGE, False),
+], ids=["cdn", "cdn_in_fake_mode", "fake_page_http", "fake_page_https", "default_port", "fake_origin_in_real_mode",
+        "other_port", "other_host_name", "cdn_over_http", "file"])
+def test_the_source_rule_in_both_modes(url, fake_page, allowed):
+    assert media_module.allowed_source(url, fake_page) is allowed
+
+
+def test_in_fake_page_mode_a_redirect_is_still_refused(tmp_path, channel, loopback):
+    svc = fake_page_service(tmp_path, channel, f"{loopback}/chat")
+    try:
+        error = fetch_error(svc, media_id=image_at(svc, f"{loopback}/redirect", os.urandom(32)))
+        assert error.details == {"check": "source"} and _Origin.hits == ["/redirect"]
+    finally:
+        svc.store.close()
+
+
+def test_with_the_real_chat_url_a_loopback_image_is_never_opened(tmp_path, channel, loopback):
+    svc = Service(Settings(token="t", data_dir=str(tmp_path / "real")), channel)  # the real fetch
+    try:
+        assert not svc.settings.fake_page_mode
+        error = fetch_error(svc, media_id=image_at(svc, f"{loopback}/image", os.urandom(32)))
+        assert error.details == {"check": "source"} and _Origin.hits == []
+    finally:
+        svc.store.close()
+
+
+def test_a_body_shorter_than_nonce_and_tag_is_incomplete(service, cdn, image_message):
+    cdn.answers[image_message["urls"]["large"]] = b"\0" * 27
+    error = fetch_error(service, media_id=image_message["media_id"])
+    assert error.code == "MEDIA_VERIFICATION_FAILED" and error.details == {"check": "incomplete"}
