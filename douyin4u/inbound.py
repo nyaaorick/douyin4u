@@ -31,7 +31,9 @@ the order of operations around it:
    read clicks its 转文字 and stops there, and a later read hands it out with
    the text (``_hold_for_voice_text``). The one click per note is a person's
    action, not a read, but it needs no conversation opened -- the note is
-   already on screen.
+   already on screen. Never during a send: the note waits for it to end.
+5. While a send types into the open conversation, that conversation is read
+   in the send's waits and nothing is touched (loop._send_pause).
 
 What happens to a message after that -- who may be answered, whether it was
 already stored, whether it is too old to answer -- is the host's business.

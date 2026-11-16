@@ -11,7 +11,10 @@ through the interface ``wcferry`` made familiar:
 
 * ``start()`` attaches (starting the debug browser first if nothing listens),
 * ``enable_receiving_msg()`` + ``get_msg()`` hand out each new message once,
-  as a :class:`~douyin4u.dymsg.DyMsg`,
+  as a :class:`~douyin4u.dymsg.DyMsg` -- or a host names a sink
+  (``Douyin(sink=...)``, see ``ingest.Sink``) that keeps the messages and
+  each fan's position itself, with ``first_start_ms`` and ``active_hours``
+  saying what a new fan's history is and when a conversation may be opened,
 * ``submit_text()`` queues a reply from any thread and returns a handle;
   ``send_text()`` submits and waits for its ``SendResult``,
 * ``get_contacts()`` is the conversation roster last seen on screen,
