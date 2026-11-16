@@ -181,6 +181,11 @@ class ChatPage:
             self.wait(step)
             waited += step
 
+    def reload(self, timeout_ms: int) -> None:
+        """Reload the tab, waited on ``"load"`` as ``goto`` is. Raises on a
+        failed navigation."""
+        self.raw.reload(wait_until="load", timeout=timeout_ms)
+
     def goto(self, url: str, timeout_ms: int) -> None:
         """Waited on ``"load"``: the IM widget's open WebSocket means
         ``networkidle`` never arrives. Raises on a failed navigation."""

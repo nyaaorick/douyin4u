@@ -21,7 +21,10 @@ over CDP and find the chat tab again, or open one; restart Chrome only when
 it is dead -- its process exited, or its debug port stopped answering -- and
 only a Chrome this client started. Each attempt is one ``_repair_step`` on
 the page thread, the waits between them grow, and once they are spent the
-client reports itself lost and stops, for a person.
+client reports itself lost and stops, for a person. A tab that is there and
+stuck -- ``chat_not_rendered`` or ``page_unreadable`` for 60 s -- is
+reloaded, at most once an hour (``_reload_if_stuck``); a logged-out or
+challenged page is never touched.
 Every action and its outcome reaches the page-state listeners as the state
 ``starting`` (the contract's state while the service repairs) with what was
 done in ``detail``; a repair that worked is followed by the tab's own state.
@@ -31,6 +34,7 @@ import dataclasses
 import logging
 import threading
 import time
+from typing import Optional
 from urllib.parse import urlparse
 
 from douyin4u.browser import ChromeProcess, debug_port_answers, on_douyin_site
@@ -69,6 +73,13 @@ _RESTART_WAITS_MS = (0, 2000, 4000, 8000, 16000)
 # dead by the contract's second test ("its debug port does not answer").
 _PORT_SILENT_MS = 10_000
 
+# The owner's rule (Q5): reload the tab at most once an hour, and only after
+# it has been stuck in one of these for 60 s. Never for logged_out or
+# challenge: a person is at the page, and nothing touches it.
+STUCK_STATES = ("chat_not_rendered", "page_unreadable")
+RELOAD_AFTER_STUCK_MS = 60_000
+RELOAD_INTERVAL_MS = 3_600_000
+
 
 def _sync_playwright():
     """Playwright's sync entry point. A function so tests can replace it."""
@@ -92,6 +103,7 @@ class Supervision:
 
     lost: bool = False
     repairing: bool = False
+    last_reload_ms: Optional[int] = None
     browser: BrowserStatus = dataclasses.field(default_factory=BrowserStatus)
 
 
@@ -112,6 +124,8 @@ class BrowserSupervisor:
         self._restarts = []
         self._port_silent_since = None
         self._just_restarted = False
+        # Since when the tab has been stuck (STUCK_STATES), by the client's clock.
+        self._stuck_since_ms = None
         # The Chrome this client started, once it has; None for a browser it
         # found already running.
         self._chrome = None
@@ -189,10 +203,18 @@ class BrowserSupervisor:
         return {"process": process, "pid": chrome.pid, "started_at_ms": chrome.started_at_ms}
 
     def _supervision_fields(self) -> dict:
-        """The status fields this module owns, for ``Douyin.status()``."""
+        """The status fields this module owns, for ``Douyin.status()``.
+        ``reload_available`` is worked out at the read from the published
+        time of the last reload, so an hour going by shows at once."""
         published = self._supervision
+        can_reload = self._running and self._chat is not None and not published.lost
         return {"lost": published.lost, "repairing": published.repairing,
-                "reload_available": False, "browser": published.browser}
+                "reload_available": can_reload and self._reload_unspent(published, self._clock()),
+                "browser": published.browser}
+
+    @staticmethod
+    def _reload_unspent(published: Supervision, now: int) -> bool:
+        return published.last_reload_ms is None or now - published.last_reload_ms >= RELOAD_INTERVAL_MS
 
     def _launch_chrome(self) -> str:
         """Start Chrome as this client's child and wait for its debug port:
@@ -274,6 +296,7 @@ class BrowserSupervisor:
         if self._supervision.lost:
             return
         self._open_sec_uid = ""
+        self._stuck_since_ms = None
         self._lost_why = why
         self._publish(lost=True, repairing=True)
         if self._chrome is not None:
@@ -285,6 +308,33 @@ class BrowserSupervisor:
         (see the module docstring)."""
         self._page_detail = detail
         self._note_page_state(STATE_STARTING, event=True)
+
+    def _reload_if_stuck(self, state: str) -> bool:
+        """Reload the tab if *state*, just published, has kept it stuck for
+        RELOAD_AFTER_STUCK_MS and this hour's reload is unspent. True when
+        it reloaded: the caller reads the tab again, and that read is the
+        outcome."""
+        now = self._clock()
+        if state not in STUCK_STATES:
+            self._stuck_since_ms = None
+            return False
+        if self._stuck_since_ms is None:
+            self._stuck_since_ms = now
+        stuck_ms = now - self._stuck_since_ms
+        if stuck_ms < RELOAD_AFTER_STUCK_MS or not self._reload_unspent(self._supervision, now):
+            return False
+        detail = f" ({self._page_detail})" if self._page_detail else ""
+        self._note_repair(f"reloading the tab: {state} for {stuck_ms / 1000:g} s{detail}; "
+                          "the one reload of this hour")
+        self._stuck_since_ms = None
+        self._publish(last_reload_ms=now)
+        self._publish_browser(reload_count=self._supervision.browser.reload_count + 1)
+        try:
+            self._chat.reload(_NAVIGATE_TIMEOUT_MS)
+            self._chat.wait(_SPA_SETTLE_MS)
+        except Exception as e:
+            self._note_repair(f"the reload failed: {e}")
+        return True
 
     def _pass_held(self) -> None:
         """A pass of the loop went by with the tab in hand: the last repair

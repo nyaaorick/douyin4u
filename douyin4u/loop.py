@@ -193,18 +193,23 @@ class PageLoop:
                     logger.error(f"[Douyin4u] between-tick read failed: {e}")
 
     def _tick(self):
-        """One pass: classify the page, bring a wandered tab home, then work.
+        """One pass: classify the page, repair what the owner's rule lets it
+        repair, then work.
 
-        The only automatic recovery is ``wrong_page``, because it is the only
-        state a navigation can fix. A logout or a challenge needs a human, and
-        navigating at either would be the bot-shaped move this client avoids.
+        A tab stuck for 60 s is reloaded, once an hour (supervisor.py), and a
+        wandered one is navigated back. A logout or a challenge needs a
+        human, and touching the page at either would be the bot-shaped move
+        this client avoids.
         """
         state = self._detect_page_state()
         if state in _TRANSIENT_STATES and state != self._page_state:
             self._chat.wait(sample_tick_ms(_RECHECK_MIN_SECONDS, _RECHECK_MAX_SECONDS))
             state = self._detect_page_state()
         self._note_page_state(state)
-        if state == PAGE_WRONG_PAGE and self._should_return_to_chat(time.time()):
+        if self._reload_if_stuck(state):
+            state = self._detect_page_state()
+            self._note_page_state(state)
+        elif state == PAGE_WRONG_PAGE and self._should_return_to_chat(time.time()):
             self._return_to_chat_page()
             state = self._detect_page_state()
             self._note_page_state(state)
