@@ -19,7 +19,7 @@ through the interface ``wcferry`` made familiar:
   ``send_text()`` submits and waits for its ``SendResult``; ``submit_image()``
   queues a picture the same way,
 * ``get_contacts()`` is the conversation roster last seen on screen,
-* ``cleanup()`` detaches without closing the operator's browser.
+* ``cleanup()`` detaches, and stops Chrome only if this client started it.
 
 It starts the browser itself but never logs in: opening a browser is
 mechanical and has one right answer, while authenticating a real account stays
@@ -79,19 +79,9 @@ import logging
 import queue
 import threading
 import time
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence
 
-# Which URL is the chat page is browser.py's, because focus_chat_tab, which
-# runs off the page thread, has to answer the same question.
-from douyin4u.browser import (
-    CHAT_URL,
-    DEFAULT_CDP_URL,
-    cdp_port_open,
-    launch_debug_browser,
-    on_douyin_site,
-    valid_chat_url,
-)
-from douyin4u.browser import on_chat_page as _on_chat_page
+from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL, valid_chat_url
 from douyin4u.humanize import parse_daily_window
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.ingest import Sink
@@ -107,6 +97,7 @@ from douyin4u.outbound import (
 )
 from douyin4u.page.chat_page import ChatPage
 from douyin4u.status import STATE_STARTING, SelectorHealth, Status
+from douyin4u.supervisor import BrowserSupervisor
 
 logger = logging.getLogger(__name__)
 
@@ -115,13 +106,6 @@ _DEFAULT_TICK_MAX_SECONDS = 5.0
 # How often the page thread checks that the page still offers every handle the
 # scripts read (page/health.py): one read-only evaluate().
 _DEFAULT_SELECTOR_CHECK_SECONDS = 60.0
-
-# How long a browser this client just started is given to put its first tab
-# on the chat page. Only applied to a browser started here: one that was
-# already running has had its whole lifetime to get there, and waiting on it
-# would only delay an honest "no tab is on the chat page".
-_LAUNCHED_TAB_WAIT_SECONDS = 20.0
-_TAB_POLL_SECONDS = 0.5
 
 # How often a caller blocked in send_text() looks up to check the page thread
 # is still there to answer it.
@@ -250,18 +234,13 @@ class SendQueue:
             return not self._items
 
 
-def _sync_playwright():
-    """Playwright's sync entry point. A function so tests can replace it."""
-    from playwright.sync_api import sync_playwright
-    return sync_playwright()
-
-
-class Douyin(PageLoop, InboundScanMixin):
+class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
     """One attached Douyin account. See the module docstring."""
 
     def __init__(self, cdp_url: str = DEFAULT_CDP_URL, *, chat_url: str = CHAT_URL,
                  launch_browser: bool = True,
-                 browser_path: str = "", profile_dir: str = "", marks_path: Optional[str] = None,
+                 browser_path: str = "", browser_flags: Sequence[str] = (), profile_dir: str = "",
+                 marks_path: Optional[str] = None,
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
@@ -294,6 +273,14 @@ class Douyin(PageLoop, InboundScanMixin):
         ``selector_check_seconds`` is how often the page thread checks that
         the page still offers every hook and fiber prop the scripts read, and
         publishes it as ``status().selector_health``; 0 never checks.
+
+        When nothing answers at ``cdp_url`` and ``launch_browser`` is on, the
+        client starts Chrome itself, as its child: ``browser_path`` is the
+        executable, ``browser_flags`` its flag list (the image's flags file,
+        one flag per entry), ``profile_dir`` the profile, and the port is
+        ``cdp_url``'s. Nothing is added but the profile, the port and
+        ``chat_url`` as the first tab (browser.ChromeProcess), and this
+        package reads none of them from the environment.
         """
         # The page this client drives: Douyin's chat unless a host points it
         # at another (the fake page in tests/fake_douyin/). A URL that cannot
@@ -307,10 +294,12 @@ class Douyin(PageLoop, InboundScanMixin):
         self._active_hours = parse_daily_window(active_hours)
         self.launch_browser = launch_browser
         self.browser_path = browser_path
+        self.browser_flags = tuple(browser_flags)
         self.profile_dir = profile_dir
         self._tick_min_seconds = tick_min_seconds
         self._tick_max_seconds = tick_max_seconds
         self._clock = clock or _wall_ms
+        self._init_supervision()
         self._selector_check_seconds = selector_check_seconds
         self._selector_check_due = 0.0  # time.monotonic() of the next one
         self._selector_health = SelectorHealth()
@@ -419,6 +408,7 @@ class Douyin(PageLoop, InboundScanMixin):
             return self._running
         self._started.clear()
         self._attached = False
+        self._stopping = self._exited = False
         self._thread = threading.Thread(target=self._main, name="Douyin4uPage", daemon=True)
         self._thread.start()
         self._started.wait()
@@ -447,6 +437,7 @@ class Douyin(PageLoop, InboundScanMixin):
             checked_at_ms=checked_at_ms,
             thread_running=self._running and thread is not None and thread.is_alive(),
             selector_health=self._selector_health,
+            **self._supervision_fields(),
         )
 
     def get_status(self) -> dict:
@@ -599,18 +590,26 @@ class Douyin(PageLoop, InboundScanMixin):
         return handle.wait()
 
     def cleanup(self) -> None:
-        """Ask the page thread to stop. Deliberately touches nothing else.
+        """Ask the page thread to stop, and stop the Chrome this client started.
 
         Every Playwright object here belongs to the page thread, so closing the
         connection from the caller's thread would be the exact cross-thread use
         this client's whole design avoids. Setting the flag is the only safe
-        cross-thread action; the loop tears its own connection down on the way
-        out -- and only its connection: the operator's browser stays open.
+        cross-thread action on the page; the loop tears its own connection
+        down on the way out. A Chrome this client launched is its child and
+        ends with it, asked first so the profile is flushed (supervisor.py); a
+        browser it found already running stays open.
         """
-        self._running = False
+        self._stop_supervision()
 
     # ============================================================ page thread
     def _main(self):
+        try:
+            self._attach_and_run()
+        finally:
+            self._exit_supervision()
+
+    def _attach_and_run(self):
         try:
             attached = self._attach()
         except Exception as e:
@@ -627,99 +626,3 @@ class Douyin(PageLoop, InboundScanMixin):
         self._started.set()
         logger.info("[Douyin4u] attached; watching the chat page")
         self._run_loop()
-
-    def _attach(self) -> bool:
-        """Launch-if-needed, attach, and find a Douyin tab. False says why in
-        ``last_error``; every early return after Playwright started leaves
-        the teardown to ``_main``, on this thread -- the driver is a node child
-        of the host process, and nothing else would ever stop one a failed
-        start abandoned."""
-        launched = False
-        if not cdp_port_open(self.cdp_url):
-            if not self.launch_browser:
-                self.last_error = (
-                    f"no browser is listening at {self.cdp_url}, and starting one is "
-                    "switched off - start it yourself with --remote-debugging-port on "
-                    f"that port, open {self.chat_url} and log in."
-                )
-                logger.warning(f"[Douyin4u] {self.last_error}")
-                return False
-            launched, detail = launch_debug_browser(
-                self.cdp_url, self.browser_path, self.profile_dir, chat_url=self.chat_url
-            )
-            if not launched:
-                self.last_error = detail
-                logger.warning(f"[Douyin4u] {detail}")
-                return False
-
-        logger.info(f"[Douyin4u] connecting to the browser at {self.cdp_url}...")
-        try:
-            self._playwright = _sync_playwright().start()
-            self._browser = self._playwright.chromium.connect_over_cdp(self.cdp_url)
-        except Exception as e:
-            self.last_error = str(e)
-            logger.warning(f"[Douyin4u] could not attach to a browser at {self.cdp_url}: {e}")
-            return False
-
-        self._page = self._find_or_open_chat_page(
-            _LAUNCHED_TAB_WAIT_SECONDS if launched else 0.0
-        )
-        if self._page is None:
-            self.last_error = (
-                f"no browser tab is on a Douyin page; open {self.chat_url} "
-                "and log in, then start again."
-            )
-            logger.warning(f"[Douyin4u] {self.last_error}")
-            return False
-        return True
-
-    def _find_or_open_chat_page(self, settle_seconds: float = 0.0):
-        """The tab on the chat page, else any Douyin tab.
-
-        The fallback still attaches, so a tab that was merely clicked away
-        reports ``wrong_page`` and is navigated back by ``_tick``, rather
-        than failing the whole start.
-
-        ``settle_seconds`` is for a browser this client has just started
-        itself: the port answers as soon as the browser is up, seconds before
-        its first tab has finished loading the chat page, and giving up in
-        that window would report "no tab is on the chat page" about a tab that
-        was on its way. It stays 0 for a browser that was already running.
-        """
-        deadline = time.monotonic() + settle_seconds
-        while True:
-            page = self._first_douyin_page()
-            if page is not None or time.monotonic() >= deadline:
-                return page
-            time.sleep(_TAB_POLL_SECONDS)
-
-    def _first_douyin_page(self):
-        """One pass over the attached browser's tabs. See _find_or_open_chat_page."""
-        douyin_tab = None
-        for ctx in self._browser.contexts:
-            for pg in ctx.pages:
-                try:
-                    url = pg.url or ""
-                except Exception as e:
-                    logger.debug(f"[Douyin4u] skipping a tab whose URL could not be read: {e}")
-                    continue
-                if _on_chat_page(url, self.chat_url):
-                    return pg
-                if douyin_tab is None and on_douyin_site(url, self.chat_url):
-                    douyin_tab = pg
-        return douyin_tab
-
-    def _teardown(self):
-        """Close this process's Playwright connection, on the page thread."""
-        try:
-            if self._playwright is not None:
-                # connect_over_cdp attached to a browser it did not launch;
-                # stopping the driver closes only this process's connection,
-                # never the operator's actual browser window.
-                self._playwright.stop()
-        except Exception as e:
-            logger.debug(f"[Douyin4u] teardown: {e}")
-        finally:
-            self._playwright = None
-            self._browser = None
-            self._page = None

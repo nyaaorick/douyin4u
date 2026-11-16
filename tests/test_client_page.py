@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-import douyin4u.client as client_module
+import douyin4u.supervisor as supervisor_module
 from douyin4u import PAGE_STATES, STATUS_OK, Douyin
 from douyin4u.browser import cdp_port_open
-from douyin4u.client import SendHandle, _on_chat_page
+from douyin4u.browser import on_chat_page as _on_chat_page
+from douyin4u.client import SendHandle
 from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fakes import CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, reported, row, tracked
@@ -490,20 +491,39 @@ class FakeDriver:
 @pytest.fixture
 def driver(monkeypatch):
     """Install a FakeDriver behind the client's Playwright entry point, and
-    replace the TCP pre-check and the browser launcher -- which would
-    otherwise dial 127.0.0.1:9222 and start a real Chrome on the test machine."""
+    replace the debug-port probe and the Chrome launcher -- which would
+    otherwise dial 127.0.0.1:9222 and start a real Chrome on the test machine.
+    ``launch`` is ``(ok, reason)``: what starting Chrome comes to."""
 
     def _install(cdp_open=True, launch=(True, ""), **kw):
         fake = FakeDriver(**kw)
         fake.started = []
         fake.launches = []
-        monkeypatch.setattr(client_module, "cdp_port_open", lambda url: cdp_open)
+
+        class Chrome:
+            """Stands in for browser.ChromeProcess: records the launch, starts nothing."""
+
+            pid = started_at_ms = None
+
+            def __init__(self, executable, flags, profile_dir, port, first_url, **kw):
+                fake.launches.append((port, executable, profile_dir))
+
+            def exit_code(self):
+                return None
+
+            def start(self):
+                return "" if launch[0] else launch[1]
+
+            def wait_for_port(self, seconds=None):
+                return ""
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: cdp_open)
+        monkeypatch.setattr(supervisor_module, "ChromeProcess", Chrome)
         monkeypatch.setattr(
-            client_module, "launch_debug_browser",
-            lambda url, path, profile, **kw: (fake.launches.append((url, path, profile)), launch)[1],
-        )
-        monkeypatch.setattr(
-            client_module, "_sync_playwright",
+            supervisor_module, "_sync_playwright",
             lambda: SimpleNamespace(start=lambda: fake.started.append(1) or fake),
         )
         return fake
@@ -512,7 +532,8 @@ def driver(monkeypatch):
 
 
 def _chat_tab_browser():
-    return SimpleNamespace(contexts=[SimpleNamespace(pages=[SimpleNamespace(url=CHAT_URL)])])
+    return SimpleNamespace(contexts=[SimpleNamespace(pages=[SimpleNamespace(url=CHAT_URL, is_closed=lambda: False)])],
+                           is_connected=lambda: True)
 
 
 def _attached(**kw):
@@ -528,7 +549,7 @@ def test_a_browser_that_is_not_listening_is_started_rather_than_refused(driver):
     dy = _attached(browser_path="/opt/chrome", profile_dir="/tmp/profile")
 
     assert dy.start() is True
-    assert fake.launches == [("http://127.0.0.1:9222", "/opt/chrome", "/tmp/profile")]
+    assert fake.launches == [(9222, "/opt/chrome", "/tmp/profile")]
     assert fake.started == [1]
     assert dy.last_error == ""
 
@@ -596,19 +617,6 @@ def test_the_page_thread_ends_by_tearing_down_and_answering_queued_sends(driver)
     assert ended == ["answered"]
     assert fake.stopped == 1
     assert dy.is_running is False
-
-
-def test_a_tab_that_goes_away_stops_the_client_and_says_why(driver):
-    driver(browser=_chat_tab_browser())
-    dy = Douyin()
-    dy._tick = lambda: None
-    dy._idle = lambda ms: (_ for _ in ()).throw(RuntimeError("Target page, context or browser has been closed"))
-
-    dy.start()
-    dy._thread.join(2)
-
-    assert dy.is_running is False
-    assert "the attached tab is gone" in dy.last_error
 
 
 # --------------------------------------------------------------- port probe

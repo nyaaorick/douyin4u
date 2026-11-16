@@ -43,6 +43,32 @@ def client():
     return dy
 
 
+@pytest.fixture(autouse=True)
+def never_port_9222(monkeypatch):
+    """No test ever reaches port 9222, where a developer's own browser
+    listens: a client made with the default CDP URL that gets as far as the
+    supervisor's probe (a repair, an attach) fails the test instead of
+    dialling. A test that stands in for the probe replaces this guard."""
+    from urllib.parse import urlparse
+
+    from douyin4u import browser, supervisor
+
+    def guarded(probe):
+        def check(url, *args, **kwargs):
+            try:
+                port = urlparse(url or "").port
+            except ValueError:
+                port = None
+            if port == 9222:
+                pytest.fail(f"a test reached for the debug port 9222 ({url})")
+            return probe(url, *args, **kwargs)
+        return check
+
+    for module in (browser, supervisor):
+        monkeypatch.setattr(module, "debug_port_answers", guarded(module.debug_port_answers))
+    monkeypatch.setattr(browser, "cdp_port_open", guarded(browser.cdp_port_open))
+
+
 # ------------------------------------------------- a real Chromium, opt-in
 @pytest.fixture(scope="session")
 def chrome_path():

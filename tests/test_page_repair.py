@@ -1,0 +1,317 @@
+# encoding:utf-8
+
+"""The page side of the repair rule: what a tab that is not ready costs, and
+what the page thread does about it (owner, Q5; contract,
+douyin_account_status, Repair).
+
+The page thread's methods run on the test's thread against a FakePage, with
+a Clock the test moves, as in the rest of the suite.
+"""
+
+import pytest
+
+from douyin4u import Douyin
+from douyin4u.page.scripts import JS_DETECT_STATE
+from fake_chrome import Clock
+from fakes import FakePage
+
+READY = {"challenge": False, "logged_out": False, "chat_ready": True, "ready_state": "complete"}
+LOADING = dict(READY, chat_ready=False, ready_state="interactive")
+NOT_RENDERED = dict(READY, chat_ready=False)
+
+
+class ChangingPage(FakePage):
+    """A FakePage whose page-state reads answer *states* in turn, the last
+    one repeating. A reload is recorded, and its tab then reads
+    *after_reload*, when given."""
+
+    def __init__(self, *states, after_reload=None, **kw):
+        super().__init__(**kw)
+        self.states = list(states)
+        self.reads = 0
+        self.reloads = []
+        self.after_reload = after_reload
+
+    def reload(self, wait_until=None, timeout=None):
+        self.reloads.append(wait_until)
+        if self.after_reload is not None:
+            self.states = [self.after_reload]
+
+    def evaluate(self, js, *args, **kwargs):
+        if js is JS_DETECT_STATE:
+            self.reads += 1
+            self.state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        return super().evaluate(js, *args, **kwargs)
+
+
+def _client(page, clock=None):
+    dy = Douyin(clock=clock or Clock())
+    dy._page = page
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
+    return dy, heard
+
+
+# ------------------------------------------------ transient states (F31)
+@pytest.mark.parametrize("state", ["loading", "chat_not_rendered", "page_unreadable", "wrong_page"])
+def test_a_page_that_is_not_ready_for_a_reason_that_passes_is_checked_again_within_seconds(state):
+    """30 s is for logged_out and challenge, where only a person can help."""
+    dy, _ = _client(FakePage())
+    dy._page_state = state
+
+    assert dy._next_tick_ms() <= 5000
+
+
+def test_one_transient_read_does_not_count_until_a_recheck_after_one_to_two_seconds_confirms_it():
+    page = ChangingPage(READY, LOADING, READY)
+    dy, heard = _client(page)
+    dy._tick()          # ready
+    page.waits.clear()
+
+    dy._tick()          # loading, then ready again at the re-check
+
+    assert heard == [("ready", None)]
+    assert dy.status().state == "ready"
+    assert len(page.waits) == 1 and 1000 <= page.waits[0] <= 2000
+
+
+def test_a_transient_state_the_recheck_confirms_counts():
+    page = ChangingPage(READY, NOT_RENDERED)
+    dy, heard = _client(page)
+    dy._tick()
+    page.waits.clear()
+
+    dy._tick()
+
+    assert heard == [("ready", None), ("chat_not_rendered", None)]
+    assert len(page.waits) == 1 and 1000 <= page.waits[0] <= 2000
+
+
+@pytest.mark.parametrize("state", [READY | {"logged_out": True}, READY | {"challenge": True}])
+def test_a_logout_or_a_challenge_counts_at_once_and_is_checked_every_30_s(state):
+    """Fail closed: all work stops at the first read, and the page is left
+    alone for a person."""
+    page = ChangingPage(READY, state)
+    dy, heard = _client(page)
+    dy._tick()
+    page.waits.clear()
+
+    dy._tick()
+
+    assert heard[-1][0] in ("logged_out", "challenge") and page.waits == []
+    assert dy._next_tick_ms() == 30_000
+
+
+
+# ------------------------------------------ the hourly reload of a stuck tab
+def _stuck(clock, state=NOT_RENDERED, **kw):
+    page = ChangingPage(READY, state, **kw)
+    dy, heard = _client(page, clock)
+    dy._running = True
+    dy._tick()   # ready
+    dy._tick()   # stuck, from now
+    return dy, page, heard
+
+
+def _tick_at(dy, clock, seconds):
+    clock.advance(seconds * 1000)
+    dy._tick()
+
+
+def test_a_tab_stuck_for_60_s_is_reloaded_once():
+    """chat_not_rendered for 60 s: the one reload of the hour, told to the
+    listeners, then the tab's own state. Not at 59 s."""
+    clock = Clock()
+    dy, page, heard = _stuck(clock, after_reload=READY)
+
+    _tick_at(dy, clock, 59)
+    assert page.reloads == []
+    _tick_at(dy, clock, 1)
+
+    assert page.reloads == ["load"]
+    assert dy.status().state == "ready" and dy.status().browser.reload_count == 1
+    assert [s for s, _ in heard] == ["ready", "chat_not_rendered", "starting", "ready"]
+    assert "reloading the tab: chat_not_rendered for 60 s" in heard[2][1]
+
+
+def test_an_unreadable_tab_is_reloaded_after_60_s_too():
+    clock = Clock()
+    page = ChangingPage(READY)
+    dy, heard = _client(page, clock)
+    dy._running = True
+    dy._tick()
+    page.state_raises = True
+    dy._tick()
+    assert dy.status().state == "page_unreadable"
+
+    _tick_at(dy, clock, 60)
+
+    assert page.reloads == ["load"] and dy.status().browser.reload_count == 1
+
+
+def test_the_reload_of_the_hour_once_spent_is_not_available_and_not_repeated():
+    """The service turns a stuck page `failed` 60 s on when no reload is
+    left (contract: "no reload to use")."""
+    clock = Clock()
+    dy, page, _ = _stuck(clock, after_reload=NOT_RENDERED)
+    assert dy.status().reload_available is True
+
+    _tick_at(dy, clock, 60)
+    assert page.reloads == ["load"] and dy.status().state == "chat_not_rendered"
+    assert dy.status().reload_available is False
+
+    for _ in range(59):          # stuck for the rest of the hour
+        _tick_at(dy, clock, 60)
+    assert page.reloads == ["load"] and dy.status().reload_available is False
+
+    _tick_at(dy, clock, 60)      # an hour after the reload, and still stuck
+    assert page.reloads == ["load", "load"]
+
+
+@pytest.mark.parametrize("state", [READY | {"logged_out": True}, READY | {"challenge": True}])
+def test_a_logged_out_or_challenged_page_is_never_reloaded_or_navigated_however_long_it_lasts(state):
+    """A person is at the page: no reload, no navigation."""
+    clock = Clock()
+    page = ChangingPage(READY, state)
+    dy, _ = _client(page, clock)
+    dy._running = True
+    dy._tick()
+    for _ in range(240):         # two hours of 30 s checks
+        _tick_at(dy, clock, 30)
+
+    assert page.reloads == [] and page.gotos == []
+
+
+def test_a_tab_that_recovers_before_60_s_starts_the_count_again():
+    clock = Clock()
+    page = ChangingPage(READY, NOT_RENDERED)
+    dy, _ = _client(page, clock)
+    dy._running = True
+    dy._tick()
+    dy._tick()
+    _tick_at(dy, clock, 40)
+    page.states = [READY]
+    _tick_at(dy, clock, 5)
+    page.states = [NOT_RENDERED]
+    _tick_at(dy, clock, 5)
+    _tick_at(dy, clock, 40)
+
+    assert page.reloads == []
+
+
+def test_a_reload_that_fails_is_told_and_the_tab_read_again():
+    clock = Clock()
+    dy, page, heard = _stuck(clock)
+
+    def refuse(wait_until=None, timeout=None):
+        raise RuntimeError("net::ERR_ABORTED")
+    page.reload = refuse
+    _tick_at(dy, clock, 60)
+
+    assert any("the reload failed: net::ERR_ABORTED" in (d or "") for _, d in heard)
+    assert dy.status().state == "chat_not_rendered" and dy.status().browser.reload_count == 1
+
+
+def test_nothing_to_reload_is_no_reload_available():
+    """The page side cannot reload without a page thread and a tab."""
+    assert Douyin().status().reload_available is False
+
+
+# ------------------------------------- persistent failures escalate (F28)
+def _passes(dy, n):
+    """Run the real loop for *n* passes on this thread, once: the loop lets
+    go of the page when it ends. The state after each pass."""
+    seen = []
+
+    def idle(ms):
+        seen.append(dy.status().state)
+        if len(seen) >= n:
+            dy._running = False
+    dy._idle = idle
+    dy._running = True
+    dy._run_loop()
+    return seen
+
+
+def test_a_pass_that_fails_every_time_is_not_reported_ready():
+    """A tick error used to be logged every 2-5 s with the status ready."""
+    dy, heard = _client(FakePage())
+    dy.enable_receiving_msg()
+    dy._scan_inbound = lambda: (_ for _ in ()).throw(RuntimeError("roster walk blew up"))
+
+    _passes(dy, 3)
+
+    status = dy.status()
+    assert status.state == "page_unreadable"
+    assert "3" in status.detail and "roster walk blew up" in status.detail
+    assert heard[-1][0] == "page_unreadable"
+
+
+def test_each_return_from_a_wrong_page_and_its_failure_is_counted_and_told():
+    page = FakePage(url="https://www.douyin.com/user/self", goto_raises=True,
+                    state=READY)
+    dy, heard = _client(page)
+    for _ in range(2):
+        dy._tick()                       # wrong_page
+        dy._wrong_page_since -= 60       # past the grace
+        dy._return_blocked_until = 0     # past the hold
+        dy._tick()                       # returns, and fails
+
+    told = [detail for state, detail in heard if state == "starting"]
+    assert any("return 1" in d for d in told) and any("return 2" in d for d in told)
+    assert "not on the chat page after 2 returns" in told[-1]
+
+
+def test_a_pass_that_goes_through_again_reads_ready_at_once():
+    dy, heard = _client(FakePage())
+    dy.enable_receiving_msg()
+    scans = []
+
+    def scan():
+        scans.append(1)
+        if len(scans) <= 3:
+            raise RuntimeError("roster walk blew up")
+    dy._scan_inbound = scan
+
+    assert _passes(dy, 4) == ["ready", "ready", "page_unreadable", "ready"]
+    assert [state for state, _ in heard] == ["ready", "page_unreadable", "ready"]
+
+
+def test_a_pass_that_keeps_failing_gets_the_hours_reload_after_60_s():
+    """The escalation: page_unreadable for 60 s is the stuck rule's, so the
+    tab is reloaded once; if it still fails, the service reads `failed` 60 s
+    later (no reload left)."""
+    clock = Clock()
+    page = ChangingPage(READY)
+    dy, _ = _client(page, clock)
+    dy.enable_receiving_msg()
+    dy._scan_inbound = lambda: (_ for _ in ()).throw(RuntimeError("roster walk blew up"))
+    left = [20]
+
+    def idle(ms):
+        clock.advance(5000)
+        left[0] -= 1
+        if left[0] <= 0:
+            dy._running = False
+    dy._idle = idle
+    dy._running = True
+
+    dy._run_loop()
+
+    assert page.reloads == ["load"]
+    assert dy.status().state == "page_unreadable" and dy.status().browser.reload_count == 1
+
+
+def test_a_failed_return_that_later_lands_starts_the_count_again():
+    page = FakePage(url="https://www.douyin.com/user/self", goto_raises=True, state=READY)
+    dy, heard = _client(page)
+    dy._tick()
+    dy._wrong_page_since -= 60
+    dy._tick()                           # return 1 fails
+    page.goto_raises = False
+    dy._wrong_page_since -= 60
+    dy._return_blocked_until = 0         # past the 300 s hold
+    dy._tick()                           # return 2 lands
+
+    assert dy.status().state == "ready" and dy._failed_returns == 0
+    assert heard[-1] == ("ready", None)
