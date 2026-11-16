@@ -134,6 +134,20 @@ def test_an_index_that_cannot_be_written_is_failed(service, channel):
     assert status["state"] == "failed" and status["next_action"]["code"] == "check_runtime"
 
 
+@pytest.mark.xfail(strict=True, reason="F-07: a failed message write is forgotten at the next roster write")
+def test_a_failed_message_write_stays_failed_until_a_message_write_succeeds(service, channel, caplog):
+    from douyin4u.service.port import PageMessage, RosterRow
+
+    bad = PageMessage(server_id="", seq=1, is_self=False, type="text", text="hi")
+    with pytest.raises(Exception):
+        service.sink.on_messages("fan", [bad], 1)
+    service.sink.on_roster([RosterRow("fan", "Fan")])  # the next scan tick's roster write succeeds ...
+    assert service.account_status()["state"] == "failed"  # ... and the message is still not stored
+    service.sink.on_messages("fan", [PageMessage(server_id="m1", seq=1, is_self=False, type="text", text="hi")], 1)
+    assert service.account_status()["state"] == "ready"
+    assert any("on_messages" in r.getMessage() and r.exc_info for r in caplog.records)  # the cause is logged
+
+
 # ----------------------------------------------------------- page history
 def test_page_history_records_transitions_once_each(tmp_path):
     store = Store(str(tmp_path / "i.sqlite3"))
