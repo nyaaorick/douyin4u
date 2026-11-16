@@ -194,12 +194,15 @@ class SentLine:
     Reported right after its Enter (or the dialog's 发送), before the next
     read of the panel, so the account's own message that comes back can be
     told for what it is. ``server_id`` when the page already shows it.
+    ``image``: the line is an image (``text`` is then not compared), so its
+    ledger line matches the account's own image message.
     """
 
     conversation_id: str
     line_index: int
     text: str
     server_id: Optional[str] = None
+    image: bool = False
 
 
 class IngestSink(Protocol):

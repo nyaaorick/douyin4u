@@ -709,7 +709,10 @@ class Jobs:
         job = None
         if current is not None and current[1] == line.conversation_id:
             job = self._store.job(current[0])
-        norm = self._norm(job, line.line_index, line.text) if job else alnum_only(line.text)
+        if job is not None:
+            norm = self._norm(job, line.line_index, line.text)
+        else:
+            norm = IMAGE_TEXT if line.image else alnum_only(line.text)
         self._store.add_sent_line(job_id=job["job_id"] if job else None, conversation_id=line.conversation_id,
                                   line_index=line.line_index, norm_text=norm, server_id=line.server_id)
         if job is not None:
