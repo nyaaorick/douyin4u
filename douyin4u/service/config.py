@@ -13,11 +13,14 @@ no send is allowed, which the send path reports.
 import os
 from dataclasses import dataclass
 from typing import Mapping, Optional, Tuple
+from urllib.parse import urlparse
 
-from douyin4u.browser import CHAT_URL, on_chat_page, valid_chat_url
+from douyin4u.browser import CHAT_URL, valid_chat_url
 
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
 DEFAULT_ALLOWED_ORIGINS = ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*")
+# Douyin's real chat page lives on this host; a chat URL on any other is fake-page mode.
+DOUYIN_HOST = "www.douyin.com"
 
 
 class ConfigError(ValueError):
@@ -55,8 +58,10 @@ class Settings:
 
     @property
     def fake_page_mode(self) -> bool:
-        """Pointed at anything but Douyin's real chat page (ROADMAP row 10)."""
-        return not on_chat_page(self.chat_url, CHAT_URL)
+        """A chat URL on any host but ``www.douyin.com`` (douyin-mcp.md,
+        Configuration): the host decides, never the port or the path, so no
+        URL on Douyin's own host can open the fake page's media source."""
+        return urlparse(self.chat_url).hostname != DOUYIN_HOST
 
     @property
     def adapter(self) -> str:
