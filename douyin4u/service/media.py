@@ -20,6 +20,7 @@ is ``RUNTIME_UNAVAILABLE`` (retryable): neither expired nor tampered.
 import asyncio
 import hashlib
 import io
+import os
 import urllib.error
 import urllib.request
 from typing import Callable, NamedTuple, Optional
@@ -27,6 +28,7 @@ from typing import Callable, NamedTuple, Optional
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from douyin4u.service.clock import new_id
 from douyin4u.service.errors import ServiceError
 
 VARIANTS = ("original", "large", "thumbnail")
@@ -103,6 +105,11 @@ def describe(data: bytes) -> Image:
     return Image(data, mime, width, height, hashlib.sha256(data).hexdigest())
 
 
+# What the composer's file input accepts for an image (seen 2026-11-16:
+# .jpg,.jpeg,.png,.gif); the stored file carries the extension of its content.
+SENDABLE = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif"}
+
+
 class Media:
     """``douyin_fetch_media`` and the media download, over one fetch function."""
 
@@ -110,6 +117,28 @@ class Media:
         self._store = store
         self._timeout_s = timeout_s
         self._fetch = fetch
+
+    def upload(self, data: bytes, filename: str, *, directory: str, now_ms: int, ttl_s: int) -> dict:
+        """Keep an uploaded image for douyin_send_media. Images the composer takes only."""
+        mime = sniff(data)
+        if mime not in SENDABLE:
+            raise ServiceError("UNSUPPORTED_MEDIA", "Only JPEG, PNG and GIF images can be sent.",
+                               details={"kind": "file", "reason": "not_a_sendable_image"})
+        sha256 = hashlib.sha256(data).hexdigest()
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, f"{sha256}.{SENDABLE[mime]}")
+        deduplicated = os.path.exists(path)
+        if not deduplicated:
+            temp = f"{path}.{os.getpid()}.part"
+            with open(temp, "wb") as f:
+                f.write(data)
+            os.replace(temp, path)
+        media_id = new_id("med", now_ms)
+        expires = now_ms + ttl_s * 1000
+        self._store.add_upload(media_id=media_id, path=path, filename=filename, mime_type=mime,
+                               size_bytes=len(data), sha256=sha256, expires_at_ms=expires)
+        return {"media_id": media_id, "mime_type": mime, "size_bytes": len(data), "sha256": sha256,
+                "deduplicated_blob": deduplicated, "expires_ms": expires}
 
     async def get(self, media_id: str, variant: str) -> Image:
         row = self._store.media(media_id)

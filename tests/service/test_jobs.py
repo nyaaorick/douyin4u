@@ -241,7 +241,7 @@ def test_a_handed_send_the_page_never_started_is_withdrawn_at_its_deadline(servi
     ({"text": ""}, "text"),
 ], ids=["empty_receiver", "blank_text", "control_character", "empty_text"])
 def test_empty_text_or_receiver_is_rejected_at_submission(service, args, field):
-    app = create_app(service)
+    app = create_app(service, manage_lifecycle=False)  # the fixture owns the service
     arguments = {"conversation_id": FAN, "request_id": request_id(), "text": "hi", "wait_ms": 0, **args}
 
     async def scenario():
@@ -513,7 +513,7 @@ def test_one_ledger_line_claims_one_message(service, channel):
 
 def test_send_text_over_mcp(service, channel):
     play_with(channel, lines_outcome(1, ("sent",)))
-    app = create_app(service)
+    app = create_app(service, manage_lifecycle=False)  # the fixture owns the service
 
     async def scenario():
         async with running(app), mcp_client(app) as client:

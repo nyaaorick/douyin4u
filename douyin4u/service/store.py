@@ -505,6 +505,13 @@ class Store:
     def chats(self) -> List[dict]:
         return self._rows("SELECT * FROM chats")
 
+    def add_upload(self, *, media_id: str, path: str, filename: str, mime_type: str, size_bytes: int,
+                   sha256: str, expires_at_ms: int) -> None:
+        with self._write() as db:
+            db.execute("INSERT INTO media (media_id, origin, path, filename, mime_type, size_bytes, sha256, "
+                       "created_ms, expires_at_ms) VALUES (?, 'upload', ?, ?, ?, ?, ?, ?, ?)",
+                       (media_id, path, filename, mime_type, size_bytes, sha256, self._clock(), expires_at_ms))
+
     def media(self, media_id: str) -> Optional[dict]:
         rows = self._rows("SELECT * FROM media WHERE media_id = ?", (media_id,))
         if not rows:

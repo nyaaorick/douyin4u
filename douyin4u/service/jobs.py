@@ -154,6 +154,8 @@ class Jobs:
                 self._next_check[job["job_id"]] = self._clock()
 
     def start(self) -> None:
+        if self.running:
+            return
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="douyin4u-jobs", daemon=True)
         self._thread.start()
@@ -172,16 +174,20 @@ class Jobs:
     def submit_text(self, inp) -> tuple:
         text = normalize_text(inp.text, self._settings.max_text_chars)
         lines = reply_lines(text)
-        return self._submit("send_text", inp, payload={"lines": lines}, lines_total=len(lines),
-                            content_sha256=_sha(text), media_id=None)
+        return self._submit("send_text", inp, identity=_sha(text),
+                            prepare=lambda: ({"lines": lines}, len(lines), _sha(text)))
 
-    def submit_media(self, inp, media: dict) -> tuple:
-        return self._submit("send_media", inp, payload={"path": media["path"]}, lines_total=1,
-                            content_sha256=media["sha256"], media_id=inp.media_id)
+    def submit_media(self, inp, resolve_media) -> tuple:
+        """``resolve_media()`` returns the upload's media row or raises; called after the idempotency check."""
+        def prepare():
+            media = resolve_media()
+            return {"path": media["path"]}, 1, media["sha256"]
 
-    def _submit(self, kind: str, inp, *, payload: dict, lines_total: int, content_sha256: str,
-                media_id: Optional[str]) -> tuple:
-        request_hash = _sha(kind, inp.conversation_id, content_sha256, inp.ttl_seconds, inp.retry_of,
+        return self._submit("send_media", inp, identity=inp.media_id, prepare=prepare, media_id=inp.media_id)
+
+    def _submit(self, kind: str, inp, *, identity: str, prepare, media_id: Optional[str] = None) -> tuple:
+        """The submission checks, in order; ``prepare()`` -> (payload, lines, content hash) after idempotency."""
+        request_hash = _sha(kind, inp.conversation_id, identity, inp.ttl_seconds, inp.retry_of,
                             inp.accept_duplicate_risk)
         with self._submit_lock:
             existing = self._store.job_by_request(inp.request_id)
@@ -190,6 +196,7 @@ class Jobs:
                     raise ServiceError("IDEMPOTENCY_CONFLICT", "request_id was used with other parameters.",
                                        details={"job_id": existing["job_id"]})
                 return existing, True
+            payload, lines_total, content_sha256 = prepare()
             chat = self._store.chat(inp.conversation_id)
             if chat is None:
                 raise ServiceError("CONVERSATION_NOT_FOUND", "Unknown conversation.",
@@ -525,10 +532,13 @@ class Jobs:
                      "observed_at": ms_to_timestamp(r["at_ms"]), "message_id": r["matched_message_id"],
                      "capture_id": None} for r in rows]
         last = next((r for r in rows if r["line_index"] == total - 1), None)
-        return {"lines_total": total, "lines_sent": sent,
-                "confirmation": {"level": "ui_observed", "evidence": evidence,
-                                 "message_id": last["matched_message_id"] if last else None},
-                "delivery": "not_observable"}
+        result = {"lines_total": total, "lines_sent": sent,
+                  "confirmation": {"level": "ui_observed", "evidence": evidence,
+                                   "message_id": last["matched_message_id"] if last else None},
+                  "delivery": "not_observable"}
+        if self._store.job(job_id)["type"] == "send_media":
+            result["method_used"] = "file_input"  # the composer's own file input, never an OS dialog
+        return result
 
     # ======================================================= reconciliation
     def _pending(self) -> dict:

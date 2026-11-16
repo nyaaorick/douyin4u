@@ -12,8 +12,11 @@ authenticated for the tool layer, which refuses a call that bypassed it.
 """
 
 import contextvars
+import hashlib
 import hmac
+import os
 import re
+import urllib.parse
 from typing import Callable, Optional
 
 from starlette.requests import Request
@@ -21,6 +24,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from douyin4u.service import envelope
+from douyin4u.service.clock import ms_to_timestamp, new_id
 from douyin4u.service.errors import ServiceError, http_status_for
 from douyin4u.service.media import VARIANTS
 
@@ -149,6 +153,63 @@ def media_routes(service) -> list:
             "x-heron-media-id": media_id, "x-heron-variant": variant})
 
     return [Route("/v1/accounts/{account_id}/media/{media_id}/content", media_content, methods=["GET", "HEAD"])]
+
+
+def _upload_filename(request: Request) -> str:
+    raw = request.headers.get("x-heron-filename")
+    try:
+        name = urllib.parse.unquote(raw or "", errors="strict")
+    except UnicodeDecodeError:
+        name = ""
+    bad = (not name or len(name.encode("utf-8")) > 255 or name in (".", "..") or "/" in name or "\\" in name
+           or any(ord(ch) < 32 or ord(ch) == 127 for ch in name))
+    if bad:
+        raise ServiceError("INVALID_ARGUMENT", "X-Heron-Filename is missing or not a file name.",
+                           details={"field": "X-Heron-Filename", "reason": "filename"})
+    return name
+
+
+def upload_routes(service) -> list:
+    """wechat-heron's CON-HTTP-UPLOAD, images only: the raw body is the file."""
+    async def upload(request: Request) -> Response:
+        check_path(request)
+        settings = service.settings
+        filename = _upload_filename(request)
+        kind = request.headers.get("x-heron-kind", "image")
+        if kind != "image":
+            raise ServiceError("UNSUPPORTED_MEDIA", "Only images can be uploaded.",
+                               details={"kind": kind, "reason": "images_only"})
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > settings.max_upload_bytes:
+            raise ServiceError("UPLOAD_TOO_LARGE", "The body is too large.",
+                               details={"max_bytes": settings.max_upload_bytes})
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > settings.max_upload_bytes:
+                raise ServiceError("UPLOAD_TOO_LARGE", "The body is too large.",
+                                   details={"max_bytes": settings.max_upload_bytes})
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if declared and declared.isdigit() and int(declared) != len(data):
+            raise ServiceError("UPLOAD_INCOMPLETE", "The body ended early.", details={"received_bytes": len(data)})
+        computed = hashlib.sha256(data).hexdigest()
+        wanted = request.headers.get("x-heron-sha256")
+        if wanted and wanted.lower() != computed:
+            raise ServiceError("UPLOAD_HASH_MISMATCH", "The body does not hash to X-Heron-SHA256.",
+                               details={"declared_sha256": wanted.lower(), "computed_sha256": computed})
+        now = service.clock()
+        stored = service.media.upload(data, filename, directory=os.path.join(settings.data_dir, "uploads"),
+                                      now_ms=now, ttl_s=settings.upload_ttl_s)
+        body = {"upload_id": new_id("upl", now), "media_id": stored["media_id"], "filename": filename,
+                "kind": "image", "size_bytes": stored["size_bytes"], "sha256": stored["sha256"],
+                "mime_type": stored["mime_type"], "deduplicated_blob": stored["deduplicated_blob"],
+                "expires_at": ms_to_timestamp(stored["expires_ms"])}
+        meta = envelope.meta(operation="POST /v1/accounts/{account_id}/uploads", account_id="default",
+                             adapter=settings.adapter, now_ms=now)
+        return JSONResponse(envelope.success(body, meta), status_code=201, headers=NO_STORE)
+
+    return [Route("/v1/accounts/{account_id}/uploads", upload, methods=["POST"])]
 
 
 # wechat-heron's artifact names; a douyin4u capture records only the screenshot.

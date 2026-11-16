@@ -17,6 +17,7 @@ import base64
 import binascii
 import hashlib
 import json
+import os
 from typing import List, Literal, Optional
 
 import mcp_types
@@ -362,6 +363,31 @@ async def send_text(inp: SendTextInput, ctx) -> dict:
     return {"job": job_out(job, ctx.account_id), "deduplicated": deduplicated}
 
 
+class SendMediaInput(SendInput):
+    media_id: str = Field(description="An image uploaded through POST /v1/accounts/{account_id}/uploads.")
+
+
+async def send_media(inp: SendMediaInput, ctx) -> dict:
+    store = ctx.store
+
+    def resolve():
+        media = store.media(inp.media_id)
+        if media is None:
+            raise ServiceError("MEDIA_NOT_FOUND", "Unknown media.", details={"media_id": inp.media_id})
+        if media["origin"] != "upload":
+            # A message's image is never kept, so there is no file to send.
+            raise ServiceError("UNSUPPORTED_MEDIA", "Only an uploaded image can be sent.",
+                               details={"kind": "image", "reason": "not_an_upload"})
+        if not media["path"] or not os.path.exists(media["path"]):
+            raise ServiceError("MEDIA_EXPIRED", "The upload is no longer kept.", details={"variant": "original"})
+        return media
+
+    jobs = ctx.service.jobs
+    job, deduplicated = jobs.submit_media(inp, resolve)
+    job = await jobs.wait(job["job_id"], inp.wait_ms)
+    return {"job": job_out(job, ctx.account_id), "deduplicated": deduplicated}
+
+
 class GetJobInput(ToolInput):
     job_id: Optional[str] = None
     request_id: Optional[str] = None
@@ -465,6 +491,8 @@ TOOLS = [
              ListMessagesInput, list_messages),
     ToolSpec("douyin_send_text", "Queue a reply to a fan: one message per line, typed by the page thread.",
              SendTextInput, send_text, job=True),
+    ToolSpec("douyin_send_media", "Queue an uploaded image to a fan, through the composer's own file input.",
+             SendMediaInput, send_media, job=True),
     ToolSpec("douyin_fetch_media", "An image message's picture, fetched and decrypted now; nothing is stored.",
              FetchMediaInput, fetch_media),
     ToolSpec("douyin_get_job", "A job by job_id or request_id; wait_ms long-polls until it rests.",

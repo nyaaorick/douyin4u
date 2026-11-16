@@ -314,8 +314,12 @@ def build_mcp(service: Service) -> MCPServer:
 
 
 # ================================================================ the HTTP app
-def create_app(service: Service, extra_routes=()):
-    """The ASGI app. ``.starlette`` is the routed app inside the bearer gate."""
+def create_app(service: Service, extra_routes=(), *, manage_lifecycle: bool = True):
+    """The ASGI app. ``.starlette`` is the routed app inside the bearer gate.
+
+    With ``manage_lifecycle`` the lifespan also starts and stops the service
+    (page side and executor); a caller that owns the service passes False.
+    """
     settings = service.settings
     mcp_server = build_mcp(service)
     mcp_app = mcp_server.streamable_http_app(
@@ -326,12 +330,14 @@ def create_app(service: Service, extra_routes=()):
 
     @asynccontextmanager
     async def lifespan(app):
-        service.start()
+        if manage_lifecycle:
+            service.start()
         try:
             async with mcp_server.session_manager.run():
                 yield
         finally:
-            service.stop()
+            if manage_lifecycle:
+                service.stop()
 
     def http_error(request, exc):
         if isinstance(exc, ServiceError):
@@ -352,7 +358,7 @@ def create_app(service: Service, extra_routes=()):
 
     starlette = Starlette(
         routes=http.health_routes(service) + http.media_routes(service) + http.capture_routes(service)
-        + list(extra_routes)
+        + http.upload_routes(service) + list(extra_routes)
         + list(mcp_app.routes),
         lifespan=lifespan,
         exception_handlers={ServiceError: http_error, HTTPException: http_error, Exception: http_error},
