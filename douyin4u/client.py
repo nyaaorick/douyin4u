@@ -452,8 +452,6 @@ class Douyin(InboundScanMixin, OutboundMixin):
         """
         self._running = False
 
-    stop = cleanup
-
     # ============================================================ page thread
     def _main(self):
         try:
