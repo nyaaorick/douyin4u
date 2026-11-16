@@ -156,6 +156,34 @@ def test_a_logged_out_page_is_not_logged_in(client):
     assert client.is_login() is False
 
 
+def test_a_client_pointed_at_another_chat_url_reads_that_page_as_the_chat_page(client):
+    """How the tests and ROADMAP row 10 drive the fake page: its URL is the
+    chat page, and Douyin's own chat is then somewhere else."""
+    fake = "http://127.0.0.1:8765/chat"
+    dy = Douyin(chat_url=fake)
+    dy._page = FakePage(state=_state(chat_ready=True), url=fake)
+    assert dy._detect_page_state() == "ready"
+
+    dy._page = FakePage(state=_state(chat_ready=True), url=CHAT_URL)
+    assert dy._detect_page_state() == "wrong_page"
+
+
+def test_a_tab_is_returned_to_the_configured_chat_url(client):
+    fake = "http://127.0.0.1:8765/chat"
+    dy = Douyin(chat_url=fake)
+    dy._page = FakePage(state=_state(), url="http://127.0.0.1:8765/user/self")
+
+    dy._return_to_chat_page()
+
+    assert dy._page.gotos == [(fake, "load")]
+
+
+@pytest.mark.parametrize("chat_url", ["", "chat", "file:///tmp/page.html"])
+def test_a_chat_url_that_cannot_name_a_page_is_refused_at_construction(chat_url):
+    with pytest.raises(ValueError):
+        Douyin(chat_url=chat_url)
+
+
 # ------------------------------------------------- returning to the chat page
 def test_a_tab_that_just_left_the_chat_page_gets_a_grace_period(client):
     client._page = FakePage(state=_state(), url=PROFILE_URL)
@@ -384,7 +412,7 @@ def driver(monkeypatch):
         monkeypatch.setattr(client_module, "cdp_port_open", lambda url: cdp_open)
         monkeypatch.setattr(
             client_module, "launch_debug_browser",
-            lambda url, path, profile: (fake.launches.append((url, path, profile)), launch)[1],
+            lambda url, path, profile, **kw: (fake.launches.append((url, path, profile)), launch)[1],
         )
         monkeypatch.setattr(
             client_module, "_sync_playwright",

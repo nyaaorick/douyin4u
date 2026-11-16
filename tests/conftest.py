@@ -69,14 +69,20 @@ def fake_site():
 
 
 @pytest.fixture(scope="session")
-def chromium(chrome_path):
-    """One headless browser for the session, driven from the test thread."""
+def playwright_driver(chrome_path):
+    """The test thread's own Playwright, for the whole session."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=chrome_path, headless=True)
-        yield browser
-        browser.close()
+        yield p
+
+
+@pytest.fixture(scope="session")
+def chromium(playwright_driver, chrome_path):
+    """One headless browser for the session, driven from the test thread."""
+    browser = playwright_driver.chromium.launch(executable_path=chrome_path, headless=True)
+    yield browser
+    browser.close()
 
 
 @pytest.fixture

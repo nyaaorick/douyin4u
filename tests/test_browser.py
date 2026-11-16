@@ -291,3 +291,40 @@ def test_focus_without_a_browser_never_dials_devtools(monkeypatch):
 def test_focus_refuses_a_cdp_url_with_no_http_port():
     ok, detail = browser.focus_chat_tab("ws://127.0.0.1/devtools")
     assert not ok and "http://host:port" in detail
+
+
+# ------------------------------------------------------------- the chat URL
+FAKE_CHAT = "http://127.0.0.1:8765/chat"
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("http://127.0.0.1:8765/chat", True),
+    ("http://127.0.0.1:8765/chat/?isPopup=1", True),
+    ("http://127.0.0.1:8766/chat", False),  # another server on the same host
+    ("http://127.0.0.1:8765/user/self", False),
+    ("https://www.douyin.com/chat?isPopup=1", False),
+])
+def test_a_configured_chat_url_is_the_only_chat_page(url, expected):
+    assert browser.on_chat_page(url, FAKE_CHAT) is expected
+
+
+def test_the_site_of_a_configured_chat_url_is_its_own_host():
+    """A tab elsewhere on the fake site is attached and brought back, like a
+    Douyin tab off the chat page; a tab on douyin.com is not that site."""
+    assert browser.on_douyin_site("http://127.0.0.1:8765/user/self", FAKE_CHAT) is True
+    assert browser.on_douyin_site("https://www.douyin.com/user/self", FAKE_CHAT) is False
+    assert browser.on_douyin_site("https://creator.douyin.com/x") is True
+
+
+@pytest.mark.parametrize("chat_url", ["", "not a url", "file:///tmp/page.html", "ftp://h/chat",
+                                      "http:///chat", "http://h:99999/chat"])
+def test_a_chat_url_that_cannot_name_a_page_is_not_valid(chat_url):
+    assert browser.valid_chat_url(chat_url) is False
+
+
+def test_the_browser_is_started_on_the_configured_chat_url(launched, monkeypatch, tmp_path, chrome):
+    _port_opens(monkeypatch, True)
+
+    browser.launch_debug_browser("http://127.0.0.1:9333", chrome, str(tmp_path / "p"), chat_url=FAKE_CHAT)
+
+    assert launched[0][0][-1] == FAKE_CHAT

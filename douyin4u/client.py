@@ -83,9 +83,10 @@ from douyin4u.browser import (
     DEFAULT_CDP_URL,
     cdp_port_open,
     launch_debug_browser,
+    on_douyin_site,
+    valid_chat_url,
 )
 from douyin4u.browser import on_chat_page as _on_chat_page
-from douyin4u.browser import on_douyin_site as _on_douyin_site
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.outbound import OutboundMixin, reply_lines
@@ -238,10 +239,18 @@ def _sync_playwright():
 class Douyin(InboundScanMixin, OutboundMixin):
     """One attached Douyin account. See the module docstring."""
 
-    def __init__(self, cdp_url: str = DEFAULT_CDP_URL, *, launch_browser: bool = True,
+    def __init__(self, cdp_url: str = DEFAULT_CDP_URL, *, chat_url: str = CHAT_URL,
+                 launch_browser: bool = True,
                  browser_path: str = "", profile_dir: str = "", marks_path: Optional[str] = None,
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS):
+        # The page this client drives: Douyin's chat unless a host points it
+        # at another (the fake page in tests/fake_douyin/). A URL that cannot
+        # name a page is refused here, because a client that silently never
+        # recognised its own tab would only ever report wrong_page.
+        if not valid_chat_url(chat_url):
+            raise ValueError(f"chat_url must be an http(s) URL with a host, got {chat_url!r}")
+        self.chat_url = chat_url
         self.cdp_url = cdp_url
         self.launch_browser = launch_browser
         self.browser_path = browser_path
@@ -479,11 +488,13 @@ class Douyin(InboundScanMixin, OutboundMixin):
                 self.last_error = (
                     f"no browser is listening at {self.cdp_url}, and starting one is "
                     "switched off - start it yourself with --remote-debugging-port on "
-                    f"that port, open {CHAT_URL} and log in."
+                    f"that port, open {self.chat_url} and log in."
                 )
                 logger.warning(f"[Douyin4u] {self.last_error}")
                 return False
-            launched, detail = launch_debug_browser(self.cdp_url, self.browser_path, self.profile_dir)
+            launched, detail = launch_debug_browser(
+                self.cdp_url, self.browser_path, self.profile_dir, chat_url=self.chat_url
+            )
             if not launched:
                 self.last_error = detail
                 logger.warning(f"[Douyin4u] {detail}")
@@ -503,7 +514,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
         )
         if self._page is None:
             self.last_error = (
-                f"no browser tab is on a Douyin page; open {CHAT_URL} "
+                f"no browser tab is on a Douyin page; open {self.chat_url} "
                 "and log in, then start again."
             )
             logger.warning(f"[Douyin4u] {self.last_error}")
@@ -540,9 +551,9 @@ class Douyin(InboundScanMixin, OutboundMixin):
                 except Exception as e:
                     logger.debug(f"[Douyin4u] skipping a tab whose URL could not be read: {e}")
                     continue
-                if _on_chat_page(url):
+                if _on_chat_page(url, self.chat_url):
                     return pg
-                if douyin_tab is None and _on_douyin_site(url):
+                if douyin_tab is None and on_douyin_site(url, self.chat_url):
                     douyin_tab = pg
         return douyin_tab
 
@@ -697,13 +708,13 @@ class Douyin(InboundScanMixin, OutboundMixin):
         now = time.time() if now is None else now
         logger.info(f"[Douyin4u] returning the tab to the chat page from {self._page_detail or 'another page'}")
         try:
-            self._page.goto(CHAT_URL, wait_until="load", timeout=_NAVIGATE_TIMEOUT_MS)
+            self._page.goto(self.chat_url, wait_until="load", timeout=_NAVIGATE_TIMEOUT_MS)
             self._page.wait_for_timeout(_SPA_SETTLE_MS)
             landed = self._page.url or ""
         except Exception as e:
             landed = ""
             logger.warning(f"[Douyin4u] could not return the tab to the chat page: {e}")
-        if _on_chat_page(landed):
+        if _on_chat_page(landed, self.chat_url):
             return
         self._return_blocked_until = now + _RETURN_RETRY_SECONDS
         logger.warning(
@@ -746,7 +757,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
             return PAGE_CHALLENGE
         if state.get("logged_out"):
             return PAGE_LOGGED_OUT
-        if not _on_chat_page(url):
+        if not _on_chat_page(url, self.chat_url):
             self._page_detail = url.split("?", 1)[0]
             return PAGE_WRONG_PAGE
         if state.get("chat_ready"):

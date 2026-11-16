@@ -61,14 +61,14 @@ logger = logging.getLogger(__name__)
 # The chat page itself is opened as the browser's first tab, so the client
 # finds it already there instead of a blank window it would have to navigate.
 # The main site's chat, not the creator center's: see client.py's module
-# docstring for why the creator-center chat is never used.
+# docstring for why the creator-center chat is never used. A client can be
+# pointed at another URL (``Douyin(chat_url=...)``), which is how the tests
+# and ROADMAP row 10 drive the fake page in tests/fake_douyin/.
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
 
 DEFAULT_CDP_URL = "http://127.0.0.1:9222"
 
-_CHAT_HOST = "www.douyin.com"
-_CHAT_PATH = "/chat"
-_DOUYIN_DOMAIN = "douyin.com"
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # The DevTools HTTP endpoints answer from the browser process itself, so a
 # second is plenty; a slow answer means a browser too wedged to be worth
@@ -87,22 +87,50 @@ _PORT_POLL_SECONDS = 0.5
 _PROBE_TIMEOUT_SECONDS = 1.0
 
 
-def on_chat_page(url: str) -> bool:
-    """Is ``url`` the main-site chat page, the only page the client drives?
+def valid_chat_url(chat_url: str) -> bool:
+    """Can ``chat_url`` name a chat page: http(s), with a host?"""
+    parsed = urlparse(chat_url or "")
+    return parsed.scheme in _DEFAULT_PORTS and bool(parsed.hostname) and _port_of(parsed) is not None
 
-    Checked by URL, not only by DOM markers: the same IM components could
-    one day render elsewhere on the site, and every click the client makes
-    assumes the chat page. The creator-center chat is deliberately *not*
-    accepted, though its markers once matched -- see client.py's module
-    docstring for what sending from it did.
+
+def on_chat_page(url: str, chat_url: str = CHAT_URL) -> bool:
+    """Is ``url`` the chat page, the only page the client drives?
+
+    The same host, port and path as ``chat_url``; the query is ignored, so
+    ``?isPopup=1`` and a bare ``/chat`` are both the chat page. Checked by URL,
+    not only by DOM markers: the same IM components could one day render
+    elsewhere on the site, and every click the client makes assumes the chat
+    page. The creator-center chat is deliberately *not* accepted, though its
+    markers once matched -- see client.py's module docstring for what sending
+    from it did.
     """
-    parsed = urlparse(url or "")
-    return parsed.hostname == _CHAT_HOST and parsed.path.rstrip("/") == _CHAT_PATH
+    want, got = urlparse(chat_url or ""), urlparse(url or "")
+    return (
+        bool(want.hostname)
+        and got.hostname == want.hostname
+        and _port_of(got) == _port_of(want)
+        and got.path.rstrip("/") == want.path.rstrip("/")
+    )
 
 
-def on_douyin_site(url: str) -> bool:
+def on_douyin_site(url: str, chat_url: str = CHAT_URL) -> bool:
+    """Is ``url`` anywhere on the chat page's site: its host without a
+    leading ``www.``, or any subdomain of that?"""
+    site = urlparse(chat_url or "").hostname or ""
+    if site.startswith("www."):
+        site = site[len("www."):]
     host = urlparse(url or "").hostname or ""
-    return host == _DOUYIN_DOMAIN or host.endswith("." + _DOUYIN_DOMAIN)
+    return bool(site) and (host == site or host.endswith("." + site))
+
+
+def _port_of(parsed):
+    """The port a parsed URL dials, the scheme's default when none is
+    written; None when the written one is not a port at all."""
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    return port if port is not None else _DEFAULT_PORTS.get(parsed.scheme)
 
 
 def focus_chat_tab(cdp_url: str):
@@ -201,7 +229,7 @@ def resolve_browser_path(configured: str = "") -> str:
 
 
 def launch_debug_browser(cdp_url: str, browser_path: str = "", profile_dir: str = "",
-                         wait_seconds: float = _PORT_WAIT_SECONDS):
+                         wait_seconds: float = _PORT_WAIT_SECONDS, chat_url: str = CHAT_URL):
     """Start the debug browser and wait for its port. ``(ok, detail)``.
 
     ``detail`` is empty on success and otherwise names the fix, because a host
@@ -247,7 +275,7 @@ def launch_debug_browser(cdp_url: str, browser_path: str = "", profile_dir: str 
                 f"--remote-debugging-port={port}",
                 "--remote-debugging-address=127.0.0.1",
                 f"--user-data-dir={profile}",
-                CHAT_URL,
+                chat_url,
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
