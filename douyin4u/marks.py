@@ -68,14 +68,20 @@ class InboundMarks:
 
     def advance_to(self, sec_uid: str, seq: int, server_id: str = "") -> None:
         """Move the mark to *seq*, never backwards. ``server_id`` is the
-        message at *seq*, when known: what ``rebase_if_renumbered`` follows."""
+        message at *seq*, when known: what ``rebase_if_renumbered`` follows.
+
+        Raises when a file was named and could not be written, and then the
+        mark has not moved, not even in memory: a mark that ran ahead of the
+        file is what made a restart replay messages already handed out.
+        """
         current = self.seq(sec_uid)
         if current is not None and seq <= current:
             return
         entry = dict(self._fans.get(sec_uid) or {})
         entry.update(seq=seq, server_id=server_id)
-        self._fans = {**self._fans, sec_uid: entry}
-        self._save()
+        fans = {**self._fans, sec_uid: entry}
+        self._write(fans)
+        self._fans = fans
 
     def rebase_if_renumbered(self, sec_uid: str, messages: List[PanelMessage]) -> bool:
         """Follow the mark's own message if the page now shows it at another seq.
@@ -158,8 +164,17 @@ class InboundMarks:
         logger.info(f"[DouyinInbound] loaded marks for {len(fans)} fans")
 
     def _save(self) -> None:
-        """Atomic, the same way ContactState.save is: a torn file would read
-        as "no marks", which is safe, but still a silent gap for every fan."""
+        """Best effort, for what only steers reading (a preview, a rebase):
+        a failure is logged. A position goes through ``_write`` itself."""
+        try:
+            self._write(self._fans)
+        except Exception as e:
+            logger.error(f"[DouyinInbound] failed to save marks: {e}")
+
+    def _write(self, fans: dict) -> None:
+        """Write *fans* to the file, atomically and synced, or raise. A torn
+        file would read as "no marks", which is safe, but still a silent gap
+        for every fan."""
         if not self.path:
             return
         directory = os.path.dirname(self.path) or "."
@@ -170,16 +185,16 @@ class InboundMarks:
                 "version": _MARKS_VERSION,
                 "fans": {
                     sec_uid: {**entry, **({"preview": list(entry["preview"])} if "preview" in entry else {})}
-                    for sec_uid, entry in self._fans.items()
+                    for sec_uid, entry in fans.items()
                 },
             }
             fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".inbound_marks-", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_path, self.path)
             tmp_path = None
-        except Exception as e:
-            logger.error(f"[DouyinInbound] failed to save marks: {e}")
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
@@ -193,13 +208,18 @@ class QueueSink:
     ``get_msg``'s queue, then the fan's position moves in ``InboundMarks``.
 
     Queue first, position second, so a position never runs ahead of what was
-    handed out. Only the default positions can follow a message the page
-    renumbered (``rebase_if_renumbered``); a host's are plain numbers.
+    handed out. A position that could not be saved raises and stays where it
+    was, so the same messages come back on the next read; what was queued
+    already is not queued again (by sequence, which only grows per fan).
+    Only the default positions can follow a message the page renumbered
+    (``rebase_if_renumbered``); a host's are plain numbers.
     """
 
     def __init__(self, marks: InboundMarks, handed_out):
         self.marks = marks
         self._queue = handed_out
+        # sec_uid -> the highest sequence put on the queue.
+        self._queued = {}
 
     def position(self, sec_uid: str) -> Optional[int]:
         return self.marks.seq(sec_uid)
@@ -208,8 +228,13 @@ class QueueSink:
         """Nothing to keep: the client's own ``get_contacts`` has the roster."""
 
     def on_messages(self, sec_uid: str, messages: Sequence, position: int) -> None:
+        queued = self._queued.get(sec_uid)
         for message in messages:
-            self._queue.put(message)
+            if queued is None or message.seq > queued:
+                self._queue.put(message)
+                queued = message.seq
+        if queued is not None:
+            self._queued[sec_uid] = queued
         anchor = messages[-1].id if messages and messages[-1].seq == position else ""
         self.marks.advance_to(sec_uid, position, anchor)
 
