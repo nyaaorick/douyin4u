@@ -7,7 +7,7 @@ __pycache__/
 build/
 dist/
 
-# The default Edge profile browser_profile_dir() launches into
-# (douyin4u/browser.py): a real, logged-in Douyin session. Never committed --
-# this is account credentials, not project data.
+# A guard, not a default: douyin4u/browser.py has no default profile folder, but
+# a browser profile kept in the checkout is a real, logged-in Douyin session.
+# Never committed -- this is account credentials, not project data.
 /browser-profile/

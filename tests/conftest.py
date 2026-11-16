@@ -2,7 +2,7 @@
 
 """Shared fixtures: a client whose page is a fake, and no browser anywhere.
 
-Nothing in this suite starts Playwright, dials a port, or launches Edge. The
+Nothing in this suite starts Playwright, dials a port, or launches Chrome. The
 client's page thread is never started either -- tests call the page-thread
 methods directly, on the test's own thread, which is exactly the one-thread
 contract those methods assume.

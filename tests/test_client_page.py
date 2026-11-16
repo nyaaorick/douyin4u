@@ -107,7 +107,7 @@ def test_a_failed_state_read_is_page_unreadable_and_keeps_the_error(client):
     assert "page went away" in client._page_detail
 
 
-@pytest.mark.parametrize("url", [CHAT_URL, PROFILE_URL, "edge://newtab/", ""])
+@pytest.mark.parametrize("url", [CHAT_URL, PROFILE_URL, "chrome://newtab/", ""])
 @pytest.mark.parametrize("ready_state", ["loading", "interactive", "complete"])
 @pytest.mark.parametrize("challenge", [False, True])
 @pytest.mark.parametrize("logged_out", [False, True])
@@ -375,7 +375,7 @@ class FakeDriver:
 def driver(monkeypatch):
     """Install a FakeDriver behind the client's Playwright entry point, and
     replace the TCP pre-check and the browser launcher -- which would
-    otherwise dial 127.0.0.1:9222 and start a real Edge on the test machine."""
+    otherwise dial 127.0.0.1:9222 and start a real Chrome on the test machine."""
 
     def _install(cdp_open=True, launch=(True, ""), **kw):
         fake = FakeDriver(**kw)
@@ -407,23 +407,23 @@ def _attached(**kw):
 
 def test_a_browser_that_is_not_listening_is_started_rather_than_refused(driver):
     """Until 2026-09-18 this was where startup gave up and told the operator to
-    launch Edge by hand -- a step they had to repeat after every reboot."""
+    launch Chrome by hand -- a step they had to repeat after every reboot."""
     fake = driver(cdp_open=False, browser=_chat_tab_browser())
-    dy = _attached(browser_path="/opt/edge", profile_dir="/tmp/profile")
+    dy = _attached(browser_path="/opt/chrome", profile_dir="/tmp/profile")
 
     assert dy.start() is True
-    assert fake.launches == [("http://127.0.0.1:9222", "/opt/edge", "/tmp/profile")]
+    assert fake.launches == [("http://127.0.0.1:9222", "/opt/chrome", "/tmp/profile")]
     assert fake.started == [1]
     assert dy.last_error == ""
 
 
 def test_a_browser_that_could_not_be_started_says_why_and_spawns_no_driver(driver):
-    fake = driver(cdp_open=False, launch=(False, "could not find Microsoft Edge to start"))
+    fake = driver(cdp_open=False, launch=(False, "could not start Chrome: no browser path is set"))
     dy = _attached()
 
     assert dy.start() is False
     assert fake.started == []
-    assert "could not find Microsoft Edge" in dy.last_error
+    assert "could not start Chrome" in dy.last_error
 
 
 def test_an_already_listening_browser_is_never_relaunched(driver):

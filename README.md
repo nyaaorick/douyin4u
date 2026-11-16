@@ -20,7 +20,7 @@ section "What it guarantees" below is the behaviour it must keep.
 There is no vendor SDK for this: Douyin's private-message API needs an
 enterprise / blue-V account and a review. douyin4u instead drives the same
 page a person would use — the main-site chat, `www.douyin.com/chat?isPopup=1`
-— with Playwright attached over the Chrome DevTools Protocol to a real Edge
+— with Playwright attached over the Chrome DevTools Protocol to a real Chrome
 that the operator logged into by hand.
 
 ## The interface
@@ -28,7 +28,7 @@ that the operator logged into by hand.
 | `wcferry.Wcf` | `douyin4u.Douyin` | Notes |
 |---|---|---|
 | `Wcf(port=...)` | `Douyin(cdp_url=..., marks_path=..., ...)` | Every setting is an argument; the package reads no config. |
-| — | `start()` | Attaches (starting the debug browser if nothing listens). Never raises; `False` + `last_error` says why. |
+| — | `start()` | Attaches (starting the debug browser if nothing listens: pass `browser_path`, Chrome's executable, and `profile_dir`, a folder for this login; neither has a default). Never raises; `False` + `last_error` says why. |
 | `is_login()` | `is_login()` / `is_ready()` / `get_status()` | `get_status()` names what the tab shows: `ready`, `logged_out`, `challenge`, `wrong_page`, ... |
 | `enable_receiving_msg()` | `enable_receiving_msg()` | Nothing is scanned — and no mark moves — until a host is reading. |
 | `get_msg()` → `WxMsg` | `get_msg()` → `DyMsg` | Raises `queue.Empty` after a second, like wcferry. Each message is handed out once. |
@@ -88,7 +88,7 @@ pip install -e .            # playwright is the one dependency (driver only)
 pip install pytest && pytest
 ```
 
-No `playwright install` is needed: the client only ever attaches to Edge.
+No `playwright install` is needed: the client only ever attaches to Chrome.
 
 `tools/smoke_test.py` is a read-only live diagnostic — it attaches to the
 open chat tab and prints what the client would see, without clicking,

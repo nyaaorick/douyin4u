@@ -17,36 +17,39 @@ in. A browser started here that lands on the login screen is reported as
 
 Two things make this narrower than "open a browser":
 
-1. **The profile is fixed** (``profile_dir``, default this repo's own
-   ``browser-profile/`` -- see ``_default_profile_dir`` below). The whole
-   point is to reuse the session the operator already logged in once; a
-   fresh profile would come up logged out every time and be useless. It is
-   deliberately not the operator's everyday Edge profile -- automating a
-   browser that holds their personal session is a different and much worse
-   proposition.
+1. **The profile is fixed** (``profile_dir``, always named by the caller).
+   The whole point is to reuse the session the operator already logged in
+   once; a fresh profile would come up logged out every time and be useless.
+   It is deliberately not the operator's everyday Chrome profile --
+   automating a browser that holds their personal session is a different and
+   much worse proposition.
 2. **A profile that is already open cannot be given a debug port.** Launching
-   Edge a second time on a profile that some window already holds hands the
+   Chrome a second time on a profile that some window already holds hands the
    command to that window and silently drops ``--remote-debugging-port``.
    There is no error to catch -- the port simply never opens -- so that case
    is reported by the wait below timing out, and the message says what to
    close.
 
 Every setting arrives as an argument -- this package reads no host
-configuration of its own. Left empty, though, it still needs a real profile
-to launch into, so ``profile_dir``'s default is computed here rather than
-left for a host to supply: this repo's own ``browser-profile/`` folder
-(``_default_profile_dir``), not a path under the host application's data
-directory. A login session is credentials for a real account, and this
-package is the only thing that opens the browser holding it; a host that
-wants its own agent workspace to travel with the login can still say so
-explicitly through ``profile_dir``.
+configuration of its own -- and nothing is discovered or defaulted: a launch
+without a browser path (``browser_path``) or without a profile folder
+(``profile_dir``) fails with a ``detail`` saying which, and starts nothing.
+
+- *No search for an installed browser.* The container pins the binary's path
+  and a developer passes theirs; a search would be a guess at which build to
+  start, and a wrong guess is silent.
+- *No default profile folder.* One relative to this package would land inside
+  ``site-packages`` once installed, where an upgrade or a reinstall would take
+  the login session -- credentials for a real account -- with it.
+
+Chrome for Testing is as good as Chrome here; only the executable's path
+differs.
 """
 
 import json
 import logging
 import os
 import platform
-import shutil
 import socket
 import subprocess
 import time
@@ -72,7 +75,7 @@ _DOUYIN_DOMAIN = "douyin.com"
 # raising anyway.
 _DEVTOOLS_HTTP_TIMEOUT_SECONDS = 3.0
 
-# Long enough for a cold Edge start on a spinning disk; short enough that an
+# Long enough for a cold Chrome start on a spinning disk; short enough that an
 # already-open profile (which never opens the port at all) is reported while
 # the operator is still watching.
 _PORT_WAIT_SECONDS = 20.0
@@ -82,21 +85,6 @@ _PORT_POLL_SECONDS = 0.5
 # it only has to outlast Windows' habit of retrying a refused localhost SYN
 # for a while before giving up.
 _PROBE_TIMEOUT_SECONDS = 1.0
-
-_DEFAULT_PROFILE_DIR_NAME = "browser-profile"
-
-# Where Edge installs itself, most common first. `shutil.which` covers a PATH
-# install and the non-Windows names; nothing here is a guess the caller acts
-# on blindly -- a path that does not exist is skipped, and finding none at all
-# is reported rather than assumed.
-_WINDOWS_CANDIDATES = (
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-)
-_MACOS_CANDIDATES = (
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-)
-_WHICH_NAMES = ("msedge", "microsoft-edge", "microsoft-edge-stable", "msedge.exe")
 
 
 def on_chat_page(url: str) -> bool:
@@ -185,51 +173,30 @@ def cdp_port_open(cdp_url: str) -> bool:
         return False
 
 
-def _default_profile_dir() -> str:
-    """This repo's own ``browser-profile/``, beside the ``douyin4u`` package.
-
-    Not a path under the host's data directory (a prior default was
-    ``~/cow/douyin-probe-profile``, naming a CowAgent-specific folder this
-    otherwise host-agnostic package has no business knowing about -- see the
-    module docstring). Resolved from this file's own location so it is the
-    same folder however the repo is checked out, and never silently changes
-    under a login session already sitting in it.
-    """
-    package_dir = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.dirname(package_dir)
-    return os.path.join(repo_root, _DEFAULT_PROFILE_DIR_NAME)
-
-
 def browser_profile_dir(configured: str = "") -> str:
-    """The browser profile to reuse. See this module's docstring on why it is
-    a fixed, dedicated one rather than the operator's everyday profile."""
+    """The browser profile to reuse, or ``""`` when none was named.
+
+    There is no default: see this module's docstring on why the profile is a
+    fixed, dedicated one the caller names, and why a folder relative to this
+    package is not an option.
+    """
     configured = (configured or "").strip()
-    if configured:
-        return os.path.expanduser(configured)
-    return _default_profile_dir()
+    return os.path.expanduser(configured) if configured else ""
 
 
 def resolve_browser_path(configured: str = "") -> str:
-    """Where Edge is, or ``""`` when it cannot be found.
+    """The configured Chrome executable, or ``""`` when it cannot be used.
 
-    A configured path wins and is *not* second-guessed beyond existing --
-    an operator who names a specific build means that build.
+    Nothing is looked up: no install locations, no ``PATH``. A configured path
+    that is missing, is not a file (the ``.app`` bundle rather than the binary
+    inside it is the usual slip) or is not executable gives ``""`` too, rather
+    than a fallback -- an operator who names a specific build means that
+    build, and starting another one would send the automation somewhere they
+    did not ask for.
     """
     configured = (configured or "").strip()
-    if configured:
-        return configured if os.path.exists(configured) else ""
-
-    system = platform.system()
-    candidates = _WINDOWS_CANDIDATES if system == "Windows" else (
-        _MACOS_CANDIDATES if system == "Darwin" else ()
-    )
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-    for name in _WHICH_NAMES:
-        found = shutil.which(name)
-        if found:
-            return found
+    if configured and os.path.isfile(configured) and os.access(configured, os.X_OK):
+        return configured
     return ""
 
 
@@ -239,7 +206,7 @@ def launch_debug_browser(cdp_url: str, browser_path: str = "", profile_dir: str 
 
     ``detail`` is empty on success and otherwise names the fix, because a host
     shows it to the operator as-is -- "no browser is listening" was accurate
-    and useless, since the operator could not tell a missing Edge from a
+    and useless, since the operator could not tell a missing Chrome from a
     wrong port from a profile already open in another window.
 
     Never raises: a client that cannot start its browser still has to leave
@@ -251,13 +218,22 @@ def launch_debug_browser(cdp_url: str, browser_path: str = "", profile_dir: str 
 
     exe = resolve_browser_path(browser_path)
     if not exe:
+        named = (browser_path or "").strip()
+        why = f"{named!r} is not an executable file" if named else "no browser path is set"
         return False, (
-            "could not find Microsoft Edge to start. Set the browser path to its "
+            f"could not start Chrome: {why}. Set the browser path to Chrome's "
             "full path, or start the browser yourself with "
             f"--remote-debugging-port={port}"
         )
 
     profile = browser_profile_dir(profile_dir)
+    if not profile:
+        return False, (
+            "could not start Chrome: no profile folder is set. Set profile_dir to a "
+            "folder dedicated to this login, outside the installed package, "
+            "or start the browser yourself with "
+            f"--remote-debugging-port={port}"
+        )
     try:
         os.makedirs(profile, exist_ok=True)
     except OSError as e:
@@ -291,7 +267,7 @@ def launch_debug_browser(cdp_url: str, browser_path: str = "", profile_dir: str 
         time.sleep(_PORT_POLL_SECONDS)
     return False, (
         f"the browser was started but port {port} never opened within "
-        f"{int(wait_seconds)}s. An Edge window already using the profile at {profile} "
+        f"{int(wait_seconds)}s. A Chrome window already using the profile at {profile} "
         "takes the launch over and drops the debug port -- close that window and "
         "start again."
     )

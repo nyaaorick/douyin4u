@@ -3,9 +3,10 @@
 """Starting the debug browser the client attaches to.
 
 Nothing here launches a real browser: ``subprocess.Popen`` and the port probe
-are both replaced, so what is under test is the decision-making -- where the
-executable and profile come from, and which failures are reported with a fix
-the operator can act on rather than as a bare "no browser is listening".
+are both replaced, so what is under test is the decision-making -- that the
+executable and profile are only ever the ones the caller named, and which
+failures are reported with a fix the operator can act on rather than as a bare
+"no browser is listening".
 """
 
 import json
@@ -37,21 +38,22 @@ def _port_opens(monkeypatch, *answers):
 
 
 @pytest.fixture
-def edge(tmp_path):
-    exe = tmp_path / "msedge.exe"
+def chrome(tmp_path):
+    exe = tmp_path / "chrome"
     exe.write_text("")
+    exe.chmod(0o755)
     return str(exe)
 
 
 # ------------------------------------------------------------------- profile
-def test_the_profile_defaults_to_the_dedicated_one():
-    """This repo's own folder, not a path under some host's data directory --
-    see browser.py's module docstring and ``_default_profile_dir``."""
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(browser.__file__)))
-    assert browser.browser_profile_dir("") == os.path.join(repo_root, "browser-profile")
+@pytest.mark.parametrize("configured", ["", "   ", None])
+def test_there_is_no_default_profile(configured):
+    """A folder relative to the package would land inside site-packages once
+    installed and take the login with it on an upgrade -- so none is made up."""
+    assert browser.browser_profile_dir(configured) == ""
 
 
-def test_a_configured_profile_wins_and_expands_a_home_shortcut():
+def test_a_configured_profile_expands_a_home_shortcut():
     # Normalized before comparing: expanduser keeps whichever separators the
     # operator typed, and both work on Windows.
     resolved = os.path.normpath(browser.browser_profile_dir("~/elsewhere/profile"))
@@ -60,27 +62,57 @@ def test_a_configured_profile_wins_and_expands_a_home_shortcut():
 
 
 # ---------------------------------------------------------------- executable
-def test_a_configured_browser_path_is_used_as_given(edge):
-    assert browser.resolve_browser_path(edge) == edge
+def test_a_configured_browser_path_is_used_as_given(chrome):
+    assert browser.resolve_browser_path(chrome) == chrome
 
 
-def test_a_configured_browser_path_that_does_not_exist_is_not_silently_replaced():
+@pytest.mark.parametrize("configured", ["", "   ", None])
+def test_no_configured_browser_path_means_no_browser(configured, monkeypatch, tmp_path):
+    """Nothing is discovered. Browsers under every name they go by sit on
+    ``PATH`` here, and none of them is picked."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("chrome", "google-chrome", "google-chrome-stable", "chromium", "msedge"):
+        exe = bin_dir / name
+        exe.write_text("")
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    assert browser.resolve_browser_path(configured) == ""
+
+
+def test_a_configured_browser_path_that_does_not_exist_is_not_silently_replaced(tmp_path):
     """An operator who names a specific build means that build; quietly
     falling back to another one would send the automation somewhere they did
     not ask for."""
-    assert browser.resolve_browser_path(r"C:\nope\msedge.exe") == ""
+    assert browser.resolve_browser_path(str(tmp_path / "nope" / "chrome")) == ""
+
+
+def test_a_configured_browser_path_that_is_not_executable_is_refused(tmp_path):
+    exe = tmp_path / "chrome"
+    exe.write_text("")
+    exe.chmod(0o644)
+    assert browser.resolve_browser_path(str(exe)) == ""
+
+
+def test_a_configured_browser_path_that_is_a_folder_is_refused(tmp_path):
+    """The ``.app`` bundle instead of the binary inside it: it exists and has
+    the execute bit, and still cannot be started as a program."""
+    bundle = tmp_path / "Google Chrome.app"
+    bundle.mkdir()
+    assert browser.resolve_browser_path(str(bundle)) == ""
 
 
 # -------------------------------------------------------------------- launch
-def test_the_browser_is_started_on_the_given_port_and_profile(launched, monkeypatch, tmp_path, edge):
+def test_the_browser_is_started_on_the_given_port_and_profile(launched, monkeypatch, tmp_path, chrome):
     profile = tmp_path / "profile"
     _port_opens(monkeypatch, True)
 
-    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", edge, str(profile))
+    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", chrome, str(profile))
 
     assert (ok, detail) == (True, "")
     args = launched[0][0]
-    assert args[0] == edge
+    assert args[0] == chrome
     assert "--remote-debugging-port=9333" in args
     assert f"--user-data-dir={profile}" in args
     # The chat page is the first tab, so the client finds it already open
@@ -89,25 +121,25 @@ def test_the_browser_is_started_on_the_given_port_and_profile(launched, monkeypa
     assert profile.exists()
 
 
-def test_the_launch_waits_for_the_port_rather_than_assuming_it(launched, monkeypatch, tmp_path, edge):
+def test_the_launch_waits_for_the_port_rather_than_assuming_it(launched, monkeypatch, tmp_path, chrome):
     """The port answers a moment after the process starts, not with it."""
     monkeypatch.setattr(browser, "_PORT_POLL_SECONDS", 0.01)
     _port_opens(monkeypatch, False, False, True)
 
-    ok, _ = browser.launch_debug_browser("http://127.0.0.1:9333", edge, str(tmp_path / "p"))
+    ok, _ = browser.launch_debug_browser("http://127.0.0.1:9333", chrome, str(tmp_path / "p"))
 
     assert ok is True
 
 
-def test_a_port_that_never_opens_names_the_profile_to_close(launched, monkeypatch, tmp_path, edge):
-    """The silent failure this cannot detect any other way: launching Edge on
+def test_a_port_that_never_opens_names_the_profile_to_close(launched, monkeypatch, tmp_path, chrome):
+    """The silent failure this cannot detect any other way: launching Chrome on
     a profile some window already holds hands the command to that window and
     drops the debug port, with no error to catch."""
     monkeypatch.setattr(browser, "_PORT_POLL_SECONDS", 0.01)
     _port_opens(monkeypatch, False)
 
     ok, detail = browser.launch_debug_browser(
-        "http://127.0.0.1:9333", edge, str(tmp_path / "p"), wait_seconds=0.05
+        "http://127.0.0.1:9333", chrome, str(tmp_path / "p"), wait_seconds=0.05
     )
 
     assert ok is False
@@ -115,13 +147,48 @@ def test_a_port_that_never_opens_names_the_profile_to_close(launched, monkeypatc
     assert str(tmp_path / "p") in detail
 
 
-def test_a_missing_browser_says_how_to_fix_it(launched, monkeypatch):
-    monkeypatch.setattr(browser, "resolve_browser_path", lambda configured="": "")
+def test_no_browser_path_fails_closed_and_says_how_to_fix_it(launched, tmp_path):
+    """The default is nothing, not a search: with no path configured, no
+    browser is started and the message names Chrome and the setting."""
+    profile = tmp_path / "profile"
 
-    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333")
+    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", "", str(profile))
 
     assert ok is False
+    assert "Chrome" in detail and "no browser path is set" in detail
     assert "browser path" in detail and "--remote-debugging-port=9333" in detail
+    assert launched == []
+    assert not profile.exists()
+
+
+def test_a_browser_path_that_is_not_an_executable_is_named_in_the_message(launched, tmp_path):
+    missing = str(tmp_path / "nope" / "chrome")
+
+    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", missing, str(tmp_path / "p"))
+
+    assert ok is False
+    assert missing in detail and "Chrome" in detail
+    assert launched == []
+
+
+def test_no_profile_dir_fails_closed_instead_of_inventing_a_folder(launched, tmp_path, chrome, monkeypatch):
+    """The login is the thing at stake: a profile folder made up here would
+    sit inside site-packages once installed and lose the session on upgrade."""
+    monkeypatch.chdir(tmp_path)
+
+    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", chrome)
+
+    assert ok is False
+    assert "Chrome" in detail and "profile_dir" in detail
+    assert launched == []
+    assert list(tmp_path.iterdir()) == [tmp_path / "chrome"]  # nothing was created
+
+
+def test_a_blank_profile_dir_fails_closed_like_none(launched, chrome):
+    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", chrome, "   ")
+
+    assert ok is False
+    assert "profile_dir" in detail
     assert launched == []
 
 
@@ -133,25 +200,25 @@ def test_a_cdp_url_with_no_port_is_refused_before_anything_starts(launched):
     assert launched == []
 
 
-def test_a_browser_that_will_not_start_is_reported_not_raised(monkeypatch, tmp_path, edge):
+def test_a_browser_that_will_not_start_is_reported_not_raised(monkeypatch, tmp_path, chrome):
     """A client that cannot start its browser still has to leave the host running."""
     monkeypatch.setattr(
         browser.subprocess, "Popen",
         lambda args, **kw: (_ for _ in ()).throw(OSError("Access is denied")),
     )
 
-    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", edge, str(tmp_path / "p"))
+    ok, detail = browser.launch_debug_browser("http://127.0.0.1:9333", chrome, str(tmp_path / "p"))
 
     assert ok is False
     assert "Access is denied" in detail
 
 
-def test_the_browser_outlives_this_process(launched, monkeypatch, tmp_path, edge):
+def test_the_browser_outlives_this_process(launched, monkeypatch, tmp_path, chrome):
     """The logged-in session has to survive a host restart, which is the whole
     reason the profile is long-lived."""
     _port_opens(monkeypatch, True)
 
-    browser.launch_debug_browser("http://127.0.0.1:9333", edge, str(tmp_path / "p"))
+    browser.launch_debug_browser("http://127.0.0.1:9333", chrome, str(tmp_path / "p"))
 
     kwargs = launched[0][1]
     assert kwargs.get("creationflags") or kwargs.get("start_new_session")
