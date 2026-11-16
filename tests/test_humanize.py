@@ -11,12 +11,9 @@ exact millisecond from a seeded generator would just re-encode CPython's
 Mersenne Twister into the test suite and break on any distribution tweak.
 """
 
-import os
 import random
-import sys
 
 import pytest
-
 
 from douyin4u.humanize import (
     SendBudget,

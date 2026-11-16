@@ -31,8 +31,8 @@ class FakePage:
     conversation currently on screen; it defaults to the id the drain tests
     use so they read as "the expected conversation is open", and a test can
     set it to something else to simulate the operator switching
-    conversations mid-read. ``active_short_id`` is that conversation's id as
-    every one of its message rows carries it.
+    conversations mid-read. The panel reports ``SHORT`` as that conversation's
+    id, as every one of its message rows carries it.
 
     ``panels`` replays a sequence of panel reads, one per read, the last one
     repeating -- how a list that is still loading, or that fills in between
@@ -45,12 +45,11 @@ class FakePage:
 
     def __init__(self, roster=None, panel=None, active_sec_uid="fan1", panel_raises=False,
                  state=None, state_raises=False, url=CHAT_URL, goto_raises=False,
-                 goto_lands_on=None, active_short_id=SHORT, panels=None):
+                 goto_lands_on=None, panels=None):
         self.roster = roster if roster is not None else []
         self.panel = panel if panel is not None else {"header_text": None, "items": []}
         self.panels = list(panels) if panels else None
         self.active_sec_uid = active_sec_uid
-        self.active_short_id = active_short_id
         self.panel_raises = panel_raises
         self.url = url
         # goto() lands on its target unless goto_lands_on names a redirect.
@@ -68,9 +67,8 @@ class FakePage:
         # Every wait asked for, in order -- how the idle wait's own shape (one
         # long sleep vs. sliced) is asserted.
         self.waits = []
-        # serverIds JS_CONVERT_VOICE was run on, and what it reports back.
+        # serverIds JS_CONVERT_VOICE was run on.
         self.voice_converts = []
-        self.voice_convert_result = "clicked"
 
     def bring_to_front(self):
         self.brought_to_front += 1
@@ -88,7 +86,7 @@ class FakePage:
         self.evaluated.append(js)
         if "voice_convert" in js:
             self.voice_converts.append(args[0] if args else None)
-            return json.dumps({"voice_convert": self.voice_convert_result})
+            return json.dumps({"voice_convert": "clicked"})
         if "scrolled_back" in js:
             self.scrolled_back += 1
             return json.dumps({"scrolled_back": True, "before": 1400})
@@ -105,7 +103,7 @@ class FakePage:
                 current = self.panel
             payload = dict(current)
             payload.setdefault("active_sec_uid", self.active_sec_uid)
-            payload.setdefault("active_short_id", self.active_short_id)
+            payload.setdefault("active_short_id", SHORT)
             return json.dumps(payload)
         return json.dumps(self.roster)
 
@@ -128,10 +126,6 @@ class _FakeLocator:
 
     def __init__(self, page):
         self._page = page
-
-    @property
-    def first(self):
-        return self
 
     def nth(self, index):
         return self

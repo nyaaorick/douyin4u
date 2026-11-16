@@ -8,10 +8,8 @@ behind every rule tested here. Pure logic: no page, no channel, no store.
 
 import json
 import os
-import sys
 
 import pytest
-
 
 from douyin4u.tracker import (
     InboundMarks,
