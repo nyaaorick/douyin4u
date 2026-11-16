@@ -16,7 +16,8 @@ through the interface ``wcferry`` made familiar:
   each fan's position itself, with ``first_start_ms`` and ``active_hours``
   saying what a new fan's history is and when a conversation may be opened,
 * ``submit_text()`` queues a reply from any thread and returns a handle;
-  ``send_text()`` submits and waits for its ``SendResult``,
+  ``send_text()`` submits and waits for its ``SendResult``; ``submit_image()``
+  queues a picture the same way,
 * ``get_contacts()`` is the conversation roster last seen on screen,
 * ``cleanup()`` detaches without closing the operator's browser.
 
@@ -155,11 +156,13 @@ class SendHandle:
     until the page thread takes it again.
     """
 
-    def __init__(self, receiver: str, text: str, total: int, before_enter=None):
+    def __init__(self, receiver: str, text: str, total: int, before_enter=None, image: Optional[str] = None):
         self.receiver = receiver
         self.text = text
         self.total = total
         self.before_enter = before_enter
+        # The image file's path for an image send (``text`` is empty then).
+        self.image = image
         self.result: Optional[SendResult] = None
         self.blocked_reason = ""
         self._done = threading.Event()
@@ -508,8 +511,32 @@ class Douyin(PageLoop, InboundScanMixin):
         """
         receiver = (receiver or "").strip()
         total = len(reply_lines(msg))
-        handle = SendHandle(receiver, msg, total, before_enter)
-        if not receiver or not total:
+        return self._queue(SendHandle(receiver, msg, total, before_enter), bool(receiver and total))
+
+    def submit_image(self, receiver: str, path: str, *,
+                     before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendHandle:
+        """Queue the image file at *path* (jpg, png or gif) for *receiver*'s
+        conversation and return at once: ``submit_text``'s handle, for a send
+        of one line.
+
+        The page thread sets the file on the composer's image input, checks
+        the dialog that opens names *receiver*, clicks 「发送（1）」 and polls
+        for the image's bubble to get its ids -- for as long as a text line's,
+        no longer: an upload that takes more leaves the line unconfirmed, and
+        what the index shows later settles it. The line is an ``ImageLine``
+        wherever a line goes: ``before_enter(receiver, 0, line)`` right before
+        the click, the sent listeners right after it, ``LineOutcome.line``.
+        An empty receiver or path, and a client that is not running, come back
+        as a handle that is already done, as for ``submit_text``.
+        """
+        receiver = (receiver or "").strip()
+        path = path or ""
+        return self._queue(SendHandle(receiver, "", 1, before_enter, image=path), bool(receiver and path.strip()))
+
+    def _queue(self, handle: SendHandle, valid: bool) -> SendHandle:
+        """Hand *handle* to the page thread, or answer it at once when it is
+        empty or the client is not running."""
+        if not valid:
             handle._withdraw(STATUS_EMPTY)
         elif not self._running:
             handle._withdraw(STATUS_NOT_RUNNING)

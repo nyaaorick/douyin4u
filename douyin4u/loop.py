@@ -33,6 +33,7 @@ from douyin4u.outbound import (
     LineOutcome,
     SendReport,
     SendResult,
+    send_image,
     send_line,
     send_reply,
 )
@@ -219,7 +220,11 @@ class PageLoop:
             blocked = ""
             try:
                 try:
-                    result = self._send_now(command.receiver, command.text, command.before_enter).result()
+                    if command.image is None:
+                        report = self._send_now(command.receiver, command.text, command.before_enter)
+                    else:
+                        report = self._send_image_now(command.receiver, command.image, command.before_enter)
+                    result = report.result()
                 except Exception as e:
                     logger.error(f"[Douyin4u] send to {command.receiver} failed: {e}")
                 if not any(line.entered for line in result.lines):
@@ -236,18 +241,26 @@ class PageLoop:
                 return
 
     def _send_now(self, sec_uid: str, text: str, before_enter=None) -> SendReport:
-        """Type one reply into *sec_uid*'s conversation; see outbound.send_reply.
+        """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""
+        return self._send_with(send_reply, sec_uid, text, before_enter, type_line=self._type_and_send_line)
+
+    def _send_image_now(self, sec_uid: str, path: str, before_enter=None) -> SendReport:
+        """Send one image to *sec_uid*'s conversation; see outbound.send_image."""
+        return self._send_with(send_image, sec_uid, path, before_enter)
+
+    def _send_with(self, send, sec_uid: str, what: str, before_enter, **steps) -> SendReport:
+        """Run *send* (``send_reply`` or ``send_image``) on this thread.
         *sec_uid*'s conversation is read in the send's waits (_send_pause)."""
         self._send_target, self._send_waited = sec_uid, 0
         try:
-            return send_reply(
-                self._chat, sec_uid, text,
+            return send(
+                self._chat, sec_uid, what,
                 open_conversation=self._open_conversation,
-                type_line=self._type_and_send_line,
                 notify_sent=self._notify_sent,
                 before_enter=before_enter,
                 guard=lambda: self._guard(sec_uid),
                 pause=self._send_pause,
+                **steps,
             )
         finally:
             self._send_target = None
