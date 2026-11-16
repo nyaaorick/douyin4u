@@ -215,6 +215,53 @@ def test_an_emoji_only_line_is_confirmed_by_the_composer_alone(client):
     assert client._type_and_send_line("😊").outcome == LINE_SENT
 
 
+# ------------------------------------------------ confirmation fails closed
+def _panel_breaks_after_enter(page):
+    """Make *page*'s panel unreadable from the moment Enter is pressed."""
+    press = page.press_key
+
+    def press_key(key):
+        press(key)
+        if key == "Enter":
+            page.panel_raises = True
+    page.press_key = press_key
+    return page
+
+
+@pytest.mark.xfail(strict=True, reason="red: an emoji-only line counts as sent unseen")
+def test_an_emoji_only_line_is_unconfirmed(client):
+    """Nothing in it survives the comparison the panel is read with, so no
+    bubble can confirm it -- and an empty composer is not proof."""
+    client._page = FakeSendPage()
+
+    outcome = client._type_and_send_line("😊")
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "unconfirmable", True)
+
+
+@pytest.mark.xfail(strict=True, reason="red: a panel unreadable after Enter counts the line as sent")
+def test_a_panel_unreadable_after_enter_leaves_the_line_unconfirmed(client):
+    client._page = _panel_breaks_after_enter(FakeSendPage(enter_behaviour="empty_only"))
+
+    outcome = client._type_and_send_line("你好呀")
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "panel_unreadable", True)
+
+
+@pytest.mark.xfail(strict=True, reason="red: a line is typed and sent with no way to confirm it")
+def test_a_panel_unreadable_before_typing_stops_the_line_untyped(client):
+    """With no count of matching bubbles to compare against, nothing after
+    Enter could confirm the line, so it is not typed at all."""
+    page = FakeSendPage()
+    page.panel_raises = True
+    client._page = page
+
+    outcome = client._type_and_send_line("你好呀")
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_NOT_SENT, "panel_unreadable", False)
+    assert page.typed == [] and page.delivered == []
+
+
 # ------------------------------------------------------- the hook before Enter
 def test_the_hook_before_enter_runs_for_each_line_before_it_goes(client):
     page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
