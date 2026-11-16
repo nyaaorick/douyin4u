@@ -88,7 +88,7 @@ from douyin4u.browser import (
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
-from douyin4u.outbound import OutboundMixin, reply_lines
+from douyin4u.outbound import reply_lines, send_line, send_reply
 from douyin4u.page.chat_page import ChatPage
 from douyin4u.tracker import InboundMarks
 
@@ -228,7 +228,7 @@ def _sync_playwright():
     return sync_playwright()
 
 
-class Douyin(InboundScanMixin, OutboundMixin):
+class Douyin(InboundScanMixin):
     """One attached Douyin account. See the module docstring."""
 
     def __init__(self, cdp_url: str = DEFAULT_CDP_URL, *, chat_url: str = CHAT_URL,
@@ -679,6 +679,19 @@ class Douyin(InboundScanMixin, OutboundMixin):
                 logger.error(f"[Douyin4u] send to {command.receiver} failed: {e}")
             finally:
                 command.finish(result)
+
+    def _send_now(self, sec_uid: str, text: str) -> int:
+        """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""
+        return send_reply(
+            self._chat, sec_uid, text,
+            open_conversation=self._open_conversation,
+            type_line=self._type_and_send_line,
+            notify_sent=self._notify_sent,
+        )
+
+    def _type_and_send_line(self, text: str) -> bool:
+        """Type and send one line into the open conversation; see outbound.send_line."""
+        return send_line(self._chat, text)
 
     def _fail_pending_sends(self):
         """Answer every send still queued when the loop ends: none will run."""
