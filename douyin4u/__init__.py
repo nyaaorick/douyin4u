@@ -28,7 +28,7 @@ from douyin4u.loop import (
     PAGE_WRONG_PAGE,
 )
 from douyin4u.dymsg import TYPE_TEXT, TYPE_VOICE, DyMsg
-from douyin4u.humanize import SendBudget, in_quiet_hours, parse_quiet_hours
+from douyin4u.humanize import SendBudget, in_daily_window, parse_daily_window
 from douyin4u.ingest import Sink
 from douyin4u.outbound import (
     alnum_only,
@@ -59,6 +59,6 @@ __all__ = [
     "STATUS_OK", "STATUS_PARTIAL", "STATUS_UNCONFIRMED", "STATUS_FAILED", "STATUS_NOT_RUNNING",
     "STATUS_TIMEOUT", "STATUS_CANCELLED",
     "STATUS_EMPTY",
-    "SendBudget", "parse_quiet_hours", "in_quiet_hours",
+    "SendBudget", "parse_daily_window", "in_daily_window",
     "alnum_only", "reply_lines",
 ]

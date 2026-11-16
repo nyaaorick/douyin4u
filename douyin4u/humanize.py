@@ -231,15 +231,16 @@ def sample_tick_ms(min_seconds: float, max_seconds: float, rng=None) -> int:
     return int(r.uniform(low, high) * 1000)
 
 
-def parse_quiet_hours(spec: Optional[str]) -> Optional[Tuple[int, int]]:
-    """``"01:00-08:00"`` -> ``(60, 480)`` in minutes since midnight.
+def parse_daily_window(spec: Optional[str]) -> Optional[Tuple[int, int]]:
+    """A daily window of time, ``"01:00-08:00"`` -> ``(60, 480)`` in minutes
+    since midnight: the creator's active hours, a host's quiet hours.
 
-    Empty or unset means "no quiet hours" and returns None. A *non-empty* but
+    Empty or unset means "no window" and returns None. A *non-empty* but
     unparseable value raises ValueError instead of being silently ignored: the
-    operator asked for a restriction, and quietly dropping it would have the
-    avatar replying through the night exactly as if it had never been
-    configured. The channel validates this once at startup and refuses to run
-    on a bad value, rather than discovering it at 3am.
+    operator asked for a window, and quietly dropping it would have the
+    client behave exactly as if it had never been configured. A caller
+    validates this once at startup and refuses to run on a bad value, rather
+    than discovering it at 3am.
     """
     if not spec or not str(spec).strip():
         return None
@@ -249,7 +250,7 @@ def parse_quiet_hours(spec: Optional[str]) -> Optional[Tuple[int, int]]:
         start = _parse_hhmm(start_text)
         end = _parse_hhmm(end_text)
     except ValueError:
-        raise ValueError(f"quiet hours must look like '01:00-08:00', got {spec!r}")
+        raise ValueError(f"a daily window must look like '01:00-08:00', got {spec!r}")
     return (start, end)
 
 
@@ -262,12 +263,12 @@ def _parse_hhmm(text: str) -> int:
     return hours * 60 + minutes
 
 
-def in_quiet_hours(minutes_since_midnight: int, window: Optional[Tuple[int, int]]) -> bool:
+def in_daily_window(minutes_since_midnight: int, window: Optional[Tuple[int, int]]) -> bool:
     """Is *minutes_since_midnight* inside *window*?
 
     Handles a window that wraps past midnight (``23:00-07:00``), which is the
     normal shape for a sleep schedule. A window whose ends are equal is
-    treated as empty, not as "all day".
+    treated as empty, not as "all day"; so is no window.
     """
     if window is None:
         return False

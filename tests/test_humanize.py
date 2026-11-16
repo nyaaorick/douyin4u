@@ -18,8 +18,8 @@ import pytest
 from douyin4u.humanize import (
     SendBudget,
     estimate_send_ms,
-    in_quiet_hours,
-    parse_quiet_hours,
+    in_daily_window,
+    parse_daily_window,
     sample_inter_line_ms,
     sample_keystroke_ms,
     sample_pre_enter_ms,
@@ -175,55 +175,55 @@ def test_a_zero_tick_bound_cannot_turn_the_loop_into_a_busy_wait():
     assert all(value >= 200 for value in samples)
 
 
-# ----------------------------------------------------------------- quiet hours
-def test_a_quiet_hours_window_parses_to_minutes_since_midnight():
-    assert parse_quiet_hours("01:00-08:00") == (60, 480)
+# ---------------------------------------------------------------- daily window
+def test_a_daily_window_parses_to_minutes_since_midnight():
+    assert parse_daily_window("01:00-08:00") == (60, 480)
 
 
-def test_an_unset_quiet_hours_value_means_no_quiet_hours():
-    assert parse_quiet_hours("") is None
-    assert parse_quiet_hours(None) is None
-    assert parse_quiet_hours("   ") is None
+def test_an_unset_window_means_no_window():
+    assert parse_daily_window("") is None
+    assert parse_daily_window(None) is None
+    assert parse_daily_window("   ") is None
 
 
 @pytest.mark.parametrize("spec", ["01:00", "1pm-2pm", "25:00-08:00", "01:70-08:00", "01:00/08:00"])
-def test_a_malformed_quiet_hours_value_raises_rather_than_being_ignored(spec):
+def test_a_malformed_window_raises_rather_than_being_ignored(spec):
     """Silently dropping it would have the avatar replying all night exactly
     as if the operator had never configured anything."""
     with pytest.raises(ValueError):
-        parse_quiet_hours(spec)
+        parse_daily_window(spec)
 
 
-def test_a_time_inside_the_window_is_quiet():
-    window = parse_quiet_hours("01:00-08:00")
-    assert in_quiet_hours(3 * 60, window) is True
+def test_a_time_inside_the_window_is_in_it():
+    window = parse_daily_window("01:00-08:00")
+    assert in_daily_window(3 * 60, window) is True
 
 
-def test_a_time_outside_the_window_is_not_quiet():
-    window = parse_quiet_hours("01:00-08:00")
-    assert in_quiet_hours(12 * 60, window) is False
+def test_a_time_outside_the_window_is_not_in_it():
+    window = parse_daily_window("01:00-08:00")
+    assert in_daily_window(12 * 60, window) is False
 
 
 def test_the_window_boundaries_are_half_open():
-    window = parse_quiet_hours("01:00-08:00")
-    assert in_quiet_hours(60, window) is True
-    assert in_quiet_hours(480, window) is False
+    window = parse_daily_window("01:00-08:00")
+    assert in_daily_window(60, window) is True
+    assert in_daily_window(480, window) is False
 
 
 def test_a_window_that_wraps_past_midnight_still_works():
     """The normal shape for a sleep schedule."""
-    window = parse_quiet_hours("23:00-07:00")
-    assert in_quiet_hours(23 * 60 + 30, window) is True
-    assert in_quiet_hours(2 * 60, window) is True
-    assert in_quiet_hours(12 * 60, window) is False
+    window = parse_daily_window("23:00-07:00")
+    assert in_daily_window(23 * 60 + 30, window) is True
+    assert in_daily_window(2 * 60, window) is True
+    assert in_daily_window(12 * 60, window) is False
 
 
 def test_a_window_with_equal_ends_is_empty_not_all_day():
-    assert in_quiet_hours(5 * 60, (300, 300)) is False
+    assert in_daily_window(5 * 60, (300, 300)) is False
 
 
-def test_no_window_configured_is_never_quiet():
-    assert in_quiet_hours(3 * 60, None) is False
+def test_no_window_configured_holds_no_time():
+    assert in_daily_window(3 * 60, None) is False
 
 
 # ---------------------------------------------------------------- send budget
