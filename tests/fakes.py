@@ -9,6 +9,7 @@ knobs was added for a failure seen live; see each class for which.
 import json
 import time
 
+from douyin4u.outbound import LINE_NOT_SENT, LINE_SENT, LineOutcome, SendReport, reply_lines
 from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
@@ -243,6 +244,22 @@ def msg_rows(seq, text="t", is_me=False, kind="text", short_id=SHORT, server_id=
 
 def panel(*messages):
     return {"header_text": "小明", "items": [r for message in messages for r in message]}
+
+
+def confirmed(line, before_enter=None):
+    """A line the page confirmed: what a stand-in ``_type_and_send_line``
+    answers when every line goes out."""
+    return LineOutcome(line, LINE_SENT, entered=True)
+
+
+def reported(text, sent):
+    """A stand-in ``_send_now``'s report: the first *sent* lines of *text*
+    confirmed, and the next one, if any, not sent."""
+    report = SendReport(reply_lines(text))
+    report.outcomes = [confirmed(line) for line in report.lines[:sent]]
+    if sent < len(report.lines):
+        report.outcomes.append(LineOutcome(report.lines[sent], LINE_NOT_SENT, "composer_click_failed"))
+    return report
 
 
 def tracked(seq):

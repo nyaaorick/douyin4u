@@ -73,7 +73,7 @@ import logging
 import queue
 import threading
 import time
-from typing import Callable, List, NamedTuple, Optional
+from typing import Callable, List, Optional
 
 # Which URL is the chat page is browser.py's, because focus_chat_tab, which
 # runs off the page thread, has to answer the same question.
@@ -88,7 +88,18 @@ from douyin4u.browser import (
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
-from douyin4u.outbound import reply_lines, send_line, send_reply
+from douyin4u.outbound import (
+    STATUS_EMPTY,
+    STATUS_FAILED,
+    STATUS_NOT_RUNNING,
+    STATUS_TIMEOUT,
+    LineOutcome,
+    SendReport,
+    SendResult,
+    reply_lines,
+    send_line,
+    send_reply,
+)
 from douyin4u.page.chat_page import ChatPage
 from douyin4u.tracker import InboundMarks
 
@@ -154,36 +165,11 @@ _NAVIGATE_TIMEOUT_MS = 20000
 # The SPA keeps mounting after "load"; same settle time as the smoke test.
 _SPA_SETTLE_MS = 1500
 
-# send_text() statuses. 0 is delivered in full, as with ``Wcf.send_text``;
-# every negative value means nothing went out.
-STATUS_OK = 0
 # How often a caller blocked in send_text() looks up to check the page thread
 # is still there to answer it.
 _SEND_WAIT_SLICE_SECONDS = 0.5
-STATUS_PARTIAL = 1
-STATUS_FAILED = -1
-STATUS_NOT_RUNNING = -2
-STATUS_TIMEOUT = -3
-STATUS_EMPTY = -4
 
 SentListener = Callable[[str, str], None]
-
-
-class SendResult(NamedTuple):
-    """What one ``send_text`` call achieved.
-
-    Not a bare int, as ``Wcf.send_text`` returns, because a Douyin reply is
-    sent one line per message and can stop partway: ``sent`` of ``total``
-    lines went out. ``status`` still reads the way wcferry's does -- 0 is
-    delivered in full -- so a host that only wants the one number has it.
-
-    ``STATUS_TIMEOUT`` promises more than "no answer in time": the send was
-    withdrawn before a single key was pressed, so it will never go out later.
-    """
-
-    status: int
-    sent: int
-    total: int
 
 
 class _SendCommand:
@@ -674,15 +660,13 @@ class Douyin(InboundScanMixin):
                 continue  # withdrawn by a caller that stopped waiting
             result = SendResult(STATUS_FAILED, 0, command.total)
             try:
-                sent = self._send_now(command.receiver, command.text)
-                status = STATUS_OK if sent >= command.total else (STATUS_PARTIAL if sent else STATUS_FAILED)
-                result = SendResult(status, sent, command.total)
+                result = self._send_now(command.receiver, command.text).result()
             except Exception as e:
                 logger.error(f"[Douyin4u] send to {command.receiver} failed: {e}")
             finally:
                 command.finish(result)
 
-    def _send_now(self, sec_uid: str, text: str) -> int:
+    def _send_now(self, sec_uid: str, text: str) -> SendReport:
         """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""
         return send_reply(
             self._chat, sec_uid, text,
@@ -691,9 +675,9 @@ class Douyin(InboundScanMixin):
             notify_sent=self._notify_sent,
         )
 
-    def _type_and_send_line(self, text: str) -> bool:
+    def _type_and_send_line(self, text: str, before_enter=None) -> LineOutcome:
         """Type and send one line into the open conversation; see outbound.send_line."""
-        return send_line(self._chat, text)
+        return send_line(self._chat, text, before_enter)
 
     def _fail_pending_sends(self):
         """Answer every send still queued when the loop ends: none will run."""

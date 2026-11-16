@@ -12,9 +12,19 @@ import time
 
 import pytest
 
-from douyin4u import STATUS_EMPTY, STATUS_FAILED, STATUS_NOT_RUNNING, STATUS_OK, STATUS_PARTIAL, STATUS_TIMEOUT
+from douyin4u import (
+    LINE_NOT_SENT,
+    LINE_SENT,
+    LINE_UNCONFIRMED,
+    STATUS_EMPTY,
+    STATUS_FAILED,
+    STATUS_NOT_RUNNING,
+    STATUS_OK,
+    STATUS_PARTIAL,
+    STATUS_TIMEOUT,
+)
 from douyin4u.outbound import composer_holds
-from fakes import FakePage, FakeSendPage, row
+from fakes import FakePage, FakeSendPage, confirmed, reported, row
 
 
 # -------------------------------------------------------- tab to the front
@@ -26,19 +36,19 @@ def test_send_now_brings_the_tab_to_front_even_when_already_active(client):
     touches."""
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
     client._open_conversation = lambda index, sec_uid: pytest.fail("must not click an active row")
-    client._type_and_send_line = lambda text: True
+    client._type_and_send_line = confirmed
 
-    sent = client._send_now("fan1", "hi")
+    report = client._send_now("fan1", "hi")
 
     assert client._page.brought_to_front == 1
-    assert sent == 1
+    assert report.sent == 1
 
 
 def test_a_reply_in_the_conversation_already_open_does_not_sit_out_a_reading_pause(client):
     """The pause separates a click from the first keystroke. With no click,
     the gap already exists and the pause only added 0.6-6s to every reply."""
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
-    client._type_and_send_line = lambda text: True
+    client._type_and_send_line = confirmed
 
     client._send_now("fan1", "在呢，怎么了")
 
@@ -48,7 +58,7 @@ def test_a_reply_in_the_conversation_already_open_does_not_sit_out_a_reading_pau
 def test_a_reply_that_had_to_open_the_conversation_still_reads_first(client):
     client._page = FakePage(roster=[row("fan1", index=0, is_active=False)])
     client._open_conversation = lambda index, sec_uid: True
-    client._type_and_send_line = lambda text: True
+    client._type_and_send_line = confirmed
 
     client._send_now("fan1", "在呢，怎么了")
 
@@ -67,15 +77,18 @@ def test_send_now_still_works_when_bring_to_front_itself_fails(client):
     """The click that follows is still the real signal of whether it worked."""
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
     client._page.bring_to_front = lambda: (_ for _ in ()).throw(RuntimeError("tab gone"))
-    client._type_and_send_line = lambda text: True
+    client._type_and_send_line = confirmed
 
-    assert client._send_now("fan1", "hi") == 1
+    assert client._send_now("fan1", "hi").sent == 1
 
 
 def test_a_fan_not_on_screen_is_not_searched_for(client):
     client._page = FakePage(roster=[row("fan2", index=0)])
 
-    assert client._send_now("fan1", "hi") == 0
+    result = client._send_now("fan1", "hi").result()
+
+    assert (result.status, result.sent, result.reason) == (STATUS_FAILED, 0, "row_not_on_screen")
+    assert result.lines == ()
 
 
 def test_every_sent_line_is_reported_to_sent_listeners(client):
@@ -84,7 +97,7 @@ def test_every_sent_line_is_reported_to_sent_listeners(client):
     heard = []
     client.add_sent_listener(lambda sec_uid, line: heard.append((sec_uid, line)))
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
-    client._type_and_send_line = lambda text: True
+    client._type_and_send_line = confirmed
 
     client._send_now("fan1", "line one\nline two")
 
@@ -94,9 +107,9 @@ def test_every_sent_line_is_reported_to_sent_listeners(client):
 def test_a_failing_listener_does_not_fail_a_line_that_went_out(client):
     client.add_sent_listener(lambda sec_uid, line: (_ for _ in ()).throw(RuntimeError("boom")))
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
-    client._type_and_send_line = lambda text: True
+    client._type_and_send_line = confirmed
 
-    assert client._send_now("fan1", "a\nb") == 2
+    assert client._send_now("fan1", "a\nb").sent == 2
 
 
 # ---------------------------------------------------------- composer check
@@ -122,7 +135,7 @@ def test_a_reply_made_only_of_emoji_passes_on_presence_alone():
 def test_a_typed_line_confirmed_by_its_own_new_bubble_counts_as_sent(client):
     client._page = FakeSendPage()
 
-    assert client._type_and_send_line("你好呀") is True
+    assert client._type_and_send_line("你好呀") == ("你好呀", LINE_SENT, "", True)
     assert client._page.delivered == ["你好呀"]
 
 
@@ -131,7 +144,9 @@ def test_a_line_the_composer_dropped_but_never_delivered_is_not_counted_as_sent(
     composer and nothing went out."""
     client._page = FakeSendPage(enter_behaviour="empty_only")
 
-    assert client._type_and_send_line("你好呀") is False
+    outcome = client._type_and_send_line("你好呀")
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "confirm_timeout", True)
     assert client._page.delivered == []
 
 
@@ -140,7 +155,9 @@ def test_a_line_enter_did_not_send_fails_and_leaves_the_composer_empty(client):
     is a refused send. The box is cleared so the next line does not inherit it."""
     client._page = FakeSendPage(enter_behaviour="keep")
 
-    assert client._type_and_send_line("你好呀") is False
+    outcome = client._type_and_send_line("你好呀")
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_NOT_SENT, "refused", True)
     assert client._page.delivered == []
     assert client._page.composer == ""
 
@@ -151,20 +168,24 @@ def test_an_identical_bubble_sent_earlier_does_not_confirm_a_new_line(client):
     page.deliver("你好呀")  # an identical reply from earlier in the conversation
     client._page = page
 
-    assert client._type_and_send_line("你好呀") is False
+    assert client._type_and_send_line("你好呀").reason == "confirm_timeout"
 
 
 def test_typing_never_starts_when_the_composer_does_not_hold_the_caret(client):
     client._page = FakeSendPage(focus_after_click=False)
 
-    assert client._type_and_send_line("你好呀") is False
+    outcome = client._type_and_send_line("你好呀")
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_NOT_SENT, "composer_unfocused", False)
     assert client._page.typed == []
 
 
 def test_a_line_whose_caret_was_stolen_midway_is_aborted_not_sent(client):
     client._page = FakeSendPage(steal_focus_after=2)
 
-    assert client._type_and_send_line("你好呀我在的") is False
+    outcome = client._type_and_send_line("你好呀我在的")
+
+    assert (outcome.outcome, outcome.reason) == (LINE_NOT_SENT, "readback_mismatch")
     assert client._page.delivered == []
     assert client._page.composer == ""
 
@@ -176,13 +197,13 @@ def test_an_unreadable_panel_lets_the_line_count_as_sent(client):
     page.panel_raises = True
     client._page = page
 
-    assert client._type_and_send_line("你好呀") is True
+    assert client._type_and_send_line("你好呀").outcome == LINE_SENT
 
 
 def test_every_line_raises_the_tab_not_only_the_first(client):
     client._page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
 
-    assert client._send_now("fan1", "第一行\n第二行") == 2
+    assert client._send_now("fan1", "第一行\n第二行").sent == 2
     # Once in _send_now, then once per line.
     assert client._page.brought_to_front == 3
 
@@ -190,13 +211,13 @@ def test_every_line_raises_the_tab_not_only_the_first(client):
 def test_an_emoji_only_line_is_confirmed_by_the_composer_alone(client):
     client._page = FakeSendPage(enter_behaviour="empty_only")
 
-    assert client._type_and_send_line("😊") is True
+    assert client._type_and_send_line("😊").outcome == LINE_SENT
 
 
 # --------------------------------------------------------------- send_text
 def _serve(client, sent_lines, delay=0.0):
     """Run the page thread's send pass once a command is queued."""
-    client._send_now = lambda sec_uid, text: (time.sleep(delay), sent_lines)[1]
+    client._send_now = lambda sec_uid, text: (time.sleep(delay), reported(text, sent_lines))[1]
 
     def _pump():
         deadline = time.monotonic() + 5
@@ -215,14 +236,18 @@ def test_send_text_waits_for_the_page_thread_and_reports_in_full(client):
 
     result = client.send_text("一\n二", "fan1", timeout=5)
 
-    assert result == (STATUS_OK, 2, 2)
+    assert result[:3] == (STATUS_OK, 2, 2)
 
 
 def test_a_send_that_stopped_partway_says_how_far_it_got(client):
     client._running = True
     _serve(client, 1)
 
-    assert client.send_text("一\n二\n三", "fan1", timeout=5) == (STATUS_PARTIAL, 1, 3)
+    result = client.send_text("一\n二\n三", "fan1", timeout=5)
+
+    assert result[:3] == (STATUS_PARTIAL, 1, 3)
+    assert [line.outcome for line in result.lines] == [LINE_SENT, LINE_NOT_SENT]
+    assert result.reason == "composer_click_failed"
 
 
 def test_a_send_where_nothing_went_out_is_failed(client):
@@ -241,7 +266,7 @@ def test_a_send_nobody_picked_up_is_withdrawn_and_never_goes_out_later(client):
     result = client.send_text("你好", "fan1", timeout=0.05)
     client._run_sends()  # the page recovers after the caller gave up
 
-    assert result == (STATUS_TIMEOUT, 0, 1)
+    assert result[:3] == (STATUS_TIMEOUT, 0, 1)
 
 
 def test_a_send_already_typing_is_waited_out_rather_than_cut_off(client):
@@ -290,7 +315,7 @@ def test_a_client_that_stops_while_a_send_waits_answers_it(client):
 def test_several_queued_sends_go_out_in_order_in_one_pass(client):
     client._running = True
     order = []
-    client._send_now = lambda sec_uid, text: order.append(text) or 1
+    client._send_now = lambda sec_uid, text: order.append(text) or reported(text, 1)
     results = []
     threads = [
         threading.Thread(target=lambda t=t: results.append(client.send_text(t, "fan1", timeout=5)))

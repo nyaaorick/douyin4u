@@ -22,6 +22,7 @@ Two rules shape everything here:
 """
 
 import logging
+from typing import NamedTuple
 
 from douyin4u.humanize import (
     sample_inter_line_ms,
@@ -33,6 +34,16 @@ from douyin4u.humanize import (
 from douyin4u.tracker import alnum_only
 
 logger = logging.getLogger(__name__)
+
+# A send's status: 0 is delivered in full; every negative value means nothing
+# went out. The page thread answers OK, PARTIAL or FAILED; the client answers
+# the rest without touching the page.
+STATUS_OK = 0
+STATUS_PARTIAL = 1
+STATUS_FAILED = -1
+STATUS_NOT_RUNNING = -2
+STATUS_TIMEOUT = -3
+STATUS_EMPTY = -4
 
 # After Enter, how long to wait before looking a second time for the bubble
 # that should now be on the panel. One re-check only: the first look happens
@@ -71,26 +82,115 @@ def composer_holds(typed, text: str) -> bool:
     return alnum_only(typed) == expected
 
 
-def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line, notify_sent) -> int:
-    """Type and send one reply. Returns how many messages actually went out.
+# What one line came to. A line is sent only when its own new bubble is on
+# the panel. Not sent: Enter was never pressed, or the page refused the line
+# (the composer kept it). Unconfirmed: Enter was pressed and nothing on the
+# page says whether the line left -- it may be on the fan's screen.
+LINE_SENT = "sent"
+LINE_NOT_SENT = "not_sent"
+LINE_UNCONFIRMED = "unconfirmed"
 
-    That count is what a host's quota should be charged for: a multi-line
-    reply is several messages as far as Douyin is concerned, not one.
-    ``open_conversation(index, sec_uid)`` clicks a roster row and verifies it,
-    ``type_line(line)`` sends one line and says whether it was confirmed, and
-    ``notify_sent(sec_uid, line)`` hears of each line that was.
+# Why a send stopped, or why a line was not sent. Words, not numbers, so a
+# caller maps them to its own errors (the contract's TARGET_UNVERIFIABLE,
+# SEND_REJECTED_BY_CLIENT, ...) without parsing a log.
+REASON_ROSTER_UNREADABLE = "roster_unreadable"      # before any line
+REASON_ROW_NOT_ON_SCREEN = "row_not_on_screen"      # before any line
+REASON_OPEN_FAILED = "open_failed"                  # before any line
+REASON_COMPOSER_CLICK_FAILED = "composer_click_failed"
+REASON_COMPOSER_UNREADABLE = "composer_unreadable"
+REASON_COMPOSER_UNFOCUSED = "composer_unfocused"
+REASON_TYPING_FAILED = "typing_failed"
+REASON_READBACK_MISMATCH = "readback_mismatch"
+REASON_ENTER_FAILED = "enter_failed"                # the key press raised
+REASON_REFUSED = "refused"                          # Enter, and the composer kept the line
+REASON_CONFIRM_TIMEOUT = "confirm_timeout"          # Enter, and no new bubble
+
+
+class LineOutcome(NamedTuple):
+    """One line's fate: ``outcome`` is LINE_SENT, LINE_NOT_SENT or
+    LINE_UNCONFIRMED, ``reason`` why it is not sent, ``entered`` whether
+    Enter was pressed for it."""
+
+    line: str
+    outcome: str
+    reason: str = ""
+    entered: bool = False
+
+
+class SendResult(NamedTuple):
+    """What one send achieved.
+
+    ``status`` is the one number: 0 delivered in full; every negative value
+    means nothing went out. ``sent`` of ``total`` lines went out, because a
+    Douyin reply is sent one line per message and can stop partway.
+    ``lines`` holds each attempted line's ``LineOutcome`` in order, and
+    ``reason`` says why the send stopped short (empty when it did not).
+
+    ``STATUS_TIMEOUT`` promises more than "no answer in time": the send was
+    withdrawn before a single key was pressed, so it will never go out later.
     """
+
+    status: int
+    sent: int
+    total: int
+    lines: tuple = ()
+    reason: str = ""
+
+
+class SendReport:
+    """One reply in progress, line by line, as the page thread sends it."""
+
+    def __init__(self, lines):
+        self.lines = list(lines)
+        self.outcomes = []
+        # Why the send stopped before its first line (the row, the click).
+        self.reason = ""
+
+    @property
+    def sent(self) -> int:
+        return sum(1 for o in self.outcomes if o.outcome == LINE_SENT)
+
+    def result(self) -> SendResult:
+        total, sent = len(self.lines), self.sent
+        if sent >= total:
+            status = STATUS_OK
+        else:
+            status = STATUS_PARTIAL if sent else STATUS_FAILED
+        stopped = next((o.reason for o in self.outcomes if o.outcome != LINE_SENT), "")
+        return SendResult(status, sent, total, tuple(self.outcomes), self.reason or stopped)
+
+
+def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
+               notify_sent) -> SendReport:
+    """Type and send one reply, a line per message; the ``SendReport``.
+
+    How many lines went out is what a host's quota should be charged for: a
+    multi-line reply is several messages as far as Douyin is concerned.
+    ``open_conversation(index, sec_uid)`` clicks a roster row and verifies it,
+    ``type_line(line, before_enter)`` sends one line and answers its
+    ``LineOutcome``, and ``notify_sent(sec_uid, line)`` hears of each line
+    that was sent.
+    """
+    # A multi-line reply is sent as separate messages, closer to how a
+    # person chats than one message with embedded newlines (Enter sends;
+    # there is no tested in-composer soft-newline path).
+    report = SendReport(reply_lines(text))
+    if not report.lines:
+        return report
+
     read = chat.read_roster()
     if not read.ok:
         logger.error(f"[Douyin4u] cannot send to {sec_uid}: the conversation list could not be read")
-        return 0
+        report.reason = REASON_ROSTER_UNREADABLE
+        return report
     row = next((r for r in read.value.rows if r.get("sec_uid") == sec_uid), None)
     if row is None:
         logger.error(
             f"[Douyin4u] cannot send to {sec_uid}: not in the currently visible "
             "conversation list (searching or scrolling for it is not supported)"
         )
-        return 0
+        report.reason = REASON_ROW_NOT_ON_SCREEN
+        return report
 
     # Reads (roster/panel/page-state, all plain evaluate()) work fine on a
     # background tab, but a real send does not: a click requires the
@@ -105,15 +205,9 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line, n
     if not row.get("is_active"):
         if not open_conversation(row["index"], sec_uid):
             logger.error(f"[Douyin4u] send to {sec_uid} aborted: could not open the right conversation")
-            return 0
+            report.reason = REASON_OPEN_FAILED
+            return report
         opened = True
-
-    # A multi-line reply is sent as separate messages, closer to how a
-    # person chats than one message with embedded newlines (Enter sends;
-    # there is no tested in-composer soft-newline path).
-    lines = reply_lines(text)
-    if not lines:
-        return 0
 
     # Reading time. Nobody starts typing the instant a conversation opens.
     #
@@ -126,26 +220,34 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line, n
     if opened:
         chat.wait(sample_reading_ms(len(text or "")))
 
-    sent = 0
-    for position, line in enumerate(lines):
+    for position, line in enumerate(report.lines):
         if position:
             chat.wait(sample_inter_line_ms(len(line)))
-        if not type_line(line):
+        outcome = type_line(line, None)
+        report.outcomes.append(outcome)
+        if outcome.outcome != LINE_SENT:
             logger.error(
-                f"[Douyin4u] send to {sec_uid} stopped partway through a "
-                f"multi-line reply after a failed line: {line[:40]!r}"
+                f"[Douyin4u] send to {sec_uid} stopped at line {position + 1} of "
+                f"{len(report.lines)} ({outcome.outcome}: {outcome.reason}): {line[:40]!r}"
             )
             break
-        sent += 1
         # Before the next panel read can see this bubble come back as the
         # account's own message -- see Douyin.add_sent_listener.
         notify_sent(sec_uid, line)
-    if sent:
-        logger.info(f"[Douyin4u] sent {sent} line(s) to {sec_uid}")
-    return sent
+    if report.sent:
+        logger.info(f"[Douyin4u] sent {report.sent} line(s) to {sec_uid}")
+    return report
 
 
-def send_line(chat, text: str) -> bool:
+def send_line(chat, text: str, before_enter=None) -> LineOutcome:
+    """Type one line into the open conversation and send it; its outcome.
+
+    ``before_enter()``, when given, runs right before Enter is pressed. If it
+    raises, Enter is not pressed and the line is not sent.
+    """
+    def not_sent(reason, entered=False):
+        return LineOutcome(text, LINE_NOT_SENT, reason, entered)
+
     # Raised per line, not once per reply: send_reply's own call happens
     # before a reading pause of up to 6s and, between lines, gaps of up to
     # 5s. The operator shares this browser, and a tab switched away during
@@ -158,7 +260,7 @@ def send_line(chat, text: str) -> bool:
     except Exception as e:
         logger.error(f"[Douyin4u] could not focus the composer: {e}")
         clear_composer(chat)
-        return False
+        return not_sent(REASON_COMPOSER_CLICK_FAILED)
 
     # Typing goes wherever the caret is. A composer that does not hold it
     # scatters the reply across the page instead of sending it, so this
@@ -169,7 +271,7 @@ def send_line(chat, text: str) -> bool:
             "[Douyin4u] the composer does not hold the caret after being clicked; "
             "aborting this line rather than typing into whatever does"
         )
-        return False
+        return not_sent(REASON_COMPOSER_UNFOCUSED if state.ok else REASON_COMPOSER_UNREADABLE)
 
     # Counted before the send so the confirmation below can tell this
     # line's own bubble from an identical one sent earlier in the same
@@ -182,7 +284,7 @@ def send_line(chat, text: str) -> bool:
     except Exception as e:
         logger.error(f"[Douyin4u] could not type into composer: {e}")
         clear_composer(chat)
-        return False
+        return not_sent(REASON_TYPING_FAILED)
 
     state = chat.composer_state()
     typed = state.value if state.ok else {}
@@ -193,15 +295,18 @@ def send_line(chat, text: str) -> bool:
             f"(got {typed.get('text') if state.ok else state.error!r}){lost_focus}; aborting this line"
         )
         clear_composer(chat)
-        return False
+        return not_sent(REASON_READBACK_MISMATCH if state.ok else REASON_COMPOSER_UNREADABLE)
 
     # The beat where a person re-reads what they just wrote.
     chat.wait(sample_pre_enter_ms())
+    if before_enter is not None:
+        before_enter()
     try:
         chat.press("Enter")
     except Exception as e:
         logger.error(f"[Douyin4u] Enter key press failed: {e}")
-        return False
+        # Whether the key reached the page is not known.
+        return LineOutcome(text, LINE_UNCONFIRMED, REASON_ENTER_FAILED, entered=True)
     chat.wait(_POST_ENTER_SETTLE_MS)
 
     after = chat.composer_state()
@@ -214,15 +319,15 @@ def send_line(chat, text: str) -> bool:
         # pressing Enter again would only repeat whatever the page refused.
         logger.error(f"[Douyin4u] line was not sent (composer still holds text): {text[:40]!r}")
         clear_composer(chat)
-        return False
+        return not_sent(REASON_REFUSED, entered=True)
 
     if not confirm_sent(chat, expected, baseline):
         logger.error(
             f"[Douyin4u] the composer emptied but no matching message appeared on the "
-            f"panel, so this line did not reach the fan: {text[:40]!r}"
+            f"panel, so whether this line reached the fan is not known: {text[:40]!r}"
         )
-        return False
-    return True
+        return LineOutcome(text, LINE_UNCONFIRMED, REASON_CONFIRM_TIMEOUT, entered=True)
+    return LineOutcome(text, LINE_SENT, entered=True)
 
 
 def own_bubble_count(chat, expected: str):

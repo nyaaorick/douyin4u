@@ -24,25 +24,32 @@ from douyin4u.client import (
     PAGE_STATES,
     PAGE_UNREADABLE,
     PAGE_WRONG_PAGE,
+    Douyin,
+)
+from douyin4u.dymsg import TYPE_TEXT, TYPE_VOICE, DyMsg
+from douyin4u.humanize import SendBudget, in_quiet_hours, parse_quiet_hours
+from douyin4u.outbound import (
+    LINE_NOT_SENT,
+    LINE_SENT,
+    LINE_UNCONFIRMED,
     STATUS_EMPTY,
     STATUS_FAILED,
     STATUS_NOT_RUNNING,
     STATUS_OK,
     STATUS_PARTIAL,
     STATUS_TIMEOUT,
-    Douyin,
+    LineOutcome,
     SendResult,
+    reply_lines,
 )
-from douyin4u.dymsg import TYPE_TEXT, TYPE_VOICE, DyMsg
-from douyin4u.humanize import SendBudget, in_quiet_hours, parse_quiet_hours
-from douyin4u.outbound import reply_lines
 from douyin4u.tracker import alnum_only
 
 __version__ = "0.1.0"
 
 __all__ = [
     "CHAT_URL", "DEFAULT_CDP_URL", "focus_chat_tab",
-    "Douyin", "DyMsg", "SendResult", "TYPE_TEXT", "TYPE_VOICE",
+    "Douyin", "DyMsg", "SendResult", "LineOutcome", "TYPE_TEXT", "TYPE_VOICE",
+    "LINE_SENT", "LINE_NOT_SENT", "LINE_UNCONFIRMED",
     "PAGE_STATES", "PAGE_READY", "PAGE_LOGGED_OUT", "PAGE_CHALLENGE", "PAGE_WRONG_PAGE",
     "PAGE_LOADING", "PAGE_CHAT_NOT_RENDERED", "PAGE_UNREADABLE",
     "STATUS_OK", "STATUS_PARTIAL", "STATUS_FAILED", "STATUS_NOT_RUNNING", "STATUS_TIMEOUT",
