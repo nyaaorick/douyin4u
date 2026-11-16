@@ -99,9 +99,16 @@ class InboundScanMixin:
         roster = read.value.rows
 
         # Every roster read the scan already makes also answers
-        # get_contacts(), so a host can build a fan catalog without asking the
-        # page for anything extra -- there is nothing behind it to ask.
-        self._note_roster(roster)
+        # get_contacts() and the sink, so a host can build a fan catalog
+        # without asking the page for anything extra -- there is nothing
+        # behind it to ask. A sink that cannot take it stops the scan: what
+        # is read next would have nowhere to go either.
+        contacts = self._note_roster(roster)
+        try:
+            self._sink.on_roster(contacts)
+        except Exception as e:
+            logger.error(f"[Douyin4u] the sink did not take the roster, so nothing is read this tick: {e}")
+            return
 
         active = _active_row(roster)
         if active is not None:

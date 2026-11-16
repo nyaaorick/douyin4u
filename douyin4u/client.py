@@ -105,7 +105,7 @@ from douyin4u.outbound import (
     send_reply,
 )
 from douyin4u.page.chat_page import ChatPage
-from douyin4u.ingest import read_panel_messages
+from douyin4u.ingest import Sink, read_panel_messages
 from douyin4u.marks import InboundMarks, QueueSink
 
 logger = logging.getLogger(__name__)
@@ -265,7 +265,14 @@ class Douyin(InboundScanMixin):
                  launch_browser: bool = True,
                  browser_path: str = "", profile_dir: str = "", marks_path: Optional[str] = None,
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
-                 tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS):
+                 tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
+                 sink: Optional[Sink] = None):
+        """``sink`` is where read messages go and where each fan's position is
+        read back from (``ingest.Sink``); a host that names one reads from
+        start to stop with no switch for receiving. Without one, messages go
+        to ``get_msg``'s queue, positions to the file at ``marks_path`` (or to
+        memory), and nothing is read until ``enable_receiving_msg()``.
+        """
         # The page this client drives: Douyin's chat unless a host points it
         # at another (the fake page in tests/fake_douyin/). A URL that cannot
         # name a page is refused here, because a client that silently never
@@ -324,12 +331,13 @@ class Douyin(InboundScanMixin):
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}
 
-        # Off until the host asks, as with Wcf: a client nobody reads from
-        # must not advance any fan's mark past messages it never handed out.
-        self._receiving = False
+        # Without a host's sink, off until the host asks: a client nobody
+        # reads from must not advance any fan's mark past messages it never
+        # handed out.
+        self._receiving = sink is not None
         self._msg_queue = queue.Queue()
         # Where read messages go, and where positions are read back from.
-        self._sink = QueueSink(self._marks, self._msg_queue)
+        self._sink = sink if sink is not None else QueueSink(self._marks, self._msg_queue)
         self._commands = queue.Queue()
         self._sent_listeners: List[SentListener] = []
 
@@ -936,13 +944,16 @@ class Douyin(InboundScanMixin):
             self._page = None
 
     # ----------------------------------------------------------- page reads
-    def _note_roster(self, roster: list) -> None:
-        """Keep the one-to-one rows of this roster read for ``get_contacts``."""
+    def _note_roster(self, roster: list) -> list:
+        """Keep the one-to-one rows of this roster read for ``get_contacts``,
+        and answer them. ``last_message_at_ms`` is the row's newest message
+        time, or None when the page gave none."""
         contacts = [
             {
                 "sec_uid": row["sec_uid"],
                 "nickname": row.get("nickname") or "",
                 "is_stranger": bool(row.get("is_stranger")),
+                "last_message_at_ms": row.get("created_time_ms"),
             }
             for row in roster
             if row.get("sec_uid") and not row.get("is_group")
@@ -950,6 +961,7 @@ class Douyin(InboundScanMixin):
         with self._roster_lock:
             self._contacts = contacts
             self._roster_version += 1
+        return contacts
 
     def _open_conversation(self, index: int, sec_uid: str) -> bool:
         """Click roster row *index* and verify it is really *sec_uid* now.

@@ -436,7 +436,8 @@ def test_every_scan_publishes_the_one_to_one_roster_as_contacts(client):
 
     client._scan_inbound()
 
-    assert client.get_contacts() == [{"sec_uid": "fan1", "nickname": "小明", "is_stranger": True}]
+    assert client.get_contacts() == [{"sec_uid": "fan1", "nickname": "小明", "is_stranger": True,
+                                      "last_message_at_ms": None}]
     assert client.roster_version == before + 1
 
 
