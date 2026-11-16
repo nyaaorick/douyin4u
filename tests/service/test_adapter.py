@@ -207,6 +207,15 @@ def test_a_send_that_stopped_before_its_first_line_reports_line_zero(reason, sta
     assert out.raised == raised
 
 
+def test_a_send_that_lost_the_lines_it_entered_claims_none_of_them():
+    """The library's own send raised outside its report: no line outcomes,
+    though the page thread had reported a line entered. Line 0 is not made
+    up as "not sent": the outcome lists nothing, and the service counts the
+    ledger's line as unconfirmed."""
+    out = send_outcome(SendResult(STATUS_FAILED, 0, 2, (), ""), 2, entered=1)
+    assert out.lines == ()
+
+
 @pytest.mark.parametrize("stopped, raised", [
     (LineOutcome("二", LINE_UNCONFIRMED, "error_after_enter", True), "error_after_enter"),
     (LineOutcome("二", LINE_UNCONFIRMED, "enter_failed", True), "enter_failed"),
