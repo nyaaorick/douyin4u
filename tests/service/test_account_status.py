@@ -148,14 +148,40 @@ def test_a_failed_message_write_stays_failed_until_a_message_write_succeeds(serv
 
 
 # ----------------------------------------------------------- page history
-def test_page_history_records_transitions_once_each(tmp_path):
+def test_page_history_records_every_event_the_page_thread_reports(tmp_path):
+    """A repair comes as repeated ("starting", detail, at_ms) events, one per
+    action and outcome (supervisor.py): each is history, so a logout can be
+    compared with what the service did about the tab. Repeats do not move
+    since when the tab has shown its state (the 60 s rules)."""
     store = Store(str(tmp_path / "i.sqlite3"))
     monitor = PageMonitor(store, clock=lambda: NOW)
-    monitor.on_page_state("ready", None, NOW - 3000)
-    monitor.on_page_state("ready", None, NOW - 2000)
-    monitor.on_page_state("logged_out", "the login dialog", NOW - 1000)
+    monitor.on_page_state("starting", "the chat tab was closed", NOW - 3000)
+    monitor.on_page_state("starting", "reopening the chat tab (step 1)", NOW - 2500)
+    monitor.on_page_state("starting", "the chat tab is open again", NOW - 2000)
+    assert monitor.page_since() == NOW - 3000
+    monitor.on_page_state("ready", None, NOW - 1000)
+    assert [(e["state"], e["detail"], e["at_ms"]) for e in store.page_history(10)] == [
+        ("starting", "the chat tab was closed", NOW - 3000),
+        ("starting", "reopening the chat tab (step 1)", NOW - 2500),
+        ("starting", "the chat tab is open again", NOW - 2000),
+        ("ready", None, NOW - 1000)]
+    assert monitor.page_since() == NOW - 1000
+
+
+def test_a_snapshot_adds_a_change_nobody_reported_and_never_repeats_one(tmp_path):
+    """Every tool call reads a snapshot: it records a state the page thread
+    has not reported (yet), and nothing the page thread's own report of the
+    same reading already holds."""
+    store = Store(str(tmp_path / "i.sqlite3"))
+    monitor = PageMonitor(store, clock=lambda: NOW)
+    monitor.evaluate(page("ready", checked_ago=3000))
+    monitor.evaluate(page("ready", checked_ago=2000))  # no change: nothing
+    monitor.evaluate(page("challenge", checked_ago=1000))  # seen in a snapshot first ...
+    monitor.on_page_state("challenge", None, NOW - 1000)  # ... then its listener event: the same reading
+    monitor.on_page_state("logged_out", "the login dialog", NOW - 500)
+    monitor.evaluate(page("logged_out", detail="the login dialog", checked_ago=500))  # already recorded
     assert [(e["state"], e["at_ms"]) for e in store.page_history(10)] == [
-        ("ready", NOW - 3000), ("logged_out", NOW - 1000)]
+        ("ready", NOW - 3000), ("challenge", NOW - 1000), ("logged_out", NOW - 500)]
 
 
 def test_a_page_history_write_that_fails_is_logged(tmp_path, caplog):
