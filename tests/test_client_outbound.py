@@ -451,7 +451,6 @@ def test_a_line_with_no_bubble_is_polled_for_in_short_steps_up_to_2_7_s(client):
     assert sum(after) == 2700 and max(after) <= 100
 
 
-@pytest.mark.xfail(strict=True, reason="S10: a fixed 0.6 s follows the click")
 def test_a_conversation_whose_panel_shows_at_once_is_opened_without_a_fixed_wait(client):
     page = ClickablePage(roster=[row("fan1", index=0), row("fan2", index=1)], panel=panel(msg_rows(5)))
     client._page = page
@@ -460,7 +459,6 @@ def test_a_conversation_whose_panel_shows_at_once_is_opened_without_a_fixed_wait
     assert page.waits == []
 
 
-@pytest.mark.xfail(strict=True, reason="S10: a panel slower than 0.6 s fails the open")
 def test_a_conversation_whose_panel_is_slow_is_still_opened(client):
     """A slower panel used to fail the first drain, and the message waited
     out another tick (and, once opened by the scan, the reopen cooldown)."""
@@ -470,6 +468,16 @@ def test_a_conversation_whose_panel_is_slow_is_still_opened(client):
 
     assert client._open_conversation(1, "fan2") is True
     assert sum(page.waits) >= 1200 and max(page.waits) <= 100
+
+
+def test_a_click_that_opened_another_conversation_is_refused(client):
+    """The roster reordered between the read and the click: row 1 is now
+    someone else. The panel names who opened, and that is not the target."""
+    page = ClickablePage(roster=[row("fan1", index=0), row("fan2", index=1)], panel=panel(msg_rows(5)))
+    client._page = page
+
+    assert client._open_conversation(1, "fan3") is False
+    assert page.clicked == ["fan2"]
 
 
 # --------------------------------------------------------------- send_text

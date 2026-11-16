@@ -105,7 +105,7 @@ from douyin4u.outbound import (
     send_reply,
 )
 from douyin4u.page.chat_page import ChatPage
-from douyin4u.tracker import InboundMarks
+from douyin4u.tracker import InboundMarks, read_panel_messages
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +173,13 @@ _SPA_SETTLE_MS = 1500
 # How often a caller blocked in send_text() looks up to check the page thread
 # is still there to answer it.
 _SEND_WAIT_SLICE_SECONDS = 0.5
+
+# After a click on a roster row, the panel is polled this often until it shows
+# that conversation, for this long at most. Click-to-panel on the live page is
+# not measured; a fixed 0.6 s used to stand in for it, and a slower panel
+# failed the open.
+_OPEN_POLL_MS = 100
+_OPEN_BUDGET_MS = 3000
 
 SentListener = Callable[[str, str], None]
 
@@ -944,12 +951,12 @@ class Douyin(InboundScanMixin):
     def _open_conversation(self, index: int, sec_uid: str) -> bool:
         """Click roster row *index* and verify it is really *sec_uid* now.
 
-        The verification re-reads the roster (cheap) rather than trusting
-        that the row clicked is still the one at that position -- the list can
-        reorder between reading it and clicking it as new messages arrive. A
-        mismatch means "don't touch it", never "best guess and proceed":
-        misrouting a reply to the wrong fan is the one mistake this client
-        cannot silently make.
+        The verification is the panel itself, polled until it shows
+        *sec_uid*'s own messages, rather than trusting that the row clicked
+        is still the one at that position -- the list can reorder between
+        reading it and clicking it as new messages arrive. A mismatch means
+        "don't touch it", never "best guess and proceed": misrouting a reply
+        to the wrong fan is the one mistake this client cannot silently make.
 
         The tab is brought to the front here because both directions click
         through this (see ChatPage.bring_to_front).
@@ -960,14 +967,23 @@ class Douyin(InboundScanMixin):
         except Exception as e:
             logger.warning(f"[Douyin4u] could not click conversation row {index}: {e}")
             return False
-        self._chat.wait(600)
-        read = self._chat.read_roster()
-        # An unreadable roster verifies nothing, so it is a mismatch too.
-        active = next((r for r in read.value.rows if r.get("is_active")), None) if read.ok else None
-        if not active or active.get("sec_uid") != sec_uid:
-            logger.warning(
-                f"[Douyin4u] opened conversation does not match expected sec_uid "
-                f"(wanted {sec_uid!r}, active is {active and active.get('sec_uid')!r}); skipping"
-            )
-            return False
-        return True
+        shown = []
+
+        def panel_shows_it():
+            read = self._chat.read_panel()
+            # An unreadable panel verifies nothing, so it is a mismatch too.
+            panel = read.value if read.ok else {}
+            shown[:] = [panel.get("active_sec_uid")]
+            items = panel.get("items") or []
+            # No roster row exists without a message, so an empty list is one
+            # still loading, and rows of another conversation the previous one's.
+            return (panel.get("active_sec_uid") == sec_uid and bool(items)
+                    and not read_panel_messages(items, panel.get("active_short_id") or "").foreign)
+
+        if self._chat.wait_until(panel_shows_it, _OPEN_BUDGET_MS, _OPEN_POLL_MS):
+            return True
+        logger.warning(
+            f"[Douyin4u] opened conversation does not match expected sec_uid "
+            f"(wanted {sec_uid!r}, the panel shows {shown[0] if shown else None!r}); skipping"
+        )
+        return False
