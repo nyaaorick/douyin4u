@@ -503,8 +503,13 @@ def driver(monkeypatch):
         class Chrome:
             """Stands in for browser.ChromeProcess: records the launch, starts nothing."""
 
+            pid = started_at_ms = None
+
             def __init__(self, executable, flags, profile_dir, port, first_url, **kw):
                 fake.launches.append((port, executable, profile_dir))
+
+            def exit_code(self):
+                return None
 
             def start(self):
                 return "" if launch[0] else launch[1]

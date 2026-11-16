@@ -416,6 +416,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
             detail=detail or None,
             checked_at_ms=checked_at_ms,
             thread_running=self._running and thread is not None and thread.is_alive(),
+            **self._supervision_fields(),
         )
 
     def get_status(self) -> dict:

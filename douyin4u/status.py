@@ -15,11 +15,36 @@ The field names are the MCP service's (``douyin4u/service/port.py``'s
 ``PageStatus``), so the service's adapter copies them across one for one.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
-# Before the page thread has classified the tab even once.
+# Before the page thread has classified the tab even once, and while it
+# repairs a lost browser or tab (supervisor.py).
 STATE_STARTING = "starting"
+
+
+@dataclass(frozen=True)
+class BrowserStatus:
+    """The browser as the page side sees it.
+
+    ``process`` is wechat-heron's client-process vocabulary: ``starting``,
+    ``running``, ``exited`` (it died; a restart may follow), ``backoff``
+    (waiting to restart it), ``failed`` (the restarts are spent), ``stopped``
+    (stopped with the client, or never started). ``pid`` and
+    ``started_at_ms`` belong to a Chrome this client started, None for one it
+    found running. ``restart_count`` and ``reload_count`` count the repairs
+    since the client was made. ``debug_port_answers``: DevTools answered at
+    the last look, None before any.
+    """
+
+    name: str = "Google Chrome"
+    version: Optional[str] = None
+    process: str = STATE_STARTING
+    pid: Optional[int] = None
+    started_at_ms: Optional[int] = None
+    restart_count: int = 0
+    reload_count: int = 0
+    debug_port_answers: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -27,13 +52,24 @@ class Status:
     """A snapshot of the page side.
 
     ``state`` is one of ``loop.PAGE_STATES``, or ``"starting"`` before the
-    first check; ``detail`` what the tab shows for it (where it went, the read
-    error), or None. ``checked_at_ms`` is the heartbeat above (epoch ms, the
-    client's clock), None before the first check. ``thread_running``: the page
-    thread is alive and has not been asked to stop.
+    first check and during a repair; ``detail`` what the tab shows for it
+    (where it went, the read error, the repair under way), or None.
+    ``checked_at_ms`` is the heartbeat above (epoch ms, the client's clock),
+    None before the first check. ``thread_running``: the page thread is alive
+    and has not been asked to stop.
+
+    ``lost``: the browser or the chat tab is gone; ``repairing``: the page
+    thread is re-attaching, reopening or restarting it (both False once a
+    repair has given up: ``lost`` alone then). ``reload_available``: the
+    hourly reload of the owner's repair rule is unspent and there is a tab to
+    reload. ``browser`` is the browser block.
     """
 
     state: str = STATE_STARTING
     detail: Optional[str] = None
     checked_at_ms: Optional[int] = None
     thread_running: bool = False
+    lost: bool = False
+    repairing: bool = False
+    reload_available: bool = False
+    browser: BrowserStatus = field(default_factory=BrowserStatus)

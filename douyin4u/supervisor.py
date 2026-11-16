@@ -16,6 +16,7 @@ client is stopped. A browser that already answered on the debug port is
 someone else's: attached to, never started or stopped.
 """
 
+import dataclasses
 import logging
 import threading
 import time
@@ -23,6 +24,7 @@ from urllib.parse import urlparse
 
 from douyin4u.browser import ChromeProcess, debug_port_answers, on_douyin_site
 from douyin4u.browser import on_chat_page as _on_chat_page
+from douyin4u.status import BrowserStatus
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +50,23 @@ def _debug_port(cdp_url: str):
         return None
 
 
+@dataclasses.dataclass(frozen=True)
+class Supervision:
+    """What the page thread publishes about the browser and its repair: one
+    frozen record, replaced whole, so ``status()`` on another thread reads
+    one moment's facts and never touches the page or the process."""
+
+    lost: bool = False
+    repairing: bool = False
+    browser: BrowserStatus = dataclasses.field(default_factory=BrowserStatus)
+
+
 class BrowserSupervisor:
     """The page thread's hold on the browser, mixed into ``Douyin``. See the module docstring."""
 
     def _init_supervision(self) -> None:
         """The supervisor's own fields; called by ``Douyin.__init__``."""
+        self._supervision = Supervision()
         # The Chrome this client started, once it has; None for a browser it
         # found already running.
         self._chrome = None
@@ -94,6 +108,8 @@ class BrowserSupervisor:
             logger.warning(f"[Douyin4u] could not attach to a browser at {self.cdp_url}: {e}")
             return False
 
+        self._publish_browser(version=getattr(self._browser, "version", None), debug_port_answers=True,
+                              **self._process_facts())
         self._page = self._find_or_open_chat_page(
             _LAUNCHED_TAB_WAIT_SECONDS if launched else 0.0
         )
@@ -105,6 +121,33 @@ class BrowserSupervisor:
             logger.warning(f"[Douyin4u] {self.last_error}")
             return False
         return True
+
+    # ------------------------------------------------------------ status
+    def _publish(self, **changes) -> None:
+        """Replace the published record with *changes* applied. Page thread
+        only, or cleanup() once that thread has ended: never two writers."""
+        self._supervision = dataclasses.replace(self._supervision, **changes)
+
+    def _publish_browser(self, **changes) -> None:
+        self._publish(browser=dataclasses.replace(self._supervision.browser, **changes))
+
+    def _process_facts(self) -> dict:
+        """The browser block's process fields, from the Chrome this client
+        started, or for a browser it found running (no pid of its own)."""
+        chrome = self._chrome
+        if chrome is None:
+            return {"process": "running", "pid": None, "started_at_ms": None}
+        if chrome.pid is None:
+            process = "stopped"
+        else:
+            process = "running" if chrome.exit_code() is None else "exited"
+        return {"process": process, "pid": chrome.pid, "started_at_ms": chrome.started_at_ms}
+
+    def _supervision_fields(self) -> dict:
+        """The status fields this module owns, for ``Douyin.status()``."""
+        published = self._supervision
+        return {"lost": published.lost, "repairing": published.repairing,
+                "reload_available": False, "browser": published.browser}
 
     def _launch_chrome(self) -> str:
         """Start Chrome as this client's child and wait for its debug port:
@@ -120,6 +163,7 @@ class BrowserSupervisor:
         detail = self._chrome.start() or self._chrome.wait_for_port()
         if detail:
             self._chrome.stop()
+        self._publish_browser(**self._process_facts())
         return detail
 
     def _exit_supervision(self) -> None:
@@ -146,6 +190,7 @@ class BrowserSupervisor:
         chrome = self._chrome
         if chrome is not None:
             chrome.stop()
+            self._publish_browser(process="stopped")
 
     def _find_or_open_chat_page(self, settle_seconds: float = 0.0):
         """The tab on the chat page, else any Douyin tab.

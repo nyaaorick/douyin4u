@@ -17,7 +17,8 @@ import pytest
 
 import douyin4u.supervisor as supervisor_module
 from douyin4u import Douyin, browser
-from fake_chrome import ChromeLaunches
+from douyin4u.status import BrowserStatus
+from fake_chrome import ChromeLaunches, Clock
 from fakes import CHAT_URL
 
 CDP_URL = "http://127.0.0.1:38917"
@@ -217,3 +218,52 @@ def test_a_cdp_url_with_no_port_to_start_chrome_on_is_refused_not_raised(exe, tm
     assert dy.start() is False
     assert "port" in dy.last_error and cdp_url in dy.last_error
     assert chromes.procs == []
+
+
+# ------------------------------------------------- the browser in the status
+def test_the_status_names_the_chrome_this_client_started(exe, tmp_path, chromes, driver):
+    """douyin_account_status's runtime.client_* and browser fields, and
+    douyin_get_diagnostics' browser block, read these."""
+    driver()
+    clock = Clock()
+    dy = _client(exe, tmp_path, clock=clock)
+    dy._run_loop = lambda: None
+
+    assert dy.start() is True
+    assert dy.status().browser == BrowserStatus(
+        version="157.0.8103.78", process="running", pid=chromes.last.pid, started_at_ms=clock.ms,
+        restart_count=0, reload_count=0, debug_port_answers=True)
+    assert (dy.status().lost, dy.status().repairing) == (False, False)
+
+
+def test_a_browser_found_running_has_no_pid_of_this_clients(tmp_path, chromes, driver, monkeypatch):
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: True)
+    driver()
+    dy = Douyin(CDP_URL)
+    dy._run_loop = lambda: None
+
+    assert dy.start() is True
+    browser_block = dy.status().browser
+    assert (browser_block.process, browser_block.pid, browser_block.started_at_ms) == ("running", None, None)
+
+
+def test_a_chrome_that_exited_at_launch_reads_exited_with_its_pid(exe, tmp_path, chromes, driver):
+    driver()
+    chromes.then(exit_code=1)
+    dy = _client(exe, tmp_path)
+
+    assert dy.start() is False
+    assert (dy.status().browser.process, dy.status().browser.pid) == ("exited", chromes.last.pid)
+    assert dy.status().thread_running is False
+
+
+def test_a_chrome_stopped_with_the_client_reads_stopped(exe, tmp_path, chromes, driver):
+    driver()
+    dy = _client(exe, tmp_path)
+    _idle_loop(dy)
+    dy.start()
+
+    dy.cleanup()
+    dy._thread.join(5)
+
+    assert dy.status().browser.process == "stopped"
