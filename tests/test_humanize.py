@@ -17,6 +17,7 @@ import pytest
 
 from douyin4u.humanize import (
     SendBudget,
+    estimate_send_ms,
     in_quiet_hours,
     parse_quiet_hours,
     sample_inter_line_ms,
@@ -29,6 +30,42 @@ from douyin4u.humanize import (
 
 _HOUR = 3600
 _DAY = 86400
+
+
+# ------------------------------------------------------------- send estimate
+def _sampled_send_ms(lines, opens, rng):
+    """One send's sampled parts, the way outbound.py waits them out."""
+    total = sample_reading_ms(len("\n".join(lines)), rng) if opens else 0
+    for position, line in enumerate(lines):
+        if position:
+            total += sample_inter_line_ms(len(line), rng)
+        for char in line:
+            total += sample_keystroke_ms(rng) + sample_thinking_pause_ms(char, rng)
+        total += sample_pre_enter_ms(rng)
+    return total
+
+
+@pytest.mark.parametrize("lines, opens", [
+    (["你好呀，在的呢"], False),
+    (["你好呀，在的呢"], True),
+    (["今天下午三点到，记得带上东西。"] * 3, False),
+    (["今天下午三点到，记得带上东西。"] * 10, True),
+])
+def test_the_send_estimate_is_the_mean_of_the_parts_a_send_samples(lines, opens):
+    """What a host plans a deadline and a rhythm with is computed from the
+    samplers a send waits out, so a changed constant changes both."""
+    rng = random.Random(11)
+    runs = [_sampled_send_ms(lines, opens, rng) for _ in range(3000)]
+    mean = sum(runs) / len(runs)
+
+    assert abs(estimate_send_ms(lines, opens=opens) - mean) <= 0.03 * mean
+
+
+def test_the_send_estimate_grows_with_each_line_and_with_opening_the_conversation():
+    one, three = ["你好"], ["你好"] * 3
+    assert estimate_send_ms(three) > estimate_send_ms(one) > 0
+    assert estimate_send_ms(one, opens=True) > estimate_send_ms(one)
+    assert estimate_send_ms([]) == 0
 
 
 # ------------------------------------------------------------------ keystrokes

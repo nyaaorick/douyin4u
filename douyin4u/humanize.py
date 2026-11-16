@@ -34,6 +34,7 @@ nothing here changes the fact that driving the site this way is outside
 Douyin's terms of service.
 """
 
+import math
 import random
 from collections import deque
 from typing import Optional, Tuple
@@ -159,6 +160,61 @@ def sample_inter_line_ms(next_line_length: int, rng=None) -> int:
         _INTER_LINE_BASE_MS, _INTER_LINE_PER_CHAR_MS, next_line_length,
         _INTER_LINE_JITTER, _INTER_LINE_MIN_MS, _INTER_LINE_MAX_MS, rng,
     )
+
+
+def _clamped_normal_mean(mean: float, stddev: float, low: int, high: int) -> float:
+    """E[clamp(N(mean, stddev), low, high)]: what the gauss samplers above
+    average to once their clamp is counted."""
+    def phi(z):
+        return math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
+
+    def cdf(z):
+        return 0.5 * (1 + math.erf(z / math.sqrt(2)))
+
+    a, b = (low - mean) / stddev, (high - mean) / stddev
+    inside = mean * (cdf(b) - cdf(a)) + stddev * (phi(a) - phi(b))
+    return inside + low * cdf(a) + high * (1 - cdf(b))
+
+
+def _scaled_mean(base_ms: int, per_char_ms: int, length: int, low: int, high: int) -> float:
+    """What _scaled_with_jitter averages to: its jitter is symmetric, so the
+    nominal value, clamped (the clamp's own skew is under a percent here)."""
+    return float(max(low, min(high, base_ms + per_char_ms * max(0, length))))
+
+
+def estimate_send_ms(lines, opens: bool = False) -> int:
+    """How long a send of *lines* takes on average, in ms, from the samplers
+    it waits out: keystrokes and thinking pauses per character, the beat
+    before each Enter, the gaps between lines, and the reading pause when the
+    conversation has to be opened first (*opens*).
+
+    What a host plans a deadline (a job's ``ttl_seconds``) and a rhythm with;
+    computed here, beside the samplers, so the two cannot drift apart. Not
+    included, because neither is measured on the live page: the time from
+    each Enter to its bubble (at most 2.7 s, see outbound.py) and from a
+    click to its panel.
+    """
+    lines = list(lines)
+    if not lines:
+        return 0
+    keystroke = _clamped_normal_mean(_KEYSTROKE_MEAN_MS, _KEYSTROKE_STDDEV_MS,
+                                     _KEYSTROKE_MIN_MS, _KEYSTROKE_MAX_MS)
+    pause = _clamped_normal_mean(_PAUSE_MEAN_MS, _PAUSE_STDDEV_MS, _PAUSE_MIN_MS, _PAUSE_MAX_MS)
+    pre_enter = _clamped_normal_mean(_PRE_ENTER_MEAN_MS, _PRE_ENTER_STDDEV_MS,
+                                     _PRE_ENTER_MIN_MS, _PRE_ENTER_MAX_MS)
+    total = 0.0
+    if opens:
+        total += _scaled_mean(_READING_BASE_MS, _READING_PER_CHAR_MS, len("\n".join(lines)),
+                              _READING_MIN_MS, _READING_MAX_MS)
+    for position, line in enumerate(lines):
+        if position:
+            total += _scaled_mean(_INTER_LINE_BASE_MS, _INTER_LINE_PER_CHAR_MS, len(line),
+                                  _INTER_LINE_MIN_MS, _INTER_LINE_MAX_MS)
+        for char in line:
+            chance = _PAUSE_AFTER_PUNCTUATION_CHANCE if char in _PUNCTUATION else _PAUSE_MID_TEXT_CHANCE
+            total += keystroke + chance * pause
+        total += pre_enter
+    return int(round(total))
 
 
 def sample_tick_ms(min_seconds: float, max_seconds: float, rng=None) -> int:
