@@ -164,3 +164,17 @@ def test_a_page_history_write_that_fails_is_logged(tmp_path, caplog):
     store.close()  # every write now raises
     monitor.on_page_state("ready", None, NOW)  # never stops the page thread ...
     assert any("page history" in r.getMessage() for r in caplog.records)  # ... but says why
+
+
+@pytest.mark.xfail(strict=True, reason="contract 002ff0f: window_manager names the container's, openbox")
+def test_the_window_manager_is_openbox_with_a_display_and_null_without(service, tmp_path, channel):
+    from douyin4u.service.app import Service
+    from douyin4u.service.config import Settings
+
+    assert service.account_status()["runtime"]["window_manager"] == "openbox"  # DOUYIN4U_DISPLAY=:99
+    bare = Service(Settings(token="t", data_dir=str(tmp_path / "bare")), channel)
+    try:
+        runtime = bare.account_status()["runtime"]
+        assert runtime["display"] == "down" and runtime["window_manager"] is None
+    finally:
+        bare.store.close()
