@@ -240,7 +240,6 @@ def test_a_non_text_message_is_handed_out_with_its_type(client):
     assert msg.type == "image"
 
 
-@pytest.mark.xfail(strict=True, reason="S13: an image's content is dropped")
 def test_an_image_is_handed_out_with_its_pictures_key_and_urls(client):
     """What douyin_fetch_media needs to fetch and decrypt it later; an image
     has no text."""
@@ -298,7 +297,6 @@ def test_a_held_voice_note_goes_out_with_its_text_once_the_transcript_appears(cl
     assert client._voice_waits == {}
 
 
-@pytest.mark.xfail(strict=True, reason="S13: a voice note without a transcript goes out with empty text")
 def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(client, caplog):
     """No transcript is not an empty one: the contract's text is null."""
     client._marks.advance("fan1", tracked(0))

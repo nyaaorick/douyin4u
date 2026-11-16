@@ -22,6 +22,12 @@ Three kinds of handle, in the order of how far to trust them:
    entry names the prop, how many fiber levels up from the element it is
    searched for, and a field the object must have as a string to count --
    so a prop of the same name holding something else is not mistaken for it.
+
+What a message *is* comes from those objects too, never from a bubble's
+class: Douyin's numeric ``type`` (``MESSAGE_KINDS``) and its ``content`` JSON
+(text, or an image's key and URLs, ``IMAGE_URL_LISTS``). The DOM is read for
+one thing a message object lacks: a voice note's transcript, which shows only
+under the bubble once 转文字 was clicked.
 """
 
 SELECTORS = {
@@ -37,12 +43,7 @@ SELECTORS = {
     "list_wrapper": ".messageMessageListwrapper",
     "list_scroller": ".messageMessageListlist",
     "message_box": ".messageMessageBoxmessageBox",
-    "from_me_token": "messageMessageBoxisFromMe",
-    # What a bubble holds.
-    "text_item": '[class*="MessageItemText"]',
-    "text_inner": '[class*="TextMessageTexttextInnerContent"]',
-    "image_item": '[class*="MessageItemImage"]',
-    "voice_item": '[class*="MessageItemAudio"]',
+    # A voice note's bubble: what 转文字 is asked of.
     "voice_box": '[class*="MessageItemAudioaudioBox"]',
     # The transcript under a voice note; its divider shares the prefix.
     "voice_text": '[class*="MessageItemAudiovoiceText"]:not([class*="Divider"])',
@@ -67,3 +68,13 @@ SELECTORS = {
         "message": {"prop": "message", "depth": 4, "requires": ""},
     },
 }
+
+# Douyin's numeric message type -> the word a message is handed out with
+# (measured 2026-11-16; 15, a stranger's hello card, and 1, a system tip, were
+# seen too). Any other number is "unknown", with its number kept.
+MESSAGE_KINDS = {7: "text", 17: "voice", 27: "image"}
+
+# An image message's content JSON: under ``resource_url``, its AES key
+# (``skey``, hex), the original's size (``data_size``) and, per variant, a list
+# of signed CDN URLs (seen 2026-11-16). Variant -> the list's key.
+IMAGE_URL_LISTS = {"original": "origin_url_list", "large": "large_url_list", "thumbnail": "thumb_url_list"}

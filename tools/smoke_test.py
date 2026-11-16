@@ -108,10 +108,10 @@ def _print_panel(page) -> dict:
     items = panel.get("items") or []
     print(f"  {len(items)} row(s) visible; last {_PANEL_TAIL_LIMIT}:")
     for row in items[-_PANEL_TAIL_LIMIT:]:
-        text = (row.get("text") or "")[:40]
+        text = (row.get("text") or row.get("transcript") or "")[:40]
         # self_only on one of our own messages means the fan never got it.
         self_only = " SELF-ONLY" if row.get("self_only") else ""
-        print(f"    [{row.get('index')}] {row.get('kind')} is_me={row.get('is_me')}{self_only} {text!r}")
+        print(f"    [{row.get('index')}] type={row.get('raw_type')} is_me={row.get('is_me')}{self_only} {text!r}")
     return panel
 
 

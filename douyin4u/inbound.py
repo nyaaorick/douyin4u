@@ -395,6 +395,8 @@ class InboundScanMixin:
                 created_at_ms=message.created_at_ms,
                 self_only=message.self_only,
                 callback_code=message.callback_code,
+                raw_type=message.raw_type,
+                image=message.image,
             )
             for message in new
         ]

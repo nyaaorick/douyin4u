@@ -99,6 +99,27 @@ _PRELUDE = r"""
       return null;
     }
   };
+  // What every reader of a message object needs of it: its ids, its type
+  // number, its text, and -- for a message with no text, such as an image --
+  // the content JSON itself, which Python reads (ingest.py). A missing object
+  // reads as no ids, which every caller stops at.
+  const messageFields = (msg) => {
+    const ext = (msg && msg.ext) || {};
+    const created = msg ? new Date(msg.createdAt).getTime() : NaN;
+    const text = contentText(msg);
+    return {
+      server_id: msg ? idText(msg.serverId) : '',
+      seq: msg ? longText(msg.indexInConversationV2) : '',
+      created_at_ms: Number.isFinite(created) ? created : null,
+      short_id: msg ? idText(msg.conversationShortId) : '',
+      is_me: Boolean(msg && msg.isFromMe),
+      raw_type: msg && typeof msg.type === 'number' ? msg.type : null,
+      text: text === null ? null : norm(text),
+      content: text === null && msg && typeof msg.content === 'string' ? msg.content : null,
+      self_only: Boolean(ext['s:visible']) || String(ext['visible_code'] || '') === '1',
+      callback_code: idText(ext['im_callback_status_code']),
+    };
+  };
 """
 
 
@@ -156,9 +177,8 @@ JS_READ_ROSTER = _script(r"""
 """)
 
 # Read the currently-open panel: which conversation it shows and every message
-# on it, oldest first, classified so the channel can tell a text message apart
-# from a photo or a sticker without ever constructing a DyMsg for the
-# wrong kind.
+# on it, oldest first. What each message is (text, voice, image) is its own
+# type number, never a bubble's class (ingest.py names it).
 #
 # Every row carries the real message's identity, read off the message object
 # React keeps one fiber level above the row: `serverId`, the server-assigned
@@ -193,61 +213,23 @@ JS_READ_PANEL = _script(r"""
   const activeSecUid = current ? current.toParticipantSecUserId : '';
   const activeShortId = current ? idText(current.shortId) : '';
 
-  const bubbleText = (contentEl) => {
-    let out = '';
-    const walk = (node) => {
-      if (node.nodeType === Node.TEXT_NODE) { out += node.nodeValue; return; }
-      if (node.nodeType !== Node.ELEMENT_NODE) return;
-      if (node.tagName === 'IMG') { out += node.getAttribute('alt') || ''; return; }
-      node.childNodes.forEach(walk);
-    };
-    walk(contentEl);
-    return out;
-  };
-  const textOf = (msg, el) => {
-    const own = contentText(msg);
-    if (own !== null) return own;
-    // No text in the message object: fall back to what is on screen.
-    const textEl = el.querySelector(S.text_inner);
-    return textEl ? bubbleText(textEl) : '';
-  };
   // A voice note's transcript exists only on screen, once 转文字 has been
   // clicked (JS_CONVERT_VOICE): the message's own `ai_audio_text` stays empty
-  // either way (checked live 2026-10-07).
-  const voiceTextOf = (el) => {
+  // either way (checked live 2026-10-07). '' on every other bubble.
+  const transcriptOf = (el) => {
     const textEl = el.querySelector(S.voice_text);
-    return textEl ? textEl.textContent : '';
+    return textEl ? norm(textEl.textContent) : '';
   };
 
   const boxes = Array.from(document.querySelectorAll(S.message_box))
     .map((el) => ({ el, top: el.getBoundingClientRect().top }))
     .sort((a, b) => a.top - b.top);
 
-  const items = boxes.map(({ el }, index) => {
-    const msg = fiberObject(el, 'message');
-    const isMe = msg ? Boolean(msg.isFromMe) : el.classList.contains(S.from_me_token);
-    let kind = 'unknown';
-    if (el.querySelector(S.voice_item)) kind = 'voice';
-    else if (el.querySelector(S.text_item)) kind = 'text';
-    else if (el.querySelector(S.image_item)) kind = 'image';
-    const ext = (msg && msg.ext) || {};
-    const created = msg ? new Date(msg.createdAt).getTime() : NaN;
-    let text = '';
-    if (kind === 'text') text = norm(textOf(msg, el));
-    else if (kind === 'voice') text = norm(voiceTextOf(el));
-    return {
-      index,
-      kind,
-      is_me: isMe,
-      text,
-      server_id: msg ? idText(msg.serverId) : '',
-      seq: msg ? longText(msg.indexInConversationV2) : '',
-      created_at_ms: Number.isFinite(created) ? created : null,
-      short_id: msg ? idText(msg.conversationShortId) : '',
-      self_only: Boolean(ext['s:visible']) || String(ext['visible_code'] || '') === '1',
-      callback_code: idText(ext['im_callback_status_code']),
-    };
-  });
+  const items = boxes.map(({ el }, index) => ({
+    index,
+    ...messageFields(fiberObject(el, 'message')),
+    transcript: transcriptOf(el),
+  }));
 
   // How far the list is scrolled from its newest end. The scroller is
   // rotated 180deg, so scrollTop 0 is the newest message (at the visual

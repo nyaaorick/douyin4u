@@ -102,9 +102,11 @@ def test_the_panel_reads_the_open_conversation_in_on_screen_order(fake_page):
     assert (panel["active_sec_uid"], panel["active_short_id"]) == ("MS4wfan1", "7001")
     assert (panel["header_text"], panel["scrolled_px"]) == ("小明", 0)
     items = panel["items"]
-    assert [i["kind"] for i in items] == ["text", "text", "voice", "image"]
+    assert [i["raw_type"] for i in items] == [7, 7, 17, 27]
     assert [i["is_me"] for i in items] == [False, True, False, False]
-    assert [i["text"] for i in items] == ["在吗", "我在的", "", ""]
+    assert [i["text"] for i in items] == ["在吗", "我在的", None, None]
+    assert [i["transcript"] for i in items] == ["", "", "", ""]
+    assert [bool(i["content"]) for i in items] == [False, False, True, True]
     assert [i["seq"] for i in items] == ["59", "60", "61", "62"]
     assert all(i["server_id"] and i["short_id"] == "7001" for i in items)
     assert [i["created_at_ms"] for i in items] == [T0, T0 + 1000, T0 + 2000, T0 + 3000]
@@ -116,7 +118,6 @@ def _messages(page):
     return read_panel_messages(panel["items"], panel["active_short_id"]).messages
 
 
-@pytest.mark.xfail(strict=True, reason="S13: a bubble's kind and text come from its CSS-module class")
 def test_a_renamed_text_bubble_class_keeps_the_text(fake_page):
     """F18: the kind came from a DOM class and the text was read only for a
     text bubble, so a renamed class indexed every fan message as unknown and
@@ -128,7 +129,6 @@ def test_a_renamed_text_bubble_class_keeps_the_text(fake_page):
     assert (first.kind, first.text) == ("text", "在吗")
 
 
-@pytest.mark.xfail(strict=True, reason="S13: an image's content is dropped")
 def test_an_images_key_and_urls_pass_through_the_panel_read(fake_page):
     load(fake_page)
 
@@ -170,7 +170,7 @@ def test_convert_voice_clicks_only_its_menu_item_and_the_transcript_is_read(fake
     assert run(fake_page, JS_CONVERT_VOICE, serverId=voice["server_id"]) == {"voice_convert": "clicked"}
     fake_page.wait_for_function("() => document.querySelector('.MessageItemAudiovoiceText')")
 
-    assert run(fake_page, JS_READ_PANEL)["items"][2]["text"] == "语音内容"
+    assert run(fake_page, JS_READ_PANEL)["items"][2]["transcript"] == "语音内容"
     assert run(fake_page, JS_CONVERT_VOICE, serverId=voice["server_id"]) == {"voice_convert": "already"}
     # 撤回 and 删除 share the menu; neither was ever clicked.
     assert fake_page.evaluate("() => window.__fake.log") == []

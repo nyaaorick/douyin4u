@@ -20,9 +20,10 @@ SHORT = "7000000000000000001"  # synthetic conversationShortId
 
 def _row(seq, kind="text", is_me=False, text="t", short_id=SHORT, server_id=None, created=None):
     return {
-        "kind": kind,
+        "raw_type": {"text": 7, "voice": 17, "image": 27}.get(kind),
         "is_me": is_me,
-        "text": text,
+        "text": text if kind == "text" else None,
+        "transcript": text if kind == "voice" else "",
         "server_id": server_id if server_id is not None else f"sid{seq}",
         "seq": str(seq),
         "created_at_ms": created if created is not None else 1_000_000 + seq,

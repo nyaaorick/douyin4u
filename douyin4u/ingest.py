@@ -41,8 +41,12 @@ Everything here is pure and fails closed toward *not* processing: an
 unreadable read is skipped.
 """
 
+import json
 from dataclasses import dataclass
 from typing import List, NamedTuple, Optional, Protocol, Sequence
+
+from douyin4u.dymsg import TYPE_IMAGE, TYPE_TEXT, TYPE_UNKNOWN, TYPE_VOICE, DyImage
+from douyin4u.page.selectors import IMAGE_URL_LISTS, MESSAGE_KINDS
 
 # How far from its newest end the message list may sit and still count as
 # showing it: a sub-pixel scroll offset is not the operator scrolling away.
@@ -53,6 +57,9 @@ _NEWEST_EDGE_PX = 4
 class PanelMessage:
     """One message on the open panel, identified the way Douyin identifies it.
 
+    ``kind`` is the word for Douyin's type number ``raw_type``; ``text`` the
+    message's text, a voice note's transcript, or None (an image, a note not
+    transcribed, any other type); ``image`` how to fetch an image's picture.
     ``self_only``: Douyin stored it as visible to its sender alone, so the
     other side never received it (see JS_READ_PANEL); ``callback_code`` is
     the status Douyin recorded with it. Both only mean something on the
@@ -64,9 +71,11 @@ class PanelMessage:
     created_at_ms: Optional[int]
     is_me: bool
     kind: str
-    text: str
+    text: Optional[str]
     self_only: bool = False
     callback_code: str = ""
+    raw_type: Optional[int] = None
+    image: Optional[DyImage] = None
 
 
 class PanelRead(NamedTuple):
@@ -98,6 +107,59 @@ def _parse_ms(value) -> Optional[int]:
         return None
 
 
+def image_of(content) -> Optional[DyImage]:
+    """An image message's key and URLs from its content JSON (see
+    selectors.IMAGE_URL_LISTS); None when they cannot be read. The first URL
+    of each list is taken: the rest are the same picture on other hosts."""
+    try:
+        resource = json.loads(content or "{}").get("resource_url") or {}
+        skey = str(resource.get("skey") or "")
+        urls = {}
+        for variant, key in IMAGE_URL_LISTS.items():
+            listed = resource.get(key) or []
+            if listed and isinstance(listed[0], str):
+                urls[variant] = listed[0]
+        size = resource.get("data_size")
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not skey or not urls:
+        return None
+    return DyImage(skey=skey, urls=urls, data_size=size if isinstance(size, int) else None)
+
+
+def parse_message(item: dict) -> Optional[PanelMessage]:
+    """One message as a page script reports it (the prelude's
+    ``messageFields``), or None when it lacks its ids: a bubble the server
+    has not acknowledged yet, or a page shape this code no longer reads.
+
+    What it is comes from its type number; its text from its content JSON,
+    or, for a voice note, from the transcript shown under it.
+    """
+    server_id = str(item.get("server_id") or "")
+    seq = parse_seq(item.get("seq"))
+    if not item.get("short_id") or not server_id or server_id == "0" or seq is None:
+        return None
+    raw_type = item.get("raw_type") if isinstance(item.get("raw_type"), int) else None
+    kind = MESSAGE_KINDS.get(raw_type, TYPE_UNKNOWN)
+    text = None
+    if kind == TYPE_TEXT:
+        text = str(item.get("text") or "")
+    elif kind == TYPE_VOICE:
+        text = str(item.get("transcript") or "") or None
+    return PanelMessage(
+        server_id=server_id,
+        seq=seq,
+        created_at_ms=_parse_ms(item.get("created_at_ms")),
+        is_me=bool(item.get("is_me")),
+        kind=kind,
+        text=text,
+        self_only=bool(item.get("self_only")),
+        callback_code=str(item.get("callback_code") or ""),
+        raw_type=raw_type,
+        image=image_of(item.get("content")) if kind == TYPE_IMAGE else None,
+    )
+
+
 def read_panel_messages(items: list, active_short_id: str) -> PanelRead:
     """Turn JS_READ_PANEL's rows into this conversation's messages, in order.
 
@@ -113,24 +175,14 @@ def read_panel_messages(items: list, active_short_id: str) -> PanelRead:
         short_id = str(item.get("short_id") or "")
         if short_id and short_id != active_short_id:
             return PanelRead([], complete=False, foreign=True)
-        server_id = str(item.get("server_id") or "")
-        seq = parse_seq(item.get("seq"))
-        if not short_id or not server_id or server_id == "0" or seq is None:
+        message = parse_message(item)
+        if message is None:
             complete = False
             break
-        if server_id in seen:
+        if message.server_id in seen:
             continue
-        seen.add(server_id)
-        messages.append(PanelMessage(
-            server_id=server_id,
-            seq=seq,
-            created_at_ms=_parse_ms(item.get("created_at_ms")),
-            is_me=bool(item.get("is_me")),
-            kind=str(item.get("kind") or ""),
-            text=str(item.get("text") or ""),
-            self_only=bool(item.get("self_only")),
-            callback_code=str(item.get("callback_code") or ""),
-        ))
+        seen.add(message.server_id)
+        messages.append(message)
     messages.sort(key=lambda m: m.seq)
     return PanelRead(messages, complete=complete, foreign=False)
 

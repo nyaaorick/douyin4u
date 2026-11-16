@@ -266,7 +266,7 @@ class FakeSendPage(FakePage):
         self.delivered.append(text)
         items = self.panel.setdefault("items", [])
         items.append({
-            "index": len(items), "kind": "text", "is_me": True, "text": text,
+            "index": len(items), "raw_type": 7, "is_me": True, "text": text, "transcript": "",
             "server_id": "", "seq": "", "created_at_ms": None, "short_id": SHORT,
         })
 
@@ -303,7 +303,8 @@ def msg_rows(seq, text="t", is_me=False, kind="text", short_id=SHORT, server_id=
         "created_at_ms": now_ms() if created_at_ms is None else created_at_ms,
         "short_id": short_id,
     }
-    return [{"index": 0, "kind": kind, "raw_type": RAW_TYPES.get(kind), "is_me": is_me, "text": text,
+    return [{"index": 0, "raw_type": RAW_TYPES.get(kind), "is_me": is_me,
+             "text": text if kind == "text" else None,
              "transcript": text if kind == "voice" else "", "content": content, **ids}]
 
 
