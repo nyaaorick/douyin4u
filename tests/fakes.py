@@ -18,7 +18,7 @@ from douyin4u.page.scripts import (
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
 )
-from douyin4u.tracker import PanelMessage
+from douyin4u.ingest import PanelMessage
 
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
 SHORT = "short1"

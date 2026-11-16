@@ -31,6 +31,7 @@ from douyin4u.client import (
 from douyin4u.dymsg import TYPE_TEXT, TYPE_VOICE, DyMsg
 from douyin4u.humanize import SendBudget, in_quiet_hours, parse_quiet_hours
 from douyin4u.outbound import (
+    alnum_only,
     LINE_NOT_SENT,
     LINE_SENT,
     LINE_UNCONFIRMED,
@@ -46,7 +47,6 @@ from douyin4u.outbound import (
     SendResult,
     reply_lines,
 )
-from douyin4u.tracker import alnum_only
 
 __version__ = "0.1.0"
 

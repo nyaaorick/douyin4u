@@ -31,8 +31,6 @@ from douyin4u.humanize import (
     sample_reading_ms,
     sample_thinking_pause_ms,
 )
-from douyin4u.tracker import alnum_only
-
 logger = logging.getLogger(__name__)
 
 # A send's status: 0 is delivered in full; every negative value means nothing
@@ -62,6 +60,18 @@ _CONFIRM_POLL_MS = 100
 _CONFIRM_BUDGET_MS = 2700
 
 
+def alnum_only(value: str) -> str:
+    """Keep only the characters Douyin's composer and panel reliably render
+    as text. CJK counts as alphanumeric to ``str.isalnum``, so Chinese is kept
+    in full; an emoji can render as an ``<img>`` and drop out of ``innerText``
+    (the composer does this), so it is dropped on both sides of a comparison.
+    Used wherever typed, sent, stored and on-screen text have to be matched:
+    the composer check, the echo filter, and "is this own message a reply
+    already in history".
+    """
+    return "".join(ch for ch in (value or "") if ch.isalnum())
+
+
 def reply_lines(text: str) -> list:
     """The separate messages a reply goes out as: one per non-empty line."""
     return [ln.strip() for ln in (text or "").split("\n") if ln.strip()]
@@ -71,7 +81,7 @@ def composer_holds(typed, text: str) -> bool:
     """Did ``text`` actually land in the composer?
 
     Deliberately not equality: an emoji drops out of ``innerText`` entirely
-    (see ``tracker.alnum_only``), which for a fan-facing persona is most
+    (see ``alnum_only``), which for a fan-facing persona is most
     replies. Compare only the characters the composer is known to keep as
     text, and treat an empty composer as the real failure.
     """
@@ -416,8 +426,8 @@ def own_bubble_count(chat, expected: str):
     *expected*. ``None`` when the panel could not be read at all.
 
     Counted off the raw rows rather than through ``read_panel_messages``:
-    a bubble just sent carries no ``serverId`` yet, so the tracker
-    deliberately stops before it (see tracker.py) and would never show the
+    a bubble just sent carries no ``serverId`` yet, so ingest.py
+    deliberately stops before it and would never show the
     very message this is trying to find.
     """
     read = chat.read_panel()

@@ -32,7 +32,7 @@ class DyMsg:
     """A message past its conversation's mark -- handed out exactly once.
 
     ``id`` is Douyin's own ``serverId``; ``seq`` its server-assigned position
-    in the conversation, which is what "new" is decided on (see tracker.py).
+    in the conversation, which is what "new" is decided on (see ingest.py).
     ``created_at_ms`` is the send time as the page reports it, or None.
     """
 

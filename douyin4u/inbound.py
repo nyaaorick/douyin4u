@@ -9,7 +9,7 @@ docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_behind_since``, ``_voice_waits``, ``_msg_queue`` -- and on the client's
 ``_open_conversation``, ``_note_roster`` and ``_guard``.
 
-What counts as *new* is decided in tracker.py, by message id; this module is
+What counts as *new* is decided in ingest.py, by message id; this module is
 the order of operations around it:
 
 1. The conversation already open is drained every tick, and read again
@@ -37,7 +37,7 @@ import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
-from douyin4u.tracker import messages_after, panel_is_behind, read_panel_messages
+from douyin4u.ingest import messages_after, panel_is_behind, read_panel_messages
 
 logger = logging.getLogger(__name__)
 

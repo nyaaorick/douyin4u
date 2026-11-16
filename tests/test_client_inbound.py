@@ -15,7 +15,7 @@ import pytest
 
 from douyin4u import Douyin
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
-from douyin4u.tracker import InboundMarks
+from douyin4u.marks import InboundMarks
 from fakes import FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
 
 

@@ -105,7 +105,8 @@ from douyin4u.outbound import (
     send_reply,
 )
 from douyin4u.page.chat_page import ChatPage
-from douyin4u.tracker import InboundMarks, read_panel_messages
+from douyin4u.ingest import read_panel_messages
+from douyin4u.marks import InboundMarks
 
 logger = logging.getLogger(__name__)
 
@@ -307,7 +308,7 @@ class Douyin(InboundScanMixin):
 
         # Per-fan progress: the last message handed out (by server-assigned
         # sequence) and the roster preview it was handed out at -- the whole
-        # dedup mechanism, see tracker.py. Memory-only unless the host names a
+        # dedup mechanism, see ingest.py and marks.py. Memory-only unless the host names a
         # file, so a client built in a test never touches real data.
         self._marks = InboundMarks(marks_path)
         # sec_uid -> time before which _scan_inbound will not click that

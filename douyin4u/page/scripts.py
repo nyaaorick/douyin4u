@@ -147,7 +147,7 @@ JS_READ_ROSTER = _script(r"""
       is_active: row.classList.contains(S.row_active_token),
       created_time_ms: Number.isFinite(created) ? created : null,
       // The newest message's sequence: what the open panel must be showing
-      // before a drain of it may count as complete (tracker.panel_is_behind).
+      // before a drain of it may count as complete (ingest.panel_is_behind).
       last_seq: last ? longText(last.indexInConversationV2) : '',
     });
   });
@@ -164,12 +164,12 @@ JS_READ_ROSTER = _script(r"""
 # per-conversation sequence `indexInConversationV2` (a protobuf Long, not a
 # number), `createdAt`, and `conversationShortId`. These -- not a row's
 # position -- are what tell a new message from an old one (see
-# tracker.py). They are the same ids the creator-center page exposed,
+# ingest.py). They are the same ids the creator-center page exposed,
 # so marks saved before the move stayed valid.
 #
 # The list is virtualized and reversed: DOM order is newest first. Rows are
 # put back in on-screen order (top to bottom = oldest to newest), because the
-# tracker stops at the first row without ids -- in DOM order that would be the
+# read stops at the first row without ids -- in DOM order that would be the
 # bubble still being sent, and nothing behind it would ever be read.
 #
 # `self_only` is why this page is used at all. Douyin can store a message as
@@ -269,7 +269,7 @@ JS_READ_PANEL = _script(r"""
 #
 # The list is virtualized, so while it sits scrolled up the newest messages
 # are not on the page at all and nothing new can be read (see
-# tracker.panel_is_behind). On 2026-09-21 an open thread was found
+# ingest.panel_is_behind). On 2026-09-21 an open thread was found
 # scrolled up several times, and what arrived meanwhile reached the console
 # only once someone scrolled it back by hand. Setting scrollTop is a client-side
 # change the server never sees. The scroller is rotated 180deg, so 0 is the
