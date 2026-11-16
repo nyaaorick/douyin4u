@@ -234,7 +234,6 @@ def test_a_token_that_is_not_ascii_refuses_to_start(tmp_path):
         load_settings({"DOUYIN4U_MCP_TOKEN": "tökén", "DOUYIN4U_DATA_DIR": str(tmp_path)})
 
 
-@pytest.mark.xfail(strict=True, reason="F-17: the gate passes every scope that is not http")
 def test_the_gate_passes_only_lifespan_and_closes_a_websocket(service):
     app = create_app(service, manage_lifecycle=False)
     reached, sent = [], []
@@ -259,7 +258,6 @@ def test_the_gate_passes_only_lifespan_and_closes_a_websocket(service):
     assert sent == ["websocket.close"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-21(c): the log line of an INTERNAL_ERROR lacks its trace_id")
 def test_an_internal_error_is_logged_with_the_trace_id_it_returns(service, caplog):
     from starlette.routing import Route
 

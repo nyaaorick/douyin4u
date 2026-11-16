@@ -31,7 +31,7 @@ from starlette.exceptions import HTTPException
 
 from douyin4u import __version__
 from douyin4u.service import envelope, http, tools
-from douyin4u.service.clock import now_ms
+from douyin4u.service.clock import new_id, now_ms
 from douyin4u.service.capture import Captures, grab_display
 from douyin4u.service.config import Settings
 from douyin4u.service.errors import ServiceError
@@ -238,9 +238,11 @@ class ToolCallMiddleware:
         self._service = service
         self._specs = specs
 
-    def _reject(self, tool: str, account_id: Optional[str], error: ServiceError):
+    def _reject(self, tool: str, account_id: Optional[str], error: ServiceError, log: Optional[str] = None):
         meta = envelope.meta(operation=tool, account_id=account_id, adapter=self._service.settings.adapter,
                              now_ms=self._service.clock())
+        if log:
+            logger.warning(f"[douyin4u.service] {tool}: {log} (trace {meta['trace_id']})")
         return envelope.call_result(envelope.failure(error, meta))
 
     async def __call__(self, ctx, call_next):
@@ -277,9 +279,9 @@ class ToolCallMiddleware:
             else result
         if isinstance(wire, dict) and wire.get("isError") and not wire.get("structuredContent"):
             # An SDK-made failure: never passed through as free text.
-            logger.warning(f"[douyin4u.service] {tool}: SDK failure replaced by an envelope")
             return self._reject(tool, account, ServiceError("INTERNAL_ERROR",
-                                                            "Unexpected failure; see trace_id in the service log."))
+                                                            "Unexpected failure; see trace_id in the service log."),
+                                log="SDK failure replaced by an envelope")
         return result
 
 
@@ -355,6 +357,7 @@ def create_app(service: Service, extra_routes=(), *, manage_lifecycle: bool = Tr
                 service.stop()
 
     def http_error(request, exc):
+        trace_id = None
         if isinstance(exc, ServiceError):
             error, status = exc, None
         elif isinstance(exc, HTTPException) and exc.status_code == 404:
@@ -363,13 +366,14 @@ def create_app(service: Service, extra_routes=(), *, manage_lifecycle: bool = Tr
             error, status = ServiceError("INVALID_ARGUMENT", "Method not allowed.",
                                          details={"reason": "method_not_allowed"}), 405
         else:
-            logger.exception(f"[douyin4u.service] unhandled error on {request.url.path}")
+            trace_id = new_id("trc", service.clock())
+            logger.exception(f"[douyin4u.service] unhandled error on {request.url.path} (trace {trace_id})")
             error, status = ServiceError("INTERNAL_ERROR", "Unexpected failure; see trace_id in the service log."), 500
         route = request.scope.get("route")
         template = getattr(route, "path", None) or http.route_template(request.url.path)
         return http.error_response(error, operation=f"{request.method} {template}", adapter=settings.adapter,
                                    now_ms=service.clock(), account_id=request.path_params.get("account_id"),
-                                   status=status)
+                                   status=status, trace_id=trace_id)
 
     starlette = Starlette(
         routes=http.health_routes(service) + http.media_routes(service) + http.capture_routes(service)

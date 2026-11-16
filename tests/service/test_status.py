@@ -158,7 +158,6 @@ def test_page_history_records_transitions_once_each(tmp_path):
         ("ready", NOW - 3000), ("logged_out", NOW - 1000)]
 
 
-@pytest.mark.xfail(strict=True, reason="F-21(a): a page-history write that fails is dropped silently")
 def test_a_page_history_write_that_fails_is_logged(tmp_path, caplog):
     store = Store(str(tmp_path / "i.sqlite3"))
     monitor = PageMonitor(store, clock=lambda: NOW)

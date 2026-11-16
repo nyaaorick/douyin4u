@@ -19,11 +19,14 @@ Two rules shape it beyond the table:
   states turn ``failed`` after 60 s rather than waiting forever.
 """
 
+import logging
 import threading
 from typing import Callable, NamedTuple, Optional
 
 from douyin4u.service.clock import ms_to_timestamp
 from douyin4u.service.port import PageStatus
+
+logger = logging.getLogger(__name__)
 
 # The page thread re-checks a blocked page every 30 s and a ready one every
 # few seconds; three blocked ticks without a check is not a slow tick.
@@ -118,7 +121,7 @@ class PageMonitor:
             # The history is evidence, not the index: losing one row must not
             # stop the page thread. A store that cannot be written shows up
             # on the next message write, which does stop it.
-            pass
+            logger.exception(f"[douyin4u.status] a page history write failed ({state})")
 
     def page_since(self) -> int:
         with self._lock:

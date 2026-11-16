@@ -76,8 +76,9 @@ def token_matches(credential: Optional[str], token: str) -> bool:
 
 def error_response(error: ServiceError, *, operation: str, adapter: str, now_ms: int,
                    account_id: Optional[str] = None, status: Optional[int] = None,
-                   headers: Optional[dict] = None) -> JSONResponse:
-    meta = envelope.meta(operation=operation, account_id=account_id, adapter=adapter, now_ms=now_ms)
+                   headers: Optional[dict] = None, trace_id: Optional[str] = None) -> JSONResponse:
+    meta = envelope.meta(operation=operation, account_id=account_id, adapter=adapter, now_ms=now_ms,
+                         trace_id=trace_id)
     return JSONResponse(envelope.failure(error, meta), status_code=status or http_status_for(error.code),
                         headers={**NO_STORE, **(headers or {})})
 
@@ -94,8 +95,14 @@ class BearerAuth:
         self._clock = clock
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("path") in PUBLIC_PATHS:
+        # Only lifespan passes untouched. Nothing here serves a WebSocket; one
+        # added later must not be reachable without the token.
+        if scope["type"] == "lifespan" or (scope["type"] == "http" and scope.get("path") in PUBLIC_PATHS):
             await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
             return
         if not token_matches(extract_bearer(scope.get("headers") or []), self._token):
             response = error_response(
