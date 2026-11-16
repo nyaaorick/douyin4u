@@ -13,6 +13,7 @@ import json
 
 import pytest
 
+from douyin4u import Douyin
 from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
@@ -195,6 +196,41 @@ def test_a_challenge_or_a_login_screen_is_seen(fake_page, cover, field):
     fake_page.evaluate("c => window.__fake.cover(c)", cover)
 
     assert run(fake_page, JS_DETECT_STATE)[field] is True
+
+
+@pytest.mark.xfail(strict=True, reason="red: the page-state script does not count rows read")
+def test_the_page_state_counts_rows_found_and_rows_read(fake_page):
+    load(fake_page)
+    healthy = run(fake_page, JS_DETECT_STATE)
+    load(fake_page, conversationProp="conversationModel")
+    renamed = run(fake_page, JS_DETECT_STATE)
+
+    assert (healthy["rows_found"], healthy["rows_parsed"]) == (3, 3)
+    assert (renamed["rows_found"], renamed["rows_parsed"]) == (3, 0)
+
+
+@pytest.mark.xfail(strict=True, reason="red: nothing probes what is on top of the chat")
+def test_a_modal_of_unknown_markup_over_the_chat_reads_as_covered(fake_page):
+    load(fake_page)
+    assert run(fake_page, JS_DETECT_STATE)["covered"] is False
+
+    fake_page.evaluate("() => window.__fake.cover('')")
+
+    assert run(fake_page, JS_DETECT_STATE)["covered"] is True
+
+
+@pytest.mark.xfail(strict=True, reason="red: a renamed fiber prop leaves the client ready")
+def test_a_renamed_fiber_prop_is_not_ready_for_the_client(fake_page, fake_site):
+    """The plan's red test for F04, on the real script: the conversation
+    prop renamed by a front-end deploy."""
+    dy = Douyin(chat_url=f"{fake_site}/chat")
+    dy._page = fake_page
+    load(fake_page)
+    assert dy._detect_page_state() == "ready"
+
+    load(fake_page, conversationProp="conversationModel")
+
+    assert dy._detect_page_state() == "chat_not_rendered"
 
 
 def test_a_page_with_no_roster_and_no_composer_is_not_chat_ready(fake_page):

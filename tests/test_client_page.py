@@ -100,6 +100,35 @@ def test_a_loaded_chat_page_without_its_chat_ui_is_named_as_such(client):
     assert client._detect_page_state() == "chat_not_rendered"
 
 
+@pytest.mark.xfail(strict=True, reason="red: rows found and none read still reads as ready")
+def test_rows_on_the_page_with_none_readable_are_never_ready(client):
+    """The page changed under the selectors (a renamed fiber prop): the roster
+    is on screen and nothing in it can be read. Reporting ready there is how
+    the client went deaf with every status saying all was well."""
+    client._page = FakePage(state=_state(chat_ready=True, rows_found=3, rows_parsed=0))
+
+    assert client._detect_page_state() == "chat_not_rendered"
+    assert "none readable" in client._page_detail
+
+
+def test_a_roster_with_some_rows_unreadable_is_still_ready(client):
+    """A row that is not a one-to-one conversation (an entry of some other
+    kind) is skipped by the roster read; the page is still usable."""
+    client._page = FakePage(state=_state(chat_ready=True, rows_found=3, rows_parsed=2))
+
+    assert client._detect_page_state() == "ready"
+
+
+@pytest.mark.xfail(strict=True, reason="red: a covered chat still reads as ready")
+def test_a_chat_with_something_over_it_is_not_ready(client):
+    """The main site's login dialog is a modal over the chat page (measured
+    2026-11-16), so the chat under it renders and its markers are unknown."""
+    client._page = FakePage(state=_state(chat_ready=True, rows_found=3, rows_parsed=3, covered=True))
+
+    assert client._detect_page_state() == "chat_not_rendered"
+    assert "covers" in client._page_detail
+
+
 def test_a_failed_state_read_is_page_unreadable_and_keeps_the_error(client):
     client._page = FakePage(state_raises=True)
 
