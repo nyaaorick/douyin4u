@@ -289,6 +289,29 @@ class FakeSendPage(FakePage):
         return super().evaluate(js, *args, **kwargs)
 
 
+class RecordingSink:
+    """A host's sink, in memory: what it was given, and the positions it keeps."""
+
+    def __init__(self, positions=None, fail=False):
+        self.positions = dict(positions or {})
+        self.fail = fail
+        self.calls = []
+
+    def position(self, sec_uid):
+        return self.positions.get(sec_uid)
+
+    def on_roster(self, contacts):
+        self.calls.append(("roster", [c["sec_uid"] for c in contacts]))
+        if self.fail == "roster":
+            raise RuntimeError("the index cannot be written")
+
+    def on_messages(self, sec_uid, messages, position):
+        self.calls.append(("messages", sec_uid, [m.id for m in messages], position))
+        if self.fail == "messages":
+            raise RuntimeError("the index cannot be written")
+        self.positions[sec_uid] = position
+
+
 # ------------------------------------------------------------------ builders
 def row(sec_uid, last_seq=None, last_text="t", last_kind="text", last_is_me=False, last_at_ms=None, **kw):
     """One roster row as JS_READ_ROSTER reports it. With *last_seq*, the row
