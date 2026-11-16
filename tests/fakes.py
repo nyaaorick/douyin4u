@@ -217,16 +217,21 @@ class FakeSendPage(FakePage):
     clears the box without delivering anything, which is the case an
     empty-composer check alone cannot tell from success; ``"keep"`` leaves the
     text sitting there, the case of a send the page refused.
+
+    ``ack=True`` gives a delivered bubble its ids at once (the next sequence),
+    as the server does a moment later; by default it keeps none, like a
+    bubble still sending.
     """
 
     def __init__(self, *args, focus_after_click=True, steal_focus_after=None,
-                 enter_behaviour="send", **kwargs):
+                 enter_behaviour="send", ack=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.composer = ""
         self.focused = False
         self.focus_after_click = focus_after_click
         self.steal_focus_after = steal_focus_after
         self.enter_behaviour = enter_behaviour
+        self.ack = ack
         self.typed = []
         self.delivered = []
         self.keyboard = _FakeKeyboard(self)
@@ -265,10 +270,17 @@ class FakeSendPage(FakePage):
         """Put *text* on the panel as one of the account's own bubbles."""
         self.delivered.append(text)
         items = self.panel.setdefault("items", [])
+        seq = self.next_seq() if self.ack else None
         items.append({
             "index": len(items), "raw_type": 7, "is_me": True, "text": text, "transcript": "",
-            "server_id": "", "seq": "", "created_at_ms": None, "short_id": SHORT,
+            "server_id": f"own{seq}" if self.ack else "", "seq": str(seq) if self.ack else "",
+            "created_at_ms": now_ms() if self.ack else None, "short_id": SHORT,
         })
+
+    def next_seq(self):
+        """The sequence the next message on the panel gets."""
+        seqs = [int(i["seq"]) for i in self.panel.get("items", []) if str(i.get("seq") or "").isdigit()]
+        return max(seqs, default=0) + 1
 
     def evaluate(self, js, *args, **kwargs):
         if js is JS_COMPOSER_STATE:
