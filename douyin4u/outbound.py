@@ -52,13 +52,14 @@ STATUS_TIMEOUT = -3
 STATUS_EMPTY = -4
 STATUS_CANCELLED = -5
 
-# After Enter, how long to wait before looking a second time for the bubble
-# that should now be on the panel. One re-check only: the first look happens
-# after _POST_ENTER_SETTLE_MS already, and a bubble that has not rendered by
-# then is far more likely to be a send that did not happen than a slow paint.
-_SEND_CONFIRM_RETRY_MS = 1200
-# How long Douyin is given to clear the composer and paint the new bubble.
-_POST_ENTER_SETTLE_MS = 1500
+# After Enter, the panel is polled for the line's own new bubble this often,
+# and for this long at most. The line is confirmed the moment the bubble
+# shows, so the wait is the time until it does, not a fixed one (the same
+# 2.7 s budget the old fixed 1.5 s + 1.2 s added up to). A bubble that has not
+# shown by then is far more likely a send that did not happen than a slow
+# paint. Enter-to-bubble on the live page is not measured yet.
+_CONFIRM_POLL_MS = 100
+_CONFIRM_BUDGET_MS = 2700
 
 
 def reply_lines(text: str) -> list:
@@ -407,28 +408,7 @@ def send_line(chat, text: str, before_enter=None, guard=None) -> LineOutcome:
         logger.error(f"[Douyin4u] Enter key press failed: {e}")
         # Whether the key reached the page is not known.
         return LineOutcome(text, LINE_UNCONFIRMED, REASON_ENTER_FAILED, entered=True)
-    chat.wait(_POST_ENTER_SETTLE_MS)
-
-    after = chat.composer_state()
-    # An unreadable composer is not taken as "kept the line": the panel below
-    # is asked instead.
-    if after.ok and after.value.get("text"):
-        # Enter did not clear the composer, so something blocked the send
-        # (length cap, rate limit, content filter). There is nothing else
-        # to press: this page has no send button (probed 2026-09-21), and
-        # pressing Enter again would only repeat whatever the page refused.
-        logger.error(f"[Douyin4u] line was not sent (composer still holds text): {text[:40]!r}")
-        clear_composer(chat)
-        return not_sent(REASON_REFUSED, entered=True)
-
-    unconfirmed = confirm_sent(chat, expected, baseline)
-    if unconfirmed:
-        logger.error(
-            f"[Douyin4u] no bubble of this line confirmed it ({unconfirmed}), so whether "
-            f"it reached the fan is not known: {text[:40]!r}"
-        )
-        return LineOutcome(text, LINE_UNCONFIRMED, unconfirmed, entered=True)
-    return LineOutcome(text, LINE_SENT, entered=True)
+    return confirm_sent(chat, text, expected, baseline)
 
 
 def own_bubble_count(chat, expected: str):
@@ -450,32 +430,51 @@ def own_bubble_count(chat, expected: str):
     )
 
 
-def confirm_sent(chat, expected: str, baseline) -> str:
-    """Did a new bubble of our own appear for this line? ``""`` when one
-    did, else why the line stays unconfirmed.
+def confirm_sent(chat, text: str, expected: str, baseline) -> LineOutcome:
+    """After Enter: what the page says became of the line.
 
-    An empty composer is not proof of a send, and treating it as one is
-    how replies a fan never received came to read as delivered
-    (2026-09-17). See the module docstring.
+    The panel is polled until a new bubble of the account's own reads as the
+    line (sent), for ``_CONFIRM_BUDGET_MS`` at most. An empty composer is not
+    proof of a send, and treating it as one is how replies a fan never
+    received came to read as delivered (2026-09-17). See the module
+    docstring.
 
-    Fails closed: a line nothing can confirm -- an emoji-only line, whose
-    text the comparison drops entirely, or a panel that cannot be read -- is
-    unconfirmed, never sent. A caller can act on "unconfirmed" (look at the
-    conversation, stand down); a "sent" that was a guess it cannot.
+    Without a bubble: a composer that still holds the line was refused by
+    the page (not sent: there is no send button to fall back on, probed
+    2026-09-21, and pressing Enter again would only repeat whatever the page
+    refused); otherwise the line is unconfirmed. Fails closed: a line nothing
+    can confirm -- an emoji-only line, whose text the comparison drops
+    entirely, or a panel that cannot be read -- is unconfirmed, never sent. A
+    caller can act on "unconfirmed" (look at the conversation, stand down); a
+    "sent" that was a guess it cannot.
     """
-    if not expected:
-        return REASON_UNCONFIRMABLE
-
-    def bubble_appeared():
+    def settled():
+        if not expected:
+            # No bubble can be matched: only the composer emptying is waited for.
+            state = chat.composer_state()
+            return state.ok and not state.value.get("text")
         count = own_bubble_count(chat, expected)
         # The reason is truthy, so an unreadable panel ends the wait at once.
         return REASON_PANEL_UNREADABLE if count is None else count > baseline
 
-    # Looked at once now and once more after the retry wait.
-    answer = chat.wait_until(bubble_appeared, _SEND_CONFIRM_RETRY_MS, _SEND_CONFIRM_RETRY_MS)
-    if answer is True:
-        return ""
-    return answer or REASON_CONFIRM_TIMEOUT
+    answer = chat.wait_until(settled, _CONFIRM_BUDGET_MS, _CONFIRM_POLL_MS)
+    if answer is True and expected:
+        return LineOutcome(text, LINE_SENT, entered=True)
+
+    after = chat.composer_state()
+    # An unreadable composer is not taken as "kept the line".
+    if after.ok and after.value.get("text"):
+        # Something blocked the send: a length cap, a rate limit, a filter.
+        logger.error(f"[Douyin4u] line was not sent (composer still holds text): {text[:40]!r}")
+        clear_composer(chat)
+        return LineOutcome(text, LINE_NOT_SENT, REASON_REFUSED, entered=True)
+    reason = REASON_UNCONFIRMABLE if not expected else (
+        answer if answer == REASON_PANEL_UNREADABLE else REASON_CONFIRM_TIMEOUT)
+    logger.error(
+        f"[Douyin4u] no bubble of this line confirmed it ({reason}), so whether "
+        f"it reached the fan is not known: {text[:40]!r}"
+    )
+    return LineOutcome(text, LINE_UNCONFIRMED, reason, entered=True)
 
 
 def type_like_a_person(chat, text: str):

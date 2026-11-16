@@ -430,7 +430,6 @@ def _waits_after_enter(page):
     return marks
 
 
-@pytest.mark.xfail(strict=True, reason="S10: a fixed 1.5 s follows every Enter")
 def test_a_line_whose_bubble_shows_at_once_waits_for_nothing_after_enter(client):
     """The wait after Enter is the time until the bubble shows, not a fixed
     1.5 s: half of a one-line reply, 15 s of a ten-line one."""
@@ -442,7 +441,6 @@ def test_a_line_whose_bubble_shows_at_once_waits_for_nothing_after_enter(client)
     assert page.waits[marks[0]:] == []
 
 
-@pytest.mark.xfail(strict=True, reason="S10: the bubble is looked for twice, 1.5 s and 2.7 s after Enter")
 def test_a_line_with_no_bubble_is_polled_for_in_short_steps_up_to_2_7_s(client):
     page = FakeSendPage(enter_behaviour="empty_only")
     marks = _waits_after_enter(page)
