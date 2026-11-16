@@ -95,6 +95,7 @@ from douyin4u.outbound import (
     STATUS_FAILED,
     STATUS_NOT_RUNNING,
     STATUS_TIMEOUT,
+    STATUS_CANCELLED,
     LineOutcome,
     SendReport,
     SendResult,
@@ -174,14 +175,20 @@ _SEND_WAIT_SLICE_SECONDS = 0.5
 SentListener = Callable[[str, str], None]
 
 
-class _SendCommand:
-    """One ``send_text`` request, crossing from the caller's thread to the page's.
+class SendHandle:
+    """One submitted send, crossing from the caller's thread to the page's.
+
+    What a caller holds after ``submit_text``: ``started`` once the page
+    thread has taken it (keys may already be pressed), ``done`` once it has
+    a ``result``, ``wait(timeout)`` to block for that, and ``cancel()`` to
+    withdraw it before it starts.
 
     ``pending`` -> ``started`` is claimed by the page thread and ``pending``
-    -> ``cancelled`` by a caller that stopped waiting; the lock makes those two
-    exclusive. That is what lets a timed-out send be withdrawn for certain
-    rather than "maybe still sent later", which is what the old unguarded
-    queue could only warn about.
+    -> ``cancelled`` by the caller; the lock makes those two exclusive. That
+    is what lets a send be withdrawn for certain rather than "maybe still
+    sent later", which is what the old unguarded queue could only warn
+    about. A send that has started is never cut short: half a reply would
+    stay on the fan's screen and the rest in the composer.
     """
 
     def __init__(self, receiver: str, text: str, total: int, before_enter=None):
@@ -189,28 +196,50 @@ class _SendCommand:
         self.text = text
         self.total = total
         self.before_enter = before_enter
-        self.result = None
-        self.done = threading.Event()
+        self.result: Optional[SendResult] = None
+        self._done = threading.Event()
         self._state = "pending"
         self._lock = threading.Lock()
 
-    def claim(self) -> bool:
+    @property
+    def started(self) -> bool:
+        """The page thread has taken it; it can no longer be cancelled."""
+        return self._state == "started"
+
+    @property
+    def done(self) -> bool:
+        return self._done.is_set()
+
+    def wait(self, timeout: Optional[float] = None) -> Optional[SendResult]:
+        """The result, once there is one within *timeout* seconds; else None."""
+        self._done.wait(timeout)
+        return self.result
+
+    def cancel(self) -> bool:
+        """Withdraw it if it has not started: True, and ``result`` is
+        ``STATUS_CANCELLED``. False once the page thread has it."""
+        return self._withdraw(STATUS_CANCELLED)
+
+    # Below: the client's side.
+    def _withdraw(self, status: int) -> bool:
+        with self._lock:
+            if self._state != "pending":
+                return False
+            self._state = "cancelled"
+        # The status says it all: nothing was pressed, and nothing will be.
+        self._finish(SendResult(status, 0, self.total))
+        return True
+
+    def _claim(self) -> bool:
         with self._lock:
             if self._state != "pending":
                 return False
             self._state = "started"
             return True
 
-    def cancel(self) -> bool:
-        with self._lock:
-            if self._state != "pending":
-                return False
-            self._state = "cancelled"
-            return True
-
-    def finish(self, result: SendResult) -> None:
+    def _finish(self, result: SendResult) -> None:
         self.result = result
-        self.done.set()
+        self._done.set()
 
 
 def _sync_playwright():
@@ -401,20 +430,20 @@ class Douyin(InboundScanMixin):
         if callback not in self._sent_listeners:
             self._sent_listeners.append(callback)
 
-    def send_text(self, msg: str, receiver: str, timeout: Optional[float] = None, *,
-                  before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendResult:
-        """Type *msg* into *receiver*'s conversation, one message per line.
+    def submit_text(self, msg: str, receiver: str, *,
+                    before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendHandle:
+        """Queue *msg* for *receiver*'s conversation and return at once.
 
-        Safe from any thread: the typing happens on the page thread, humanized
-        like every other keystroke this client makes, and this call waits for
-        the outcome. No quota or quiet-hours rule is applied here -- which
-        sends are autonomous is the host's knowledge, not this client's (see
-        ``humanize.SendBudget``).
+        The send runs on the page thread like every other: one message per
+        line, typed with humanized timing, each line confirmed on the page.
+        The ``SendHandle`` says when it started and how it ended, and can
+        withdraw it until it starts. Safe from any thread. No quota or
+        quiet-hours rule is applied here -- which sends are autonomous is the
+        host's knowledge, not this client's.
 
-        After ``timeout`` seconds a send that has not started is withdrawn
-        (``STATUS_TIMEOUT``: nothing went out, and nothing will). One that is
-        already typing is waited out instead: cutting it off would leave half
-        a reply on the fan's screen and a composer full of the rest.
+        An empty message or receiver (``STATUS_EMPTY``) and a client that is
+        not running (``STATUS_NOT_RUNNING``) come back as a handle that is
+        already done.
 
         ``before_enter(receiver, index, line)`` runs on the page thread right
         before each line's Enter: the last moment a caller can record that
@@ -425,35 +454,46 @@ class Douyin(InboundScanMixin):
         """
         receiver = (receiver or "").strip()
         total = len(reply_lines(msg))
+        handle = SendHandle(receiver, msg, total, before_enter)
         if not receiver or not total:
-            return SendResult(STATUS_EMPTY, 0, total)
-        if not self._running:
-            return SendResult(STATUS_NOT_RUNNING, 0, total)
+            handle._withdraw(STATUS_EMPTY)
+        elif not self._running:
+            handle._withdraw(STATUS_NOT_RUNNING)
+        else:
+            self._commands.put(handle)
+        return handle
 
-        command = _SendCommand(receiver, msg, total, before_enter)
-        self._commands.put(command)
+    def send_text(self, msg: str, receiver: str, timeout: Optional[float] = None, *,
+                  before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendResult:
+        """``submit_text``, then wait for the outcome.
+
+        After ``timeout`` seconds a send that has not started is withdrawn
+        (``STATUS_TIMEOUT``: nothing went out, and nothing will). One that is
+        already typing is waited out instead: cutting it off would leave half
+        a reply on the fan's screen and a composer full of the rest.
+        """
+        handle = self.submit_text(msg, receiver, before_enter=before_enter)
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             slice_seconds = _SEND_WAIT_SLICE_SECONDS
             if deadline is not None:
                 slice_seconds = max(0.0, min(slice_seconds, deadline - time.monotonic()))
-            if command.done.wait(slice_seconds):
-                return command.result
-            # A page thread that stopped after the check above never runs
-            # this command, and nothing else would ever answer it.
-            if not self._running and command.cancel():
-                return SendResult(STATUS_NOT_RUNNING, 0, total)
+            if handle.wait(slice_seconds) is not None:
+                return handle.result
+            # A page thread that stopped after the check in submit_text never
+            # runs this send, and nothing else would ever answer it.
+            if not self._running and handle._withdraw(STATUS_NOT_RUNNING):
+                return handle.result
             if deadline is not None and time.monotonic() >= deadline:
                 break
-        if command.cancel():
+        if handle._withdraw(STATUS_TIMEOUT):
             logger.warning(
-                f"[Douyin4u] send to {receiver} withdrawn after {timeout:.0f}s waiting for the "
-                "page -- it may be logged out or challenged; nothing was sent"
+                f"[Douyin4u] send to {handle.receiver} withdrawn after {timeout:.0f}s waiting for "
+                "the page -- it may be logged out or challenged; nothing was sent"
             )
-            return SendResult(STATUS_TIMEOUT, 0, total)
-        # Already typing: the page thread finishes every command it claims.
-        command.done.wait()
-        return command.result
+            return handle.result
+        # Already typing: the page thread finishes every send it takes.
+        return handle.wait()
 
     def cleanup(self) -> None:
         """Ask the page thread to stop. Deliberately touches nothing else.
@@ -675,7 +715,7 @@ class Douyin(InboundScanMixin):
                 command = self._commands.get_nowait()
             except queue.Empty:
                 return
-            if not command.claim():
+            if not command._claim():
                 continue  # withdrawn by a caller that stopped waiting
             result = SendResult(STATUS_FAILED, 0, command.total)
             try:
@@ -683,7 +723,7 @@ class Douyin(InboundScanMixin):
             except Exception as e:
                 logger.error(f"[Douyin4u] send to {command.receiver} failed: {e}")
             finally:
-                command.finish(result)
+                command._finish(result)
 
     def _send_now(self, sec_uid: str, text: str, before_enter=None) -> SendReport:
         """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""
@@ -727,8 +767,8 @@ class Douyin(InboundScanMixin):
                 command = self._commands.get_nowait()
             except queue.Empty:
                 return
-            if command.claim():
-                command.finish(SendResult(STATUS_NOT_RUNNING, 0, command.total))
+            if command._claim():
+                command._finish(SendResult(STATUS_NOT_RUNNING, 0, command.total))
 
     def _notify_sent(self, sec_uid: str, line: str):
         for callback in list(self._sent_listeners):

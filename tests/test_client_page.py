@@ -20,8 +20,8 @@ from douyin4u.browser import cdp_port_open
 from douyin4u.client import (
     _RETURN_RETRY_SECONDS,
     _WRONG_PAGE_GRACE_SECONDS,
+    SendHandle,
     _on_chat_page,
-    _SendCommand,
 )
 from fakes import CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, reported, tracked
 
@@ -33,7 +33,7 @@ def _state(**kw):
 
 
 def _queue_send(client):
-    command = _SendCommand("fan1", "你好", 1)
+    command = SendHandle("fan1", "你好", 1)
     client._commands.put(command)
     return command
 

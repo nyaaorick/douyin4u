@@ -46,8 +46,11 @@ STATUS_PARTIAL = 1
 STATUS_UNCONFIRMED = 2
 STATUS_FAILED = -1
 STATUS_NOT_RUNNING = -2
+# Withdrawn before it started because its caller's timeout ran out, or
+# cancelled by its caller: either way no key was pressed and none will be.
 STATUS_TIMEOUT = -3
 STATUS_EMPTY = -4
+STATUS_CANCELLED = -5
 
 # After Enter, how long to wait before looking a second time for the bubble
 # that should now be on the panel. One re-check only: the first look happens
