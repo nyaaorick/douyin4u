@@ -545,6 +545,74 @@ def test_a_client_that_is_not_receiving_never_scans():
     dy._tick()
 
 
+# ----------------------------------------------------- roster first (S15b)
+def _hours_open(dy):
+    """Inside the creator's active hours, whatever the clock says."""
+    dy._active_hours = (0, 1439)
+    dy._local_minutes = lambda: 600
+
+
+@pytest.mark.xfail(strict=True, reason="S15b: every changed conversation costs a click")
+def test_a_single_new_message_is_read_from_the_roster_without_opening_its_conversation(client):
+    """Q4, the plan's measure: clicks per single inbound message 1 -> 0. The
+    roster's newest message is the fan's position plus one, so nothing sits
+    before it (measured: the number rises by exactly 1 per message)."""
+    client._marks.advance("fan2", tracked(60))
+    client._page = FakePage(roster=[row("fan1", index=0, is_active=True),
+                                    row("fan2", index=1, last_seq=61, last_text="在吗", nickname="小红")])
+    clicks = []
+    client._open_conversation = lambda index, sec_uid: clicks.append(sec_uid) or True
+    _hours_open(client)
+
+    client._scan_inbound()
+
+    assert clicks == []
+    (msg,) = [m for m in drained(client) if m.peer == "fan2"]
+    assert (msg.id, msg.seq, msg.content, msg.peer_nickname) == ("fan2-61", 61, "在吗", "小红")
+    assert client._marks.seq("fan2") == 61
+
+
+@pytest.mark.xfail(strict=True, reason="S15b: waiting conversations are opened in the roster's order")
+def test_the_conversation_waiting_longest_is_opened_first(client):
+    """F29: the roster lists the newest first, so the first writer was read last."""
+    client._marks.advance("fan1", tracked(10))
+    client._marks.advance("fan2", tracked(10))
+    roster = [row("fan1", index=0, last_seq=15, last_at_ms=2_000),
+              row("fan2", index=1, last_seq=15, last_at_ms=1_000)]
+
+    assert client._pick_candidate(roster, skip_sec_uid=None)["sec_uid"] == "fan2"
+
+
+@pytest.mark.xfail(strict=True, reason="S15b: the 60 s cooldown follows a good read too")
+def test_a_conversation_read_successfully_is_not_held_off_from_its_next_open(client):
+    """F07: the cooldown is a backoff after a failure. After a good read the
+    position already says what was read, and a fan who writes again 10 s
+    later was made to wait out the rest of a minute."""
+    client._marks.advance("fan2", tracked(10))
+    client._page = FakePage(roster=[row("fan1", index=0, is_active=True), row("fan2", index=1, last_seq=15)],
+                            panel=panel(*[msg_rows(seq) for seq in range(10, 16)]), active_sec_uid="fan2")
+    client._open_conversation = lambda index, sec_uid: True
+    _hours_open(client)
+
+    client._scan_inbound()
+
+    assert client._marks.seq("fan2") == 15
+    assert "fan2" not in client._reopen_after
+
+
+@pytest.mark.xfail(strict=True, reason="S15b: a panel whose window starts past the position is read anyway")
+def test_nothing_is_indexed_past_messages_the_panel_does_not_show(client):
+    """Never index past a gap: with #61..#69 off screen, handing out #70 and
+    moving the position there would lose them for good."""
+    client._marks.advance("fan1", tracked(60))
+    client._page = FakePage(panel=panel(msg_rows(70), msg_rows(71)))
+
+    out, trusted = drain(client)
+
+    assert (out, trusted) == ([], False)
+    assert client._marks.seq("fan1") == 60
+
+
 # --------------------------------------------------------- candidate picking
 def test_pick_candidate_skips_group_chats(client):
     roster = [row("fan1", is_group=True, preview_text="hi", is_from_me=False)]

@@ -290,9 +290,15 @@ class FakeSendPage(FakePage):
 
 
 # ------------------------------------------------------------------ builders
-def row(sec_uid, **kw):
-    """One roster row as JS_READ_ROSTER reports it."""
+def row(sec_uid, last_seq=None, last_text="t", last_kind="text", last_is_me=False, last_at_ms=None, **kw):
+    """One roster row as JS_READ_ROSTER reports it. With *last_seq*, the row
+    carries its newest message (``last``) the way a panel row carries one."""
     out = {"sec_uid": sec_uid, "is_group": False, "is_stranger": False, "nickname": "n"}
+    if last_seq is not None:
+        out["last_seq"] = str(last_seq)
+        if str(last_seq):
+            (out["last"],) = msg_rows(int(last_seq), last_text, is_me=last_is_me, kind=last_kind,
+                                      server_id=f"{sec_uid}-{last_seq}", created_at_ms=last_at_ms)
     out.update(kw)
     return out
 
