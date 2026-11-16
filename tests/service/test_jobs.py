@@ -679,6 +679,29 @@ def test_a_send_handed_back_unstarted_is_not_handed_again_in_a_hot_loop(service,
     assert len(channel.submitted) <= 4  # backs off like an idle tick, not 10 hand-offs a second
 
 
+@pytest.mark.xfail(strict=True, reason="F-05: a suspended send is handed over again at once")
+def test_a_suspended_send_is_not_handed_again_while_the_snapshot_still_says_ready(service, channel):
+    # The page thread saw the login dialog; page_status() has not caught up yet.
+    play_with(channel, lines_outcome(1, ("not_sent", "suspended")))
+    job = submit(service, "a")["job"]
+    time.sleep(1.0)
+    assert service.store.job(job["job_id"])["state"] in ("queued", "running")
+    assert len(channel.submitted) == 1
+    assert len(service.store.job_events(job["job_id"])) <= 5
+
+
+@pytest.mark.xfail(strict=True, reason="F-05: a submit that raises is tried again 5 times a second")
+def test_a_submit_that_raises_is_not_tried_again_in_a_hot_loop(service, channel):
+    def refuse(handle):
+        raise RuntimeError("the page side is not taking sends")
+
+    channel.on_submit = refuse
+    job = submit(service, "a")["job"]
+    time.sleep(1.0)
+    assert service.store.job(job["job_id"])["state"] == "queued"
+    assert len(channel.submitted) <= 2
+
+
 def test_a_page_thread_that_dies_mid_send_does_not_wedge_the_executor(service, channel, monkeypatch):
     from douyin4u.service import jobs as jobs_module
 
