@@ -1,0 +1,79 @@
+# douyin4u: Google Chrome on an X display in a container presented as a Chinese UOS desktop, with noVNC so a person
+# can see and use that browser (the QR login, a slider challenge).
+#
+# Build the image first; there is deliberately no `build:` section, so Compose cannot bypass docker/lock.env:
+#     docker/build.sh                       # linux/amd64 -> douyin4u:dev
+# Then, with the noVNC password in a file outside the repository (at least 8 characters; VNC uses the first 8):
+#     DOUYIN4U_VNC_PASSWORD_FILE=$HOME/.config/douyin4u/vnc_password docker compose up -d
+#
+# Human access: noVNC is published on the host's loopback only. From your own machine:
+#     ssh -N -L 6080:127.0.0.1:6080 <server>
+# then open http://127.0.0.1:6080/vnc.html and enter the password. Chrome's debug port is never published: it
+# listens on the container's own 127.0.0.1.
+#
+# Before the account logs in for the first time, read what a page sees (tests/container runs the same check):
+#     docker compose exec --user 1000 douyin4u python3 /usr/local/lib/douyin4u/fingerprint.py
+#
+# Host-side settings (shell environment or a .env file next to this one):
+#     DOUYIN4U_VNC_PASSWORD_FILE  the noVNC password file (required; Compose refuses to start without it)
+#     DOUYIN4U_IMAGE              image tag (default douyin4u:dev)
+#     DOUYIN4U_NOVNC_PORT         host loopback port for noVNC (default 6080)
+#     DOUYIN4U_HOSTNAME           container hostname (default douyin4u). Keep it fixed: Chrome's profile lock names
+#                                 the host, and the entrypoint refuses a profile locked by another one.
+
+name: douyin4u
+
+services:
+  douyin4u:
+    image: ${DOUYIN4U_IMAGE:-douyin4u:dev}
+    hostname: ${DOUYIN4U_HOSTNAME:-douyin4u}
+    # tini is PID 1 inside the image; Compose must not add a second init.
+    init: false
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DOUYIN4U_NOVNC_PORT:-6080}:6080"
+    secrets:
+      - vnc_password
+    volumes:
+      # The logged-in Douyin session. A volume of its own so it can be kept, backed up or reset apart from the data;
+      # never in the build context (.dockerignore), never committed.
+      - douyin4u-profile:/profile
+      # Service data (marks, message index, media), written by the MCP service once it exists.
+      - douyin4u-data:/data
+    # Everything else is the image's or memory's: the only state that survives is on the two volumes.
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+      - /run:size=16m
+      - /home/douyin4u:size=256m
+    # Chrome keeps renderer memory in /dev/shm; Docker's 64 MB default crashes tabs. A tmpfs uses only what is written.
+    shm_size: 1gb
+    # Measured 2026-11-16 (amd64 under Rosetta): the stack alone 116 MiB and 10 PIDs; with Chrome on a blank page
+    # 871 MiB and 176. The real chat page is heavier; an out-of-memory kill would cost a restart, so keep headroom.
+    mem_limit: 3g
+    # Counts threads, not processes.
+    pids_limit: 2048
+    # Time for the service to close Chrome cleanly, so the profile's databases are flushed.
+    stop_grace_period: 30s
+    # The entrypoint runs as root only to prepare the volumes and runtime directories, then drops to uid 1000 with no
+    # capabilities. CHOWN/DAC_OVERRIDE/FOWNER: ownership and modes of /data, /profile and the tmpfs directories;
+    # SETUID/SETGID: setpriv's switch to uid 1000; KILL: tini (root) forwarding docker stop's SIGTERM to uid 1000.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+      # Chrome runs with its own sandbox, never --no-sandbox: a renderer compromised by a page or a fan's media stays
+      # confined instead of holding the logged-in profile. Under no-new-privileges its setuid helper cannot work, so
+      # it needs user namespaces, which Docker's default seccomp profile refuses without CAP_SYS_ADMIN. This profile
+      # is Docker's default (moby/profiles seccomp/v0.3.0, sha256 6416b477...53f6) plus one last rule allowing
+      # clone, unshare and chroot. Measured 2026-11-16 on Ubuntu 24.04's kernel with
+      # apparmor_restrict_unprivileged_userns=1: the docker-default AppArmor profile then needs no change.
+      - seccomp=./docker/seccomp-chrome.json
+
+secrets:
+  vnc_password:
+    file: ${DOUYIN4U_VNC_PASSWORD_FILE:?set DOUYIN4U_VNC_PASSWORD_FILE to a file outside the repository holding the noVNC password}
+
+volumes:
+  douyin4u-profile:
+  douyin4u-data:
