@@ -104,6 +104,9 @@ class PageMonitor:
         started = clock()
         self._page_state: Optional[str] = None
         self._page_since = started
+        # The last history row written, so the page thread's report of a
+        # reading a snapshot already recorded is not written twice.
+        self._last_event = None
         self._account_state: Optional[str] = None
         self._account_since = started
         self._last_transition = None
@@ -112,11 +115,21 @@ class PageMonitor:
 
     # ------------------------------------------------- from the page thread
     def on_page_state(self, state: str, detail: Optional[str], at_ms: int) -> None:
+        """Every event the page thread reports is history: a transition, or a
+        repair action or its outcome, which comes as a repeated ``starting``
+        with what was done in ``detail``. Only a change of state moves since
+        when the tab has shown it (the 60 s rules)."""
+        self._record(state, detail, at_ms, changes_only=False)
+
+    def _record(self, state: str, detail: Optional[str], at_ms: int, *, changes_only: bool) -> None:
         with self._lock:
-            if state == self._page_state:
+            changed = state != self._page_state
+            if changes_only and not changed or self._last_event == (state, detail, at_ms):
                 return
-            self._page_state = state
-            self._page_since = at_ms
+            if changed:
+                self._page_state = state
+                self._page_since = at_ms
+            self._last_event = (state, detail, at_ms)
         try:
             self._store.record_page_event(at_ms, state, detail)
         except Exception:
@@ -134,8 +147,9 @@ class PageMonitor:
         """``(derived, state_since_ms, last_transition)`` for this snapshot."""
         now = self._clock()
         # A change the page thread has not reported (or not yet) is still a
-        # change: recorded at the snapshot's own check time.
-        self.on_page_state(page.state, page.detail, page.checked_at_ms or now)
+        # change: recorded at the snapshot's own check time. The same reading
+        # reported by the page thread afterwards is not recorded again.
+        self._record(page.state, page.detail, page.checked_at_ms or now, changes_only=True)
         derived = derive_state(page, now_ms=now, page_since_ms=self.page_since(),
                                shutting_down=self.shutting_down, index_writable=self.index_writable)
         with self._lock:
