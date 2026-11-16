@@ -5,6 +5,8 @@
 #     export DOUYIN4U_TUNNEL_TOKEN=<tunnel token from the Cloudflare dashboard>   # a key: never commit or log it
 #     docker compose -f compose.yaml -f compose.tunnel.yaml up -d             # this file LAST, after any other override
 #
+# Needs Docker Compose 2.24 or later (the `!override` tag below).
+#
 # Part of setting the tunnel up, not optional advice:
 # - A Cloudflare Access policy with a service token sits in front of the host name, at Cloudflare's edge. The agent's
 #   MCP client then sends the Access credential (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) and the bearer
