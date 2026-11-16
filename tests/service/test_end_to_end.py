@@ -7,8 +7,10 @@ adapter, and the library's Douyin client on its own page thread, attached
 over CDP to a headless Chromium whose one tab is the fake chat page
 (tests/fake_douyin/). Every tool is called through ``/mcp`` with the bearer
 token, by the MCP SDK's own client, over the ASGI transport: no socket, no
-Docker. The app's event loop runs on a thread of its own, so the test thread
-keeps its synchronous Playwright for driving the fake page.
+Docker. The app's event loop runs on a thread of its own, and so does the
+Playwright that drives the fake page: the synchronous API leaves an event
+loop running on the thread that started it, and the rest of the service's
+tests call ``asyncio.run`` on the main one.
 
 Clauses proven here:
 - a message a fan writes on the page comes out of douyin_list_messages
@@ -27,6 +29,7 @@ import asyncio
 import hashlib
 import io
 import json
+import queue
 import socket
 import threading
 import time
@@ -81,22 +84,72 @@ def png(width=8, height=8) -> bytes:
     return out.getvalue()
 
 
-@pytest.fixture
-def fake_tab(playwright_driver, chrome_path, fake_site, tmp_path):
+class FakeTab:
     """A headless Chromium on a free debug port, its one tab on the fake chat
-    page with the scenario loaded: ``(cdp_url, chat_url, page)``. Loaded
-    before the service's index exists, so all of it is history to it."""
-    port = _free_port()
-    context = playwright_driver.chromium.launch_persistent_context(
-        str(tmp_path / "profile"), executable_path=chrome_path, headless=True,
-        args=[f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1"],
-        viewport={"width": 1280, "height": 800})
-    page = context.pages[0] if context.pages else context.new_page()
-    chat_url = f"{fake_site}/chat?isPopup=1"
-    page.goto(chat_url)
-    page.evaluate("s => window.__fake.load(s)", SCENARIO)
-    yield f"http://127.0.0.1:{port}", chat_url, page
-    context.close()
+    page with the scenario loaded, driven by a Playwright of its own on a
+    thread of its own (see the module docstring). ``evaluate`` runs a script
+    in the tab and answers its result."""
+
+    def __init__(self, chrome_path: str, chat_url: str, profile: str):
+        self.cdp_url = f"http://127.0.0.1:{_free_port()}"
+        self.chat_url = chat_url
+        self._calls = queue.Queue()
+        self._ready = queue.Queue()
+        self._thread = threading.Thread(target=self._run, args=(chrome_path, profile), name="e2e-fake-tab",
+                                        daemon=True)
+        self._thread.start()
+        ok, error = self._ready.get(timeout=60)
+        if not ok:
+            raise error
+
+    def _run(self, chrome_path: str, profile: str) -> None:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            try:
+                context = p.chromium.launch_persistent_context(
+                    profile, executable_path=chrome_path, headless=True,
+                    args=[f"--remote-debugging-port={self.cdp_url.rsplit(':', 1)[1]}",
+                          "--remote-debugging-address=127.0.0.1"],
+                    viewport={"width": 1280, "height": 800})
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(self.chat_url)
+                page.evaluate("s => window.__fake.load(s)", SCENARIO)
+            except Exception as e:
+                self._ready.put((False, e))
+                return
+            self._ready.put((True, None))
+            while True:
+                call = self._calls.get()
+                if call is None:
+                    break
+                js, arg, reply = call
+                try:
+                    reply.put((True, page.evaluate(js, arg)))
+                except Exception as e:
+                    reply.put((False, e))
+            context.close()
+
+    def evaluate(self, js: str, arg=None):
+        reply = queue.Queue()
+        self._calls.put((js, arg, reply))
+        ok, value = reply.get(timeout=30)
+        if not ok:
+            raise value
+        return value
+
+    def close(self) -> None:
+        self._calls.put(None)
+        self._thread.join(30)
+
+
+@pytest.fixture
+def fake_tab(chrome_path, fake_site, tmp_path):
+    """The fake chat page, loaded before the service's index exists, so all
+    of it is history to the service."""
+    tab = FakeTab(chrome_path, f"{fake_site}/chat?isPopup=1", str(tmp_path / "profile"))
+    yield tab
+    tab.close()
 
 
 class Agent:
@@ -190,7 +243,8 @@ class Agent:
 
 @pytest.fixture
 def agent(fake_tab, tmp_path):
-    cdp_url, chat_url, page = fake_tab
+    page = fake_tab
+    cdp_url, chat_url = page.cdp_url, page.chat_url
     settings = Settings(token=TOKEN, data_dir=str(tmp_path / "data"), chat_url=chat_url,
                         max_sends_per_hour=30, max_sends_per_day=200)
     assert settings.fake_page_mode
