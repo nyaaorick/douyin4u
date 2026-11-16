@@ -12,6 +12,12 @@ Plain fields, read off the open conversation:
   note's transcript, and None for an image or a note with no transcript.
 * **An image is fetched later**: ``image`` carries what that takes (its key
   and signed URLs), never the picture itself.
+* **A burst can outrun the panel.** ``gap_before`` is set on the first message
+  delivered past a gap -- the oldest message the open panel showed was more than
+  one past the conversation's position, and still was after two complete reads
+  (``inbound._drain_open_panel``): how many messages before it were not
+  retrieved. Exact with a position; at a fan's first sight an upper bound, since
+  some of them may be history. None on every other message.
 * **Delivery can silently fail.** ``self_only`` marks one of the account's own
   messages that Douyin stored as visible to the sender alone -- the fan never
   received it (see ``page.scripts.JS_READ_PANEL``).
@@ -67,6 +73,7 @@ class DyMsg:
     callback_code: str = ""
     raw_type: Optional[int] = None
     image: Optional[DyImage] = None
+    gap_before: Optional[int] = None
 
     def __str__(self) -> str:
         who = "self" if self.is_self else self.peer

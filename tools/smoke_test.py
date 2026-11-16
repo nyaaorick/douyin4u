@@ -40,12 +40,15 @@ import argparse
 import json
 import os
 import sys
+import time
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL  # noqa: E402
 from douyin4u.client import _on_chat_page  # noqa: E402
+from douyin4u.page.chat_page import ChatPage  # noqa: E402
+from douyin4u.page.health import selector_health  # noqa: E402
 from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER, script_arg  # noqa: E402
 
 _ROSTER_PRINT_LIMIT = 20
@@ -84,6 +87,22 @@ def _print_state(page) -> dict:
     else:
         print("[OK] page looks like a normal, logged-in chat UI.")
     return state
+
+
+def _print_health(page) -> None:
+    """The scheduled selector-health check (page/health.py), once, by hand."""
+    read = ChatPage(page).check_selectors()
+    print("\n--- selector health (the check the client schedules) ---")
+    if not read.ok:
+        print(f"[WARN] the check could not run: {read.error}")
+        return
+    health = selector_health(read.value, int(time.time() * 1000))
+    if health.status == "stale":
+        print(f"[WARN] stale: the page no longer offers {', '.join(health.failing)} -- page/selectors.py needs updating.")
+    elif health.status == "ok":
+        print("[OK] every hook and fiber prop the scripts read is there.")
+    else:
+        print("[--] unknown: the page shows no chat to compare with.")
 
 
 def _print_roster(page) -> list:
@@ -166,6 +185,7 @@ def main() -> int:
 
         state = _print_state(page)
         if state.get("chat_ready"):
+            _print_health(page)
             _print_roster(page)
             _print_panel(page)
         else:

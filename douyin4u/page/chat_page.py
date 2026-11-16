@@ -27,15 +27,17 @@ import logging
 from typing import Any, NamedTuple
 
 from douyin4u.page.scripts import (
+    JS_CHECK_SELECTORS,
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
     JS_DETECT_STATE,
+    JS_READ_FILE_MODAL,
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
     script_arg,
 )
-from douyin4u.page.selectors import SELECTORS
+from douyin4u.page.selectors import HEALTH_CHECKS, SELECTORS
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +120,19 @@ class ChatPage:
         """What the composer holds and whether it owns the caret, a dict."""
         return self._read(JS_COMPOSER_STATE, "the composer script")
 
+    def check_selectors(self) -> Read:
+        """JS_CHECK_SELECTORS's answer, a dict: what ``health.selector_health``
+        judges."""
+        try:
+            raw = self.raw.evaluate(JS_CHECK_SELECTORS, script_arg(checks=HEALTH_CHECKS))
+            return Read(True, json.loads(raw))
+        except Exception as e:
+            return Read(False, error=str(e))
+
+    def read_file_modal(self) -> Read:
+        """The send-file dialog, a dict (see JS_READ_FILE_MODAL)."""
+        return self._read(JS_READ_FILE_MODAL, "the send-file dialog script")
+
     # ----------------------------------------------------------- actions
     def convert_voice(self, server_id: str) -> str:
         """Click one voice note's 转文字; JS_CONVERT_VOICE's status. Raises
@@ -150,6 +165,25 @@ class ChatPage:
     def click_composer(self, timeout_ms: int) -> None:
         """Raises when the click did not land."""
         self.raw.locator(SELECTORS["composer"]).click(timeout=timeout_ms)
+
+    def set_file(self, path: str) -> None:
+        """Hand the file at *path* to the composer's image input (the first
+        file input of the page; it is hidden, so this is not a click and no
+        file dialog of the system opens). Raises when it could not be set."""
+        self.raw.locator(SELECTORS["file_input"]).nth(0).set_input_files(path)
+
+    def send_file_modal(self, timeout_ms: int) -> None:
+        """Click 「发送（1）」 in the send-file dialog. Raises when the click
+        did not land."""
+        self._click_in_file_modal(SELECTORS["file_modal_send_text"], timeout_ms)
+
+    def cancel_file_modal(self, timeout_ms: int) -> None:
+        """Click 取消 in the send-file dialog. Raises when the click did not land."""
+        self._click_in_file_modal(SELECTORS["file_modal_cancel_text"], timeout_ms)
+
+    def _click_in_file_modal(self, text: str, timeout_ms: int) -> None:
+        buttons = self.raw.locator(SELECTORS["file_modal"]).locator(SELECTORS["file_modal_button"])
+        buttons.filter(has_text=text).first.click(timeout=timeout_ms)
 
     def type(self, text: str) -> None:
         self.raw.keyboard.type(text)

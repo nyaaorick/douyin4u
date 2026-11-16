@@ -59,6 +59,22 @@ SELECTORS = {
     ),
     # The creator-center login markers; this page's own were never recorded.
     "logged_out": '.douyin_login_new_class, [class*="douyin-login-container-"]',
+    # An image is sent through the composer's own file input: the first of the
+    # page's (the image button's; the second is the upload component's replace
+    # input), which opens a dialog titled 「发送给<nick>」 with 取消 and
+    # 「发送（1）」 (measured live 2026-11-16). The dialog's box is matched by
+    # its component path; its buttons by their text.
+    "file_input": 'input[type="file"]',
+    "file_modal": '[class*="MsgInputSendFileModalbox"]',
+    "file_modal_button": 'button, [role="button"], [class*="btnSure"]',
+    "file_modal_title_prefix": "发送给",
+    "file_modal_send_text": "发送",
+    "file_modal_cancel_text": "取消",
+    # A sent image's bubble is marked while it uploads and when it failed. Read
+    # from the bubble's own text: which element carries the two words has not
+    # been recorded (live only).
+    "marker_sending": "发送中",
+    "marker_failed": "发送失败",
     "fiber": {
         # One level above a roster row (probe of 2026-09-21), searched over a
         # few so a shallow refactor of the page does not break it silently.
@@ -68,6 +84,22 @@ SELECTORS = {
         "message": {"prop": "message", "depth": 4, "requires": ""},
     },
 }
+
+# What the selector-health check looks for (scripts.JS_CHECK_SELECTORS counts
+# it, health.selector_health judges it), in the order failures are listed.
+# ``name`` is the key in SELECTORS and what a failure is called; ``fiber``,
+# when given, the fiber prop (SELECTORS["fiber"]) the matched elements must
+# carry, reported as ``fiber:<fiber>``. The ``roster`` group exists on any chat
+# page that has conversations; the ``open`` group only while one is open.
+HEALTH_CHECKS = [
+    {"name": "row", "fiber": "conversation", "group": "roster"},
+    {"name": "row_title", "fiber": None, "group": "roster"},
+    {"name": "composer_hook", "fiber": None, "group": "open"},
+    {"name": "composer", "fiber": None, "group": "open"},
+    {"name": "list_wrapper", "fiber": "cur_conversation", "group": "open"},
+    {"name": "list_scroller", "fiber": None, "group": "open"},
+    {"name": "message_box", "fiber": "message", "group": "open"},
+]
 
 # Douyin's numeric message type -> the word a message is handed out with
 # (measured 2026-11-16; 15, a stranger's hello card, and 1, a system tip, were

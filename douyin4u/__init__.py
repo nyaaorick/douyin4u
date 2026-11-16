@@ -51,6 +51,7 @@ from douyin4u.outbound import (
     STATUS_CANCELLED,
     STATUS_TIMEOUT,
     STATUS_UNCONFIRMED,
+    ImageLine,
     LineOutcome,
     SendResult,
     reply_lines,
@@ -60,7 +61,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "CHAT_URL", "DEFAULT_CDP_URL", "focus_chat_tab",
-    "Douyin", "Sink", "Status", "DyMsg", "DyImage", "SendHandle", "SendResult", "LineOutcome",
+    "Douyin", "Sink", "Status", "DyMsg", "DyImage", "SendHandle", "SendResult", "LineOutcome", "ImageLine",
     "TYPE_TEXT", "TYPE_VOICE", "TYPE_IMAGE", "TYPE_UNKNOWN",
     "LINE_SENT", "LINE_NOT_SENT", "LINE_UNCONFIRMED",
     "PAGE_STATES", "PAGE_READY", "PAGE_LOGGED_OUT", "PAGE_CHALLENGE", "PAGE_WRONG_PAGE",

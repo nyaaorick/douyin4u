@@ -11,30 +11,7 @@ scanned roster is handed over before anything on it is read.
 """
 
 from douyin4u import Douyin
-from fakes import FakePage, msg_rows, panel, row
-
-
-class RecordingSink:
-    """A host's sink, in memory: what it was given, and the positions it keeps."""
-
-    def __init__(self, positions=None, fail=False):
-        self.positions = dict(positions or {})
-        self.fail = fail
-        self.calls = []
-
-    def position(self, sec_uid):
-        return self.positions.get(sec_uid)
-
-    def on_roster(self, contacts):
-        self.calls.append(("roster", [c["sec_uid"] for c in contacts]))
-        if self.fail == "roster":
-            raise RuntimeError("the index cannot be written")
-
-    def on_messages(self, sec_uid, messages, position):
-        self.calls.append(("messages", sec_uid, [m.id for m in messages], position))
-        if self.fail == "messages":
-            raise RuntimeError("the index cannot be written")
-        self.positions[sec_uid] = position
+from fakes import FakePage, RecordingSink, msg_rows, panel, row
 
 
 def _client(sink, **page):

@@ -8,8 +8,10 @@ a ``file://`` URL has no host to compare. ``/chat`` is the chat page and
 ``/user/self`` stands in for another page on the same site, where an operator
 may click the tab away to. Everything else is a 404.
 
-Bound to 127.0.0.1 only. Run alone for a manual look or for ROADMAP row 10's
-fake-page mode::
+Bound to 127.0.0.1 unless ``--host`` says otherwise. Run alone for a manual
+look or for ROADMAP row 10's fake-page mode (the Compose sidecar passes
+``--host 0.0.0.0``: it is reached by name over the Compose network, and
+nothing publishes its port)::
 
     python tests/fake_douyin/server.py --port 8765
 """
@@ -45,20 +47,26 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
-def start(port: int = 0):
-    """Serve on 127.0.0.1 from a daemon thread. ``(server, base_url)``;
-    ``server.shutdown()`` stops it. Port 0 picks a free one."""
-    server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+def start(port: int = 0, host: str = "127.0.0.1"):
+    """Serve from a daemon thread, on 127.0.0.1 unless told otherwise.
+    ``(server, base_url)``, the URL a local client uses; ``server.shutdown()``
+    stops it. Port 0 picks a free one."""
+    server = ThreadingHTTPServer((host, port), _Handler)
     threading.Thread(target=server.serve_forever, name="FakeDouyin", daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
-def main() -> None:
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Serve the fake Douyin chat page.")
+    parser.add_argument("--host", default="127.0.0.1", help="the address to bind (default: loopback only)")
     parser.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), _Handler)
-    print(f"fake Douyin chat page at http://127.0.0.1:{args.port}/chat")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> None:
+    args = parse_args(argv)
+    server = ThreadingHTTPServer((args.host, args.port), _Handler)
+    print(f"fake Douyin chat page on {args.host}:{args.port}, at /chat", flush=True)
     server.serve_forever()
 
 

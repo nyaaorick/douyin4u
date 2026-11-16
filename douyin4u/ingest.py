@@ -254,9 +254,11 @@ def roster_step(row: dict, position: Optional[int], first_start_ms: Optional[int
     opened (``open``) only for what the roster cannot show: a burst -- the
     newest message is more than one past the position, or a fan never
     stored has written since the first start -- or a voice note, whose
-    transcript needs a click on its bubble. Nothing is ever indexed past a
-    gap. A newest message whose ids cannot be read says nothing (``quiet``):
-    a click is not made on a guess.
+    transcript needs a click on its bubble. The roster's newest message is
+    never indexed ahead of the ones before it: only a read of the open panel
+    gives a gap up, after waiting it out (``inbound._gap_waited_out``). A
+    newest message whose ids cannot be read says nothing (``quiet``): a click
+    is not made on a guess.
     """
     message = newest_message(row)
     if message is None:
@@ -319,5 +321,10 @@ class Sink(Protocol):
         position moves. A raise means neither happened: the page thread
         counts nothing as delivered and offers the same messages again on a
         later read, so a sink deduplicates a redelivery by the message's
-        ``id`` (Douyin's server id)."""
+        ``id`` (Douyin's server id).
+
+        A message already handed out can come again, once, with ``self_only``
+        now True (Douyin kept it to its sender): the same ``id``, the same
+        ``seq``, and the fan's *current* position, which has not moved. The
+        sink updates the stored message in place."""
 

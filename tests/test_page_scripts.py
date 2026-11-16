@@ -19,6 +19,7 @@ from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
     JS_DETECT_STATE,
+    JS_READ_FILE_MODAL,
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
@@ -111,6 +112,7 @@ def test_the_panel_reads_the_open_conversation_in_on_screen_order(fake_page):
     assert [i["transcript"] for i in items] == ["", "", "", ""]
     assert [bool(i["content"]) for i in items] == [False, False, True, True]
     assert [i["seq"] for i in items] == ["59", "60", "61", "62"]
+    assert [i["marker"] for i in items] == ["", "", "", ""]
     assert all(i["server_id"] and i["short_id"] == "7001" for i in items)
     assert [i["created_at_ms"] for i in items] == [T0, T0 + 1000, T0 + 2000, T0 + 3000]
     assert not any(i["self_only"] for i in items)
@@ -281,3 +283,58 @@ def test_a_page_with_no_roster_and_no_composer_is_not_chat_ready(fake_page):
     load(fake_page, {"conversations": [], "active": None})
 
     assert run(fake_page, JS_DETECT_STATE)["chat_ready"] is False
+
+
+# ------------------------------------------------- the send-file dialog (S23)
+def _set_file(page, tmp_path):
+    """Hand a picture to the composer's image input, as the image send does."""
+    picture = tmp_path / "pic.jpg"
+    picture.write_bytes(b"\xff\xd8\xff\xd9")
+    page.locator("input[type=file]").nth(0).set_input_files(str(picture))
+    return picture
+
+
+def test_a_file_set_on_the_image_input_opens_a_dialog_that_names_its_receiver(fake_page, tmp_path):
+    load(fake_page)
+    assert run(fake_page, JS_READ_FILE_MODAL) == {"open": False, "title": None, "can_send": False}
+
+    _set_file(fake_page, tmp_path)
+
+    assert run(fake_page, JS_READ_FILE_MODAL) == {"open": True, "title": "小明", "can_send": True}
+
+
+def test_the_dialog_over_the_page_is_this_clients_own_and_does_not_read_as_covered(fake_page, tmp_path):
+    """A mask over the whole chat, while the image send is between setting its
+    file and clicking 发送: the guard before that click must still see a
+    ready page."""
+    load(fake_page)
+    _set_file(fake_page, tmp_path)
+
+    state = run(fake_page, JS_DETECT_STATE)
+
+    assert (state["covered"], state["challenge"], state["open_sec_uid"]) == (False, False, "MS4wfan1")
+
+
+def test_a_sent_images_bubble_wears_its_marker_until_it_has_ids(fake_page, tmp_path):
+    load(fake_page, imageAckDelayMs=400)
+    _set_file(fake_page, tmp_path)
+
+    fake_page.locator(".MsgInputSendFileModalbox button").filter(has_text="发送").first.click()
+    newest = run(fake_page, JS_READ_PANEL)["items"][-1]
+
+    assert (newest["is_me"], newest["raw_type"], newest["marker"]) == (True, 27, "sending")
+    assert (newest["server_id"], newest["seq"]) == ("", "")
+    fake_page.wait_for_function("() => !document.querySelector('.MessageItemImagestatus')")
+    done = run(fake_page, JS_READ_PANEL)["items"][-1]
+    assert (done["marker"], bool(done["server_id"]), done["seq"]) == ("", True, "63")
+
+
+def test_an_image_the_page_failed_to_send_wears_the_failed_marker(fake_page, tmp_path):
+    load(fake_page, imageSend="fail", imageAckDelayMs=50)
+    _set_file(fake_page, tmp_path)
+
+    fake_page.locator(".MsgInputSendFileModalbox button").filter(has_text="发送").first.click()
+    fake_page.wait_for_function("() => document.querySelector('.MessageItemImagestatus').textContent === '发送失败'")
+
+    newest = run(fake_page, JS_READ_PANEL)["items"][-1]
+    assert (newest["marker"], newest["server_id"]) == ("failed", "")

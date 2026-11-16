@@ -106,6 +106,35 @@ def test_every_sent_line_is_reported_to_sent_listeners(client):
     assert heard == [("fan1", "line one"), ("fan1", "line two")]
 
 
+def test_a_line_entered_but_not_confirmed_is_reported_to_sent_listeners_too(client):
+    """Contract, douyin_list_messages: a ledger line for every line put on the
+    page, written right after its Enter. A line whose bubble the page did not
+    show in time may be on the fan's screen, and its bubble, when it shows,
+    must not read as typed on another device. A line the page refused, or one
+    whose Enter was never pressed, was not put on the page."""
+    heard = []
+    client.add_sent_listener(lambda sec_uid, line: heard.append(line))
+    client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
+    outcomes = iter([confirmed("一"), LineOutcome("二", LINE_UNCONFIRMED, "confirm_timeout", True)])
+    client._type_and_send_line = lambda line, before_enter=None, guard=None: next(outcomes)
+
+    client._send_now("fan1", "一\n二\n三")
+
+    assert heard == ["一", "二"]
+
+
+def test_a_line_the_page_refused_is_not_reported_to_sent_listeners(client):
+    heard = []
+    client.add_sent_listener(lambda sec_uid, line: heard.append(line))
+    client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
+    client._type_and_send_line = lambda line, before_enter=None, guard=None: LineOutcome(
+        line, LINE_NOT_SENT, "refused", True)
+
+    client._send_now("fan1", "一")
+
+    assert heard == []
+
+
 def test_a_failing_listener_does_not_fail_a_line_that_went_out(client):
     client.add_sent_listener(lambda sec_uid, line: (_ for _ in ()).throw(RuntimeError("boom")))
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])

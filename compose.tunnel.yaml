@@ -1,0 +1,76 @@
+# douyin4u: remote access through a Cloudflare Tunnel, for an agent that runs elsewhere (the contract's Remote access;
+# wechat-heron's compose.tunnel.yaml is the model). Off unless Compose is given this file.
+#
+#     export DOUYIN4U_TUNNEL_HOSTNAME=<public host name of the tunnel>        # e.g. douyin.example.com
+#     export DOUYIN4U_TUNNEL_TOKEN=<tunnel token from the Cloudflare dashboard>   # a key: never commit or log it
+#     docker compose -f compose.yaml -f compose.tunnel.yaml up -d             # this file LAST, after any other override
+#
+# Part of setting the tunnel up, not optional advice:
+# - A Cloudflare Access policy with a service token sits in front of the host name, at Cloudflare's edge. The agent's
+#   MCP client then sends the Access credential (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) and the bearer
+#   token. Without the policy the bearer token is the only gate on the open internet; with it, a second one. Check
+#   that the agent's MCP client can send those two headers before relying on the tunnel.
+# - The public host name's route (set on the Cloudflare side) points at http://douyin4u:8080, and at nothing else:
+#   not noVNC, not Chrome.
+# - Rate limiting at Cloudflare's edge is recommended beside the policy.
+# Cloudflare terminates TLS and sees all the traffic, the bearer token included (accepted, as for wechat-heron).
+# douyin4u never treats an edge header as authentication: the bearer token is still required on every route but
+# /healthz and /readyz, which the tunnel carries too and which hold booleans and a version only.
+#
+# What this override does:
+# - adds `cloudflared`, pinned by digest (docker/lock.env records the release and the digest, and a test keeps this
+#   file equal to them). It dials out to Cloudflare, joins the service's Compose network, and opens no inbound port.
+# - removes the host port of the MCP service. The `ports` list is replaced, not emptied: noVNC's loopback port stays,
+#   because a person's way in is SSH to the host and nothing here changes it. `!override` is what keeps it; `!reset []`
+#   would drop 6080 as well.
+# - pins DOUYIN4U_CHAT_URL to Douyin's real chat page. A fake-page service (compose.fake.yaml) must never be reachable
+#   through a tunnel, so a service behind this file always drives the real page, whatever files came before: the same
+#   rule as wechat-heron pinning HERON_ADAPTER=x11. List this file last, or a later file can undo it.
+# - mirrors the host name into DOUYIN4U_PUBLIC_BASE_URL (https: Cloudflare terminates TLS) and into the Host and
+#   Origin allow-lists of /mcp, beside the loopback names. Matching is literal: the public name is listed bare,
+#   because a client sends it without a port on 443, so `douyin4u:8080` or an IP as Host is refused. Loopback stays
+#   allowed for an agent or an operator on this host (`docker compose exec`).
+#
+# The tunnel token reaches cloudflared only as a Compose secret built from DOUYIN4U_TUNNEL_TOKEN in the operator's
+# environment (file /run/secrets/douyin4u_tunnel_token, read through TUNNEL_TOKEN_FILE). It is never written into this
+# file, the rendered configuration, an image, or the MCP service's environment, and the service never reads it.
+
+services:
+  douyin4u:
+    ports: !override
+      - "127.0.0.1:${DOUYIN4U_NOVNC_PORT:-6080}:6080"
+    environment:
+      DOUYIN4U_CHAT_URL: https://www.douyin.com/chat?isPopup=1
+      DOUYIN4U_PUBLIC_BASE_URL: https://${DOUYIN4U_TUNNEL_HOSTNAME:?set DOUYIN4U_TUNNEL_HOSTNAME to the tunnel's public host name}
+      DOUYIN4U_ALLOWED_HOSTS: 127.0.0.1:*,localhost:*,[::1]:*,${DOUYIN4U_TUNNEL_HOSTNAME:?set DOUYIN4U_TUNNEL_HOSTNAME}
+      DOUYIN4U_ALLOWED_ORIGINS: http://127.0.0.1:*,http://localhost:*,http://[::1]:*,https://${DOUYIN4U_TUNNEL_HOSTNAME:?set DOUYIN4U_TUNNEL_HOSTNAME}
+
+  cloudflared:
+    # cloudflared 2026.11.0, multi-arch index digest (linux/amd64 and linux/arm64), recorded 2026-11-16.
+    image: cloudflare/cloudflared:2026.11.0@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:20241", "run"]
+    environment:
+      TUNNEL_TOKEN_FILE: /run/secrets/douyin4u_tunnel_token
+    secrets:
+      - douyin4u_tunnel_token
+    # The image's own non-root user (distroless "nonroot"). No read_only root filesystem: Compose writes the
+    # environment-sourced secret into the container's filesystem when it creates it.
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    depends_on:
+      douyin4u:
+        condition: service_healthy
+    healthcheck:
+      # /ready on the metrics listener, which is bound to the container's loopback only (never published).
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:20241", "ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+secrets:
+  douyin4u_tunnel_token:
+    environment: DOUYIN4U_TUNNEL_TOKEN

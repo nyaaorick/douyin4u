@@ -60,6 +60,20 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     // simulate a deploy that changed them.
     textBubbleClass: 'MessageItemTextcontainer',
     textInnerClass: 'TextMessageTexttextInnerContent',
+    // What a file set on the image input does: 'open' puts up the send-file
+    // dialog, 'none' ignores the file (a page that changed).
+    fileDialog: 'open',
+    // The nickname the dialog's title names instead of the open
+    // conversation's: a dialog for someone else.
+    modalNick: null,
+    // Called right after the dialog opens: a test makes the page change
+    // under it (another conversation opens, a challenge appears).
+    afterModalOpen: null,
+    // What clicking 发送 does: 'send' shows the image as 发送中 and gives it
+    // its ids imageAckDelayMs later; 'fail' marks it 发送失败 instead; 'hang'
+    // leaves it uploading for good.
+    imageSend: 'send',
+    imageAckDelayMs: 150,
   };
 
   // What an image message's content JSON carries (shape seen live
@@ -136,6 +150,8 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     transcript: m.transcript || '',
     transcribed: Boolean(m.transcribed),
     selfOnly: Boolean(m.selfOnly),
+    // The word a sent image wears until it is delivered: 'sending', 'failed'.
+    status: m.status || '',
     skey: m.skey || '',
     dataSize: m.dataSize || 0,
   });
@@ -202,7 +218,16 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
   editor.setAttribute('contenteditable', 'true');
   editor.setAttribute('data-slate-editor', 'true');
   editor.setAttribute('role', 'textbox');
-  inputHook.appendChild(editor);
+  // The composer's hidden file inputs: the first is the image button's, the
+  // second the upload component's replace input (seen live 2026-11-16).
+  const imageInput = document.createElement('input');
+  const replaceInput = document.createElement('input');
+  for (const input of [imageInput, replaceInput]) {
+    input.type = 'file';
+    input.accept = '.jpg,.jpeg,.png,.gif,.mp4';
+    input.hidden = true;
+  }
+  inputHook.append(editor, imageInput, replaceInput);
 
   const bubbleContent = (m) => {
     const out = document.createElement('div');
@@ -226,6 +251,12 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
       const img = document.createElement('img');
       img.alt = '';
       out.appendChild(img);
+      if (m.status) {
+        const marker = document.createElement('span');
+        marker.className = 'MessageItemImagestatus';
+        marker.textContent = m.status === 'failed' ? '发送失败' : '发送中';
+        out.appendChild(marker);
+      }
     } else {
       out.className = config.textBubbleClass;
       const text = document.createElement('span');
@@ -286,6 +317,61 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     render();
   });
 
+  // ------------------------------------------------ the send-file dialog
+  // A dialog over the whole page, its mask a sibling of its box, titled with
+  // the nickname of the conversation the file was set in.
+  let modal = null;
+  const closeModal = () => {
+    if (modal) { modal.mask.remove(); modal.box.remove(); modal = null; }
+  };
+  const sendImage = (convo) => {
+    closeModal();
+    const m = newMessage(convo, { fromMe: true, type: 27, pending: true, status: 'sending' });
+    convo.messages.push(m);
+    render();
+    if (config.imageSend === 'hang') return;
+    setTimeout(() => {
+      if (config.imageSend === 'fail') {
+        m.status = 'failed';
+      } else {
+        m.serverId = String(7000000 + model.nextId++);
+        m.seq = convo.nextSeq++;
+        m.status = '';
+      }
+      render();
+    }, config.imageAckDelayMs);
+  };
+  const openModal = (file, convo) => {
+    closeModal();
+    const mask = document.createElement('div');
+    mask.className = 'cover';
+    const box = document.createElement('div');
+    box.className = 'MsgInputSendFileModalbox';
+    box.style.cssText = 'position:fixed;left:30%;top:20%;background:#fff;padding:12px;z-index:200';
+    const title = document.createElement('div');
+    title.className = 'MsgInputSendFileModaltitle';
+    title.textContent = '发送给 ' + (config.modalNick === null ? convo.nickname : config.modalNick);
+    const name = document.createElement('div');
+    name.textContent = file.name;
+    const cancel = document.createElement('button');
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', closeModal);
+    const send = document.createElement('button');
+    send.className = 'MsgInputSendFileModalbtnSure';
+    send.textContent = '发送（1）';
+    send.addEventListener('click', () => sendImage(convo));
+    box.append(title, name, cancel, send);
+    document.body.append(mask, box);
+    modal = { mask, box, title: title.textContent, file: file.name };
+    if (typeof config.afterModalOpen === 'function') config.afterModalOpen();
+  };
+  imageInput.addEventListener('change', () => {
+    const file = imageInput.files[0];
+    imageInput.value = '';
+    const convo = byId(model.active);
+    if (file && convo && config.fileDialog === 'open') openModal(file, convo);
+  });
+
   // ------------------------------------------------------ the 转文字 menu
   let menu = null;
   const closeMenu = () => { if (menu) { menu.remove(); menu = null; } };
@@ -328,6 +414,7 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     config,
     log: [],
     load(spec) {
+      closeModal();
       model.conversations = [];
       model.scrollTop = 0;
       for (const c of spec.conversations || []) addConversation(c);
@@ -362,10 +449,12 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
       return JSON.stringify({
         active: model.active,
         composer: strip(editor.innerText),
+        modal: modal ? { title: modal.title, file: modal.file } : null,
         conversations: model.conversations.map((c) => ({
           secUid: c.secUid,
           messages: c.messages.map((m) => ({
             seq: m.seq, serverId: m.serverId, fromMe: m.fromMe, type: m.type, text: m.text,
+            status: m.status,
           })),
         })),
       });

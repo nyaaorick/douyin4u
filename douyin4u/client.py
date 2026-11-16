@@ -16,7 +16,8 @@ through the interface ``wcferry`` made familiar:
   each fan's position itself, with ``first_start_ms`` and ``active_hours``
   saying what a new fan's history is and when a conversation may be opened,
 * ``submit_text()`` queues a reply from any thread and returns a handle;
-  ``send_text()`` submits and waits for its ``SendResult``,
+  ``send_text()`` submits and waits for its ``SendResult``; ``submit_image()``
+  queues a picture the same way,
 * ``get_contacts()`` is the conversation roster last seen on screen,
 * ``cleanup()`` detaches, and stops Chrome only if this client started it.
 
@@ -95,13 +96,16 @@ from douyin4u.outbound import (
     reply_lines,
 )
 from douyin4u.page.chat_page import ChatPage
-from douyin4u.status import STATE_STARTING, Status
+from douyin4u.status import STATE_STARTING, SelectorHealth, Status
 from douyin4u.supervisor import BrowserSupervisor
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TICK_MIN_SECONDS = 2.0
 _DEFAULT_TICK_MAX_SECONDS = 5.0
+# How often the page thread checks that the page still offers every handle the
+# scripts read (page/health.py): one read-only evaluate().
+_DEFAULT_SELECTOR_CHECK_SECONDS = 60.0
 
 # How often a caller blocked in send_text() looks up to check the page thread
 # is still there to answer it.
@@ -139,11 +143,13 @@ class SendHandle:
     until the page thread takes it again.
     """
 
-    def __init__(self, receiver: str, text: str, total: int, before_enter=None):
+    def __init__(self, receiver: str, text: str, total: int, before_enter=None, image: Optional[str] = None):
         self.receiver = receiver
         self.text = text
         self.total = total
         self.before_enter = before_enter
+        # The image file's path for an image send (``text`` is empty then).
+        self.image = image
         self.result: Optional[SendResult] = None
         self.blocked_reason = ""
         self._done = threading.Event()
@@ -238,7 +244,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
-                 active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None):
+                 active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None,
+                 selector_check_seconds: float = _DEFAULT_SELECTOR_CHECK_SECONDS):
         """``sink`` is where read messages go and where each fan's position is
         read back from (``ingest.Sink``); a host that names one reads from
         start to stop with no switch for receiving. Without one, messages go
@@ -262,6 +269,10 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         ``clock`` answers the time in epoch milliseconds: the heartbeat, the
         page-state listeners' times, the repair timings. The wall clock by
         default; a test passes its own.
+
+        ``selector_check_seconds`` is how often the page thread checks that
+        the page still offers every hook and fiber prop the scripts read, and
+        publishes it as ``status().selector_health``; 0 never checks.
 
         When nothing answers at ``cdp_url`` and ``launch_browser`` is on, the
         client starts Chrome itself, as its child: ``browser_path`` is the
@@ -289,6 +300,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._tick_max_seconds = tick_max_seconds
         self._clock = clock or _wall_ms
         self._init_supervision()
+        self._selector_check_seconds = selector_check_seconds
+        self._selector_check_due = 0.0  # time.monotonic() of the next one
+        self._selector_health = SelectorHealth()
 
         self._playwright = None
         self._browser = None
@@ -333,11 +347,17 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # Fans whose "message ids unreadable" warning was already logged, so
         # a page Douyin changed does not flood the log every tick.
         self._ids_unreadable_warned = set()
-        # Fans whose "messages before these are off screen" warning was logged.
-        self._gap_warned = set()
+        # sec_uid -> how many complete reads of its open panel have shown a gap
+        # (messages before the oldest on screen that were never read) since it
+        # last showed none (see inbound._gap_waited_out).
+        self._gap_reads = {}
         # sec_uid -> when its open panel was first seen scrolled away from its
         # newest message this episode (see _note_behind).
         self._behind_since = {}
+        # The account's own messages handed to the sink unflagged, by server id,
+        # oldest first: what a later self_only flip is offered again for (see
+        # inbound._offer_flips).
+        self._unflagged = {}
         # A voice note held for its transcript: serverId -> (sec_uid,
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}
@@ -416,6 +436,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
             detail=detail or None,
             checked_at_ms=checked_at_ms,
             thread_running=self._running and thread is not None and thread.is_alive(),
+            selector_health=self._selector_health,
             **self._supervision_fields(),
         )
 
@@ -467,10 +488,14 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
     def add_sent_listener(self, callback: SentListener) -> None:
         """Be told of every line that reached the page, as ``(sec_uid, line)``.
 
-        Called on the page thread the moment a line is confirmed on screen,
-        before the next panel read can see it come back as the account's own
-        message -- which is what lets a host recognise that echo for what it
-        is. A listener must be quick and must not call back into the client.
+        Called on the page thread right after a line's Enter (an image's
+        click), once it is confirmed on screen or, when no bubble showed in
+        time, unconfirmed: it may be on the fan's screen. Before the next
+        panel read can see it come back as the account's own message -- which
+        is what lets a host recognise that echo for what it is. An image's
+        *line* is an ``ImageLine``. A line the page refused, or never reached
+        its Enter, is not announced. A listener must be quick and must not
+        call back into the client.
         """
         if callback not in self._sent_listeners:
             self._sent_listeners.append(callback)
@@ -499,8 +524,32 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         """
         receiver = (receiver or "").strip()
         total = len(reply_lines(msg))
-        handle = SendHandle(receiver, msg, total, before_enter)
-        if not receiver or not total:
+        return self._queue(SendHandle(receiver, msg, total, before_enter), bool(receiver and total))
+
+    def submit_image(self, receiver: str, path: str, *,
+                     before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendHandle:
+        """Queue the image file at *path* (jpg, png or gif) for *receiver*'s
+        conversation and return at once: ``submit_text``'s handle, for a send
+        of one line.
+
+        The page thread sets the file on the composer's image input, checks
+        the dialog that opens names *receiver*, clicks 「发送（1）」 and polls
+        for the image's bubble to get its ids -- for as long as a text line's,
+        no longer: an upload that takes more leaves the line unconfirmed, and
+        what the index shows later settles it. The line is an ``ImageLine``
+        wherever a line goes: ``before_enter(receiver, 0, line)`` right before
+        the click, the sent listeners right after it, ``LineOutcome.line``.
+        An empty receiver or path, and a client that is not running, come back
+        as a handle that is already done, as for ``submit_text``.
+        """
+        receiver = (receiver or "").strip()
+        path = path or ""
+        return self._queue(SendHandle(receiver, "", 1, before_enter, image=path), bool(receiver and path.strip()))
+
+    def _queue(self, handle: SendHandle, valid: bool) -> SendHandle:
+        """Hand *handle* to the page thread, or answer it at once when it is
+        empty or the client is not running."""
+        if not valid:
             handle._withdraw(STATUS_EMPTY)
         elif not self._running:
             handle._withdraw(STATUS_NOT_RUNNING)

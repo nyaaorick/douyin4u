@@ -1,25 +1,46 @@
-# douyin4u: Google Chrome on an X display in a container presented as a Chinese UOS desktop, with noVNC so a person
-# can see and use that browser (the QR login, a slider challenge).
+# douyin4u: Google Chrome on an X display in a container presented as a Chinese UOS desktop, with the MCP service
+# (spec/contracts/douyin-mcp.md) that drives Douyin's chat page in it, and noVNC so a person can see and use that
+# browser (the QR login, a slider challenge).
 #
 # Build the image first; there is deliberately no `build:` section, so Compose cannot bypass docker/lock.env:
 #     docker/build.sh                       # linux/amd64 -> douyin4u:dev
-# Then, with the noVNC password in a file outside the repository (at least 8 characters; VNC uses the first 8):
-#     DOUYIN4U_VNC_PASSWORD_FILE=$HOME/.config/douyin4u/vnc_password docker compose up -d
+# Then, with two secrets in files outside the repository (the noVNC password, at least 8 characters, VNC uses the
+# first 8; and the MCP bearer token, one line of ASCII, which the agent sends as `Authorization: Bearer <token>`):
+#     DOUYIN4U_VNC_PASSWORD_FILE=$HOME/.config/douyin4u/vnc_password \
+#     DOUYIN4U_MCP_TOKEN_FILE=$HOME/.config/douyin4u/mcp_token docker compose up -d
 #
-# Human access: noVNC is published on the host's loopback only. From your own machine:
-#     ssh -N -L 6080:127.0.0.1:6080 <server>
-# then open http://127.0.0.1:6080/vnc.html and enter the password. Chrome's debug port is never published: it
-# listens on the container's own 127.0.0.1.
+# Nothing is reachable from outside the server. Two ports are published, both on the host's loopback only:
+#   8081  the MCP service (/mcp, /healthz, the media routes): the agent on this host connects to http://127.0.0.1:8081.
+#         An agent elsewhere uses compose.tunnel.yaml, which unpublishes this port and puts Cloudflare in front.
+#   6080  noVNC, for a person. From your own machine:
+#             ssh -N -L 6080:127.0.0.1:6080 <server>
+#         then open http://127.0.0.1:6080/vnc.html and enter the password.
+# Chrome's debug port is never published: it listens on the container's own 127.0.0.1.
+#
+# The service refuses to start without a token and sends nothing until a send cap is set; it opens no conversation
+# until active hours are set. All three are fail-closed settings of yours, below.
 #
 # Before the account logs in for the first time, read what a page sees (tests/container runs the same check):
 #     docker compose exec --user 1000 douyin4u python3 /usr/local/lib/douyin4u/fingerprint.py
 #
 # Host-side settings (shell environment or a .env file next to this one):
-#     DOUYIN4U_VNC_PASSWORD_FILE  the noVNC password file (required; Compose refuses to start without it)
-#     DOUYIN4U_IMAGE              image tag (default douyin4u:dev)
-#     DOUYIN4U_NOVNC_PORT         host loopback port for noVNC (default 6080)
-#     DOUYIN4U_HOSTNAME           container hostname (default douyin4u). Keep it fixed: Chrome's profile lock names
-#                                 the host, and the entrypoint refuses a profile locked by another one.
+#     DOUYIN4U_VNC_PASSWORD_FILE    the noVNC password file (required; Compose refuses to start without it)
+#     DOUYIN4U_MCP_TOKEN_FILE       the MCP bearer token file (required). The token reaches the service only as a
+#                                   secret file, read by the entrypoint: never an environment variable of the
+#                                   container, never in the image or in `docker inspect`
+#     DOUYIN4U_IMAGE                image tag (default douyin4u:dev)
+#     DOUYIN4U_PUBLISH_PORT         host loopback port of the MCP service (default 8081; 8080 is wechat-heron's)
+#     DOUYIN4U_NOVNC_PORT           host loopback port of noVNC (default 6080)
+#     DOUYIN4U_HOSTNAME             container hostname (default douyin4u). Keep it fixed: Chrome's profile lock names
+#                                   the host, and the entrypoint refuses a profile locked by another one.
+#     DOUYIN4U_MAX_SENDS_PER_HOUR   the send caps. Either one unset or empty: no send is allowed at all
+#     DOUYIN4U_MAX_SENDS_PER_DAY
+#     DOUYIN4U_ACTIVE_HOURS         the creator's active hours, "HH:MM-HH:MM" in the container's China time. Unset or
+#                                   empty: no conversation is ever opened (a burst or a voice note then waits)
+#     DOUYIN4U_ALLOWED_HOSTS        what /mcp accepts as `Host` and as `Origin`, comma-separated (an entry may end in
+#     DOUYIN4U_ALLOWED_ORIGINS      `:*`). Unset or empty is loopback names only; an agent on the Compose network
+#                                   lists the name it uses here, or /mcp refuses it
+#     DOUYIN4U_PUBLIC_BASE_URL      the origin a download reference starts with; unset: the reference has no `url`
 
 name: douyin4u
 
@@ -31,14 +52,27 @@ services:
     init: false
     restart: unless-stopped
     ports:
+      - "127.0.0.1:${DOUYIN4U_PUBLISH_PORT:-8081}:8080"
       - "127.0.0.1:${DOUYIN4U_NOVNC_PORT:-6080}:6080"
     secrets:
       - vnc_password
+      - mcp_token
+    # The service's own settings. The image sets the fixed ones (the bind address 0.0.0.0 inside the container, the
+    # port, the data directory, the display, Chrome and its profile); these are the operator's. An empty value is an
+    # unset one to the service, which then fails closed, so nothing here has a permissive default. The chat page is
+    # not set: unset is Douyin's real one, and only compose.fake.yaml names another.
+    environment:
+      DOUYIN4U_MAX_SENDS_PER_HOUR: ${DOUYIN4U_MAX_SENDS_PER_HOUR:-}
+      DOUYIN4U_MAX_SENDS_PER_DAY: ${DOUYIN4U_MAX_SENDS_PER_DAY:-}
+      DOUYIN4U_ACTIVE_HOURS: ${DOUYIN4U_ACTIVE_HOURS:-}
+      DOUYIN4U_ALLOWED_HOSTS: ${DOUYIN4U_ALLOWED_HOSTS:-}
+      DOUYIN4U_ALLOWED_ORIGINS: ${DOUYIN4U_ALLOWED_ORIGINS:-}
+      DOUYIN4U_PUBLIC_BASE_URL: ${DOUYIN4U_PUBLIC_BASE_URL:-}
     volumes:
       # The logged-in Douyin session. A volume of its own so it can be kept, backed up or reset apart from the data;
       # never in the build context (.dockerignore), never committed.
       - douyin4u-profile:/profile
-      # Service data (marks, message index, media), written by the MCP service once it exists.
+      # Service data: the message index with every fan's position, and the uploads. DOUYIN4U_DATA_DIR is /data.
       - douyin4u-data:/data
     # Everything else is the image's or memory's: the only state that survives is on the two volumes.
     read_only: true
@@ -73,6 +107,8 @@ services:
 secrets:
   vnc_password:
     file: ${DOUYIN4U_VNC_PASSWORD_FILE:?set DOUYIN4U_VNC_PASSWORD_FILE to a file outside the repository holding the noVNC password}
+  mcp_token:
+    file: ${DOUYIN4U_MCP_TOKEN_FILE:?set DOUYIN4U_MCP_TOKEN_FILE to a file outside the repository holding the MCP bearer token}
 
 volumes:
   douyin4u-profile:

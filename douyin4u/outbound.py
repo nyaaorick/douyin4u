@@ -24,6 +24,7 @@ Two rules shape everything here:
 import logging
 from typing import NamedTuple
 
+from douyin4u.dymsg import TYPE_IMAGE
 from douyin4u.humanize import (
     sample_inter_line_ms,
     sample_keystroke_ms,
@@ -31,6 +32,8 @@ from douyin4u.humanize import (
     sample_reading_ms,
     sample_thinking_pause_ms,
 )
+from douyin4u.page.selectors import MESSAGE_KINDS
+
 logger = logging.getLogger(__name__)
 
 # A send's status: 0 is delivered in full; every negative value means nothing
@@ -59,6 +62,13 @@ STATUS_CANCELLED = -5
 _CONFIRM_POLL_MS = 100
 _CONFIRM_BUDGET_MS = 2700
 
+# An image's send-file dialog, polled for after the file is set, this often and
+# for this long at most.
+_DIALOG_POLL_MS = 100
+_DIALOG_BUDGET_MS = 3000
+# How long a click on one of the dialog's buttons is given to land.
+_DIALOG_CLICK_MS = 3000
+
 
 def alnum_only(value: str) -> str:
     """Keep only the characters Douyin's composer and panel reliably render
@@ -75,6 +85,13 @@ def alnum_only(value: str) -> str:
 def reply_lines(text: str) -> list:
     """The separate messages a reply goes out as: one per non-empty line."""
     return [ln.strip() for ln in (text or "").split("\n") if ln.strip()]
+
+
+class ImageLine(str):
+    """The one line of an image send: the file's path. A ``str``, so it goes
+    wherever a line does -- ``LineOutcome.line``, ``before_enter``, the sent
+    listeners -- and ``isinstance(line, ImageLine)`` tells it from typed text
+    (a reply that reads like a path is still a ``str``)."""
 
 
 def composer_holds(typed, text: str) -> bool:
@@ -112,6 +129,7 @@ REASON_ROSTER_UNREADABLE = "roster_unreadable"      # before any line
 REASON_ROW_NOT_ON_SCREEN = "row_not_on_screen"      # before any line
 REASON_OPEN_FAILED = "open_failed"                  # before any line
 REASON_COMPOSER_CLICK_FAILED = "composer_click_failed"
+REASON_FILE_DIALOG = "file_dialog"                  # the file was set and no usable send-file dialog came up
 REASON_COMPOSER_UNREADABLE = "composer_unreadable"
 REASON_COMPOSER_UNFOCUSED = "composer_unfocused"
 REASON_TYPING_FAILED = "typing_failed"
@@ -121,7 +139,7 @@ REASON_PAGE_NOT_READY = "page_not_ready"            # a logout, a challenge, the
 REASON_WRONG_CONVERSATION = "wrong_conversation"    # the open conversation is not the target
 REASON_RAISED = "raised"                            # an error, before this line's Enter
 REASON_ERROR_AFTER_ENTER = "error_after_enter"      # an error, after this line's Enter
-REASON_ENTER_FAILED = "enter_failed"                # the key press raised
+REASON_ENTER_FAILED = "enter_failed"                # the key press, or an image's send click, raised
 REASON_REFUSED = "refused"                          # Enter, and the composer kept the line
 REASON_CONFIRM_TIMEOUT = "confirm_timeout"          # Enter, and no new bubble
 REASON_PANEL_UNREADABLE = "panel_unreadable"        # no panel to count bubbles on
@@ -248,14 +266,16 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     return report
 
 
-def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, notify_sent,
-                before_enter, guard, pause) -> None:
-    """send_reply's steps, filling *report* as they go."""
+def _reach_conversation(chat, sec_uid, report, *, open_conversation, pause, reading_chars):
+    """The first steps of any send: *sec_uid*'s roster row, with its
+    conversation open and read. The row, or None with ``report.reason`` saying
+    why the send cannot start. ``reading_chars`` sizes the reading pause that
+    follows a click this send made (a reply's length; an image has no text)."""
     read = chat.read_roster()
     if not read.ok:
         logger.error(f"[Douyin4u] cannot send to {sec_uid}: the conversation list could not be read")
         report.reason = REASON_ROSTER_UNREADABLE
-        return
+        return None
     row = next((r for r in read.value.rows if r.get("sec_uid") == sec_uid), None)
     if row is None:
         logger.error(
@@ -263,7 +283,7 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
             "conversation list (searching or scrolling for it is not supported)"
         )
         report.reason = REASON_ROW_NOT_ON_SCREEN
-        return
+        return None
 
     # Reads (roster/panel/page-state, all plain evaluate()) work fine on a
     # background tab, but a real send does not: a click requires the
@@ -274,24 +294,29 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
     # already open still needs this if its tab is not the active one.
     chat.bring_to_front()
 
-    opened = False
     if not row.get("is_active"):
         if not open_conversation(row["index"], sec_uid):
             logger.error(f"[Douyin4u] send to {sec_uid} aborted: could not open the right conversation")
             report.reason = REASON_OPEN_FAILED
-            return
-        opened = True
+            return None
+        # Reading time. Nobody starts typing the instant a conversation opens.
+        #
+        # Only after a click this client just made. When the conversation was
+        # already open -- the usual case, since a fan's message is read where
+        # it arrived -- the last thing the page saw was that message, followed
+        # by the host's seconds of thinking. The gap this pause creates is
+        # already there, and pausing again only made every such reply wait
+        # another 0.6-6s on top of it.
+        pause(sample_reading_ms(reading_chars))
+    return row
 
-    # Reading time. Nobody starts typing the instant a conversation opens.
-    #
-    # Only after a click this client just made. When the conversation was
-    # already open -- the usual case, since a fan's message is read where
-    # it arrived -- the last thing the page saw was that message, followed
-    # by the host's seconds of thinking. The gap this pause creates is
-    # already there, and pausing again only made every such reply wait
-    # another 0.6-6s on top of it.
-    if opened:
-        pause(sample_reading_ms(len(text or "")))
+
+def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, notify_sent,
+                before_enter, guard, pause) -> None:
+    """send_reply's steps, filling *report* as they go."""
+    if _reach_conversation(chat, sec_uid, report, open_conversation=open_conversation, pause=pause,
+                           reading_chars=len(text or "")) is None:
+        return
 
     for position, line in enumerate(report.lines):
         if position:
@@ -305,15 +330,30 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
 
         outcome = type_line(line, commit, guard=guard)
         report.finish(outcome)
+        if outcome.outcome in (LINE_SENT, LINE_UNCONFIRMED):
+            # Before the next panel read can see this bubble come back as the
+            # account's own message -- see Douyin.add_sent_listener. A line
+            # whose bubble was not seen in time may be on the fan's screen, and
+            # its bubble, when it shows, is the account's own as well.
+            notify_sent(sec_uid, line)
         if outcome.outcome != LINE_SENT:
             logger.error(
                 f"[Douyin4u] send to {sec_uid} stopped at line {position + 1} of "
                 f"{len(report.lines)} ({outcome.outcome}: {outcome.reason}): {line[:40]!r}"
             )
             break
-        # Before the next panel read can see this bubble come back as the
-        # account's own message -- see Douyin.add_sent_listener.
-        notify_sent(sec_uid, line)
+
+
+def _guard_stop(guard, when: str, line: str) -> str:
+    """Ask the caller's guard before a step that acts on the page: "" when it
+    may go ahead, else the reason it may not, logged. Nothing more is done to
+    the page then, not even clearing what was typed: a page that is not ready
+    is left alone, and a composer that may now be another fan's is not ours to
+    touch."""
+    reason = guard() if guard is not None else ""
+    if reason:
+        logger.error(f"[Douyin4u] line stopped {when}: {reason}: {line[:40]!r}")
+    return reason
 
 
 def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> LineOutcome:
@@ -333,16 +373,7 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
     def not_sent(reason, entered=False):
         return LineOutcome(text, LINE_NOT_SENT, reason, entered)
 
-    def stopped_by_guard(when):
-        reason = guard() if guard is not None else ""
-        if reason:
-            # Nothing more is done to the page, not even clearing what was
-            # typed: a page that is not ready is left alone, and a composer
-            # that may now be another fan's is not ours to touch.
-            logger.error(f"[Douyin4u] line stopped {when}: {reason}: {text[:40]!r}")
-        return reason
-
-    reason = stopped_by_guard("before its first key")
+    reason = _guard_stop(guard, "before its first key", text)
     if reason:
         return not_sent(reason)
 
@@ -405,7 +436,7 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
 
     # The beat where a person re-reads what they just wrote.
     pause(sample_pre_enter_ms())
-    reason = stopped_by_guard("before its Enter")
+    reason = _guard_stop(guard, "before its Enter", text)
     if reason:
         return not_sent(reason)
     if before_enter is not None:
@@ -539,3 +570,184 @@ def clear_composer(chat):
         chat.press("Backspace")
     except Exception as e:
         logger.warning(f"[Douyin4u] could not clear the composer: {e}")
+
+
+# ================================================================ an image
+def send_image(chat, sec_uid: str, path: str, *, open_conversation, notify_sent,
+               before_enter=None, guard=None, pause=None) -> SendReport:
+    """Send the image file at *path* to *sec_uid*'s conversation; the
+    ``SendReport`` of its one line (an ``ImageLine``).
+
+    The way to the conversation is a text send's (``_reach_conversation``);
+    the line itself is ``send_image_line``. ``notify_sent(sec_uid, line)``
+    hears of the image right after the click on 「发送（1）」 and
+    ``before_enter(sec_uid, 0, line)`` runs right before it, as for a typed
+    line.
+    """
+    line = ImageLine(path)
+    report = SendReport([line])
+    try:
+        row = _reach_conversation(chat, sec_uid, report, open_conversation=open_conversation,
+                                  pause=pause or chat.wait, reading_chars=0)
+        if row is None:
+            return report
+        report.begin(line)
+
+        def commit():
+            if before_enter is not None:
+                before_enter(sec_uid, 0, line)
+            report.entering()
+
+        outcome = send_image_line(chat, line, row.get("nickname") or "", commit, guard, pause,
+                                  on_click=lambda: notify_sent(sec_uid, line))
+        report.finish(outcome)
+        if outcome.outcome != LINE_SENT:
+            logger.error(f"[Douyin4u] image to {sec_uid} not confirmed ({outcome.outcome}: {outcome.reason})")
+    except Exception as e:
+        logger.error(f"[Douyin4u] image to {sec_uid} failed partway: {e}")
+        report.interrupt()
+    if report.sent:
+        logger.info(f"[Douyin4u] sent an image to {sec_uid}")
+    return report
+
+
+def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, guard=None,
+                    pause=None, on_click=None) -> LineOutcome:
+    """Send the image *line* names into the open conversation, through the
+    composer's file input and the dialog it opens; its outcome.
+
+    The walk (measured live 2026-11-16): set the file; the dialog opens titled
+    「发送给<nickname>」, which is checked against *nickname* on letters and
+    digits only (a nickname with none cannot tell anyone apart: the secUid
+    guard alone stands then); click 「发送（1）」; the bubble shows 发送中 with
+    no ids, then gets them. ``guard()`` is asked before the file is set and
+    again before the click, as a text line's is before its first key and its
+    Enter; a guard that finds another conversation open, or a title that names
+    someone else, cancels the dialog, while a page that is not ready is left
+    alone. ``before_enter()`` runs right before the click and, if it raises,
+    the dialog is cancelled and nothing is sent. ``on_click()`` runs right
+    after the click, before anything is read (the service's ledger line).
+
+    After the click the panel is polled like a text line's, for the same
+    budget: a new image of the account's own with its ids and no marker is
+    sent; a new one marked 发送失败 is refused; neither in time is
+    unconfirmed. The thread is not held for the upload beyond that: what the
+    index shows later settles the job (contract, ``douyin_send_media``).
+    """
+    pause = pause or chat.wait
+
+    def not_sent(reason):
+        return LineOutcome(line, LINE_NOT_SENT, reason, False)
+
+    reason = _guard_stop(guard, "before its file is set", line)
+    if reason:
+        return not_sent(reason)
+    chat.bring_to_front()
+
+    before = own_images(chat)
+    if before is None:
+        # Nothing after the click could confirm it: a panel that cannot be
+        # read now is a page going wrong.
+        logger.error("[Douyin4u] the panel cannot be read, so this image could not be confirmed; not sending it")
+        return not_sent(REASON_PANEL_UNREADABLE)
+
+    try:
+        chat.set_file(str(line))
+    except Exception as e:
+        logger.error(f"[Douyin4u] could not hand the image to the composer: {e}")
+        return not_sent(REASON_FILE_DIALOG)
+    dialog = chat.wait_until(lambda: _file_dialog(chat), _DIALOG_BUDGET_MS, _DIALOG_POLL_MS)
+    if not dialog:
+        logger.error("[Douyin4u] no send-file dialog with a title and a send button came up for the image")
+        _cancel_file_dialog(chat)
+        return not_sent(REASON_FILE_DIALOG)
+    if alnum_only(dialog["title"]) != alnum_only(nickname):
+        logger.error(f"[Douyin4u] the send-file dialog names {dialog['title']!r}, not {nickname!r}; cancelled")
+        _cancel_file_dialog(chat)
+        return not_sent(REASON_WRONG_CONVERSATION)
+
+    # The beat where a person looks at the dialog before confirming it.
+    pause(sample_pre_enter_ms())
+    reason = _guard_stop(guard, "before its send click", line)
+    if reason:
+        if reason == REASON_WRONG_CONVERSATION:
+            _cancel_file_dialog(chat)
+        return not_sent(reason)
+    if before_enter is not None:
+        try:
+            before_enter()
+        except Exception as e:
+            logger.error(f"[Douyin4u] the hook before the click failed, so the image was not sent: {e}")
+            _cancel_file_dialog(chat)
+            return not_sent(REASON_COMMIT_HOOK_FAILED)
+
+    clicked = None
+    try:
+        chat.send_file_modal(_DIALOG_CLICK_MS)
+    except Exception as e:
+        clicked = e
+    if on_click is not None:
+        on_click()
+    if clicked is not None:
+        logger.error(f"[Douyin4u] the click on the dialog's send button raised: {clicked}")
+        # Whether it reached the page is not known.
+        return LineOutcome(line, LINE_UNCONFIRMED, REASON_ENTER_FAILED, entered=True)
+
+    def settled():
+        now = own_images(chat)
+        if now is None:
+            return REASON_PANEL_UNREADABLE
+        if now[1] > before[1]:
+            return REASON_REFUSED
+        return bool(now[0] - before[0])
+
+    answer = chat.wait_until(settled, _CONFIRM_BUDGET_MS, _CONFIRM_POLL_MS)
+    if answer is True:
+        return LineOutcome(line, LINE_SENT, entered=True)
+    if answer == REASON_REFUSED:
+        logger.error("[Douyin4u] the page marked the image as not sent")
+        return LineOutcome(line, LINE_NOT_SENT, REASON_REFUSED, entered=True)
+    reason = REASON_PANEL_UNREADABLE if answer == REASON_PANEL_UNREADABLE else REASON_CONFIRM_TIMEOUT
+    logger.error(f"[Douyin4u] no delivered image bubble confirmed the send ({reason}), so whether it reached the fan is not known")
+    return LineOutcome(line, LINE_UNCONFIRMED, reason, entered=True)
+
+
+def own_images(chat):
+    """The account's own image bubbles on the open panel, as ``(delivered,
+    failed)``: the server ids of those that have one and wear no marker, and
+    how many wear the failed marker. ``None`` when the panel could not be read.
+
+    Counted off the raw rows, like ``own_bubble_count``: a bubble still
+    sending has no ids, and ingest.py stops before it.
+    """
+    read = chat.read_panel()
+    if not read.ok:
+        return None
+    delivered, failed = set(), 0
+    for item in read.value.get("items") or []:
+        if not item.get("is_me") or MESSAGE_KINDS.get(item.get("raw_type")) != TYPE_IMAGE:
+            continue
+        if item.get("marker") == "failed":
+            failed += 1
+        elif not item.get("marker") and item.get("server_id") not in (None, "", "0"):
+            delivered.add(item["server_id"])
+    return frozenset(delivered), failed
+
+
+def _file_dialog(chat):
+    """The send-file dialog's read once it is open, titled and has its send
+    button; else None."""
+    read = chat.read_file_modal()
+    dialog = read.value if read.ok else {}
+    return dialog if dialog.get("open") and dialog.get("title") is not None and dialog.get("can_send") else None
+
+
+def _cancel_file_dialog(chat) -> None:
+    """Click 取消 on the send-file dialog, if one is open. A failure is only
+    logged: the send has already ended without one."""
+    try:
+        read = chat.read_file_modal()
+        if read.ok and read.value.get("open"):
+            chat.cancel_file_modal(_DIALOG_CLICK_MS)
+    except Exception as e:
+        logger.warning(f"[Douyin4u] could not cancel the send-file dialog: {e}")
