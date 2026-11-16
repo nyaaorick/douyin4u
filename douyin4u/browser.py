@@ -66,7 +66,7 @@ import subprocess
 import threading
 import time
 import urllib.request
-from typing import Callable, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 from urllib.parse import quote, urlparse
 
 logger = logging.getLogger(__name__)
@@ -116,6 +116,12 @@ _PROFILE_LOCK = "SingletonLock"
 # lines stay: the ones that say why it stopped.
 _STDERR_LINES = 200
 _STDERR_TAIL_LINES = 12
+# Variables whose name holds one of these words are never passed to Chrome:
+# the service's bearer token lives in its environment, and a child that
+# inherited it would hand it on to every process Chrome starts and to anything
+# that can read the child's environment. Chrome needs none of them.
+_SECRET_WORDS = ("TOKEN", "SECRET", "PASSWORD")
+
 # A stop asks first (SIGTERM: Chrome flushes the profile's databases and
 # exits) and only then kills.
 _STOP_GRACE_SECONDS = 10.0
@@ -411,7 +417,7 @@ class ChromeProcess:
         try:
             proc = subprocess.Popen(
                 self.argv(exe, profile), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=chrome_environment(),
                 # Its own session, so a Ctrl+C or a signal aimed at the host's
                 # process group does not reach it; stop() ends it instead.
                 **_detach_kwargs(),
@@ -490,6 +496,16 @@ class ChromeProcess:
                 proc.wait(_KILL_WAIT_SECONDS)
             except subprocess.TimeoutExpired:
                 logger.error(f"[Douyin4u] Chrome (pid {self.pid}) survived SIGKILL")
+
+
+def chrome_environment(host: Optional[Mapping[str, str]] = None) -> dict:
+    """The environment Chrome is started with: the host's (``os.environ``
+    by default), minus every variable that names a token, a secret or a
+    password (``_SECRET_WORDS``). Explicit, so nothing is inherited by
+    accident."""
+    host = os.environ if host is None else host
+    return {name: value for name, value in host.items()
+            if not any(word in name.upper() for word in _SECRET_WORDS)}
 
 
 def _detach_kwargs() -> dict:
