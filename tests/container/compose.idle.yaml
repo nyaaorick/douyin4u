@@ -1,0 +1,9 @@
+# For test_container_baseline.py only: the image's display stack with no MCP service on it. The baseline measures the
+# browser as tools/fingerprint.py launches it, and a service that started its own Chrome on the same profile and debug
+# port would be a second browser in the way. `sleep` takes the service's place as the session's command (it still
+# gets the bearer token, like the service would), and the health check skips the service it no longer has.
+services:
+  douyin4u:
+    command: ["sleep", "infinity"]
+    environment:
+      DOUYIN4U_HEALTH_SERVICE: "off"

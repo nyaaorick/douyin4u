@@ -5,14 +5,15 @@
 Opt-in and slow. Set DOUYIN4U_TEST_IMAGE to an image built by docker/build.sh
 (``douyin4u:dev``); without it every test here is skipped, so the default
 ``pytest`` run never needs Docker. Each test names the one property it proves.
-One compose project (its own name, volumes and loopback port) serves the
+One compose project (its own name, volumes and loopback ports) serves the
 module and is removed with its volumes afterwards; no Douyin page is opened.
 
     docker/build.sh && DOUYIN4U_TEST_IMAGE=douyin4u:dev python -m pytest tests/container -v
 
-The noVNC password file is bind-mounted from a temporary directory. A Docker
-VM that shares only your home folder (Colima, Docker Desktop) cannot see the
-system one: set DOUYIN4U_TEST_TMPDIR to a directory under your home.
+The project is compose.yaml with compose.idle.yaml: the display stack and no MCP
+service, so that the browser measured is the one tools/fingerprint.py launches
+(the service, with its own Chrome, is test_row10.py's). The secrets are files
+of a temporary directory (container_support.py explains DOUYIN4U_TEST_TMPDIR).
 
 The fingerprint itself is read by tools/fingerprint.py inside the container:
 Chrome launched with the image's flags, read on a secure blank page.
@@ -20,24 +21,16 @@ Chrome launched with the image's flags, read on a secure blank page.
 
 import importlib.util
 import json
-import os
-import secrets
-import socket
 import subprocess
-import tempfile
-import time
 import urllib.request
 import uuid
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-IMAGE = os.environ.get("DOUYIN4U_TEST_IMAGE")
-SERVICE = "douyin4u"
-HEALTHY_TIMEOUT_SECONDS = 180
+from container_support import IMAGE, ROOT, lock, requires_image, running_stack
 
-pytestmark = pytest.mark.skipif(not IMAGE, reason="set DOUYIN4U_TEST_IMAGE to an image built by docker/build.sh")
+pytestmark = requires_image
 
 
 def _load_fingerprint_module():
@@ -47,69 +40,10 @@ def _load_fingerprint_module():
     return module
 
 
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _lock(key):
-    for line in (ROOT / "docker" / "lock.env").read_text(encoding="utf-8").splitlines():
-        if line.startswith(key + "="):
-            return line.split("=", 1)[1]
-    raise KeyError(key)
-
-
-class Stack:
-    def __init__(self, project, env, novnc_port, password):
-        self.project = project
-        self.env = env
-        self.novnc_port = novnc_port
-        self.password = password
-
-    def compose(self, *args, check=True, timeout=300):
-        return subprocess.run(
-            ["docker", "compose", "-p", self.project, "-f", str(ROOT / "compose.yaml"), *args],
-            env=self.env, capture_output=True, text=True, check=check, timeout=timeout,
-        )
-
-    def container_id(self):
-        return self.compose("ps", "-q", SERVICE).stdout.strip()
-
-    def exec(self, *argv, user="1000", timeout=300):
-        return self.compose("exec", "-T", "--user", user, SERVICE, *argv, timeout=timeout)
-
-
 @pytest.fixture(scope="module")
 def stack():
-    if subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0:
-        pytest.fail(f"DOUYIN4U_TEST_IMAGE={IMAGE} does not exist; build it with docker/build.sh")
-    with tempfile.TemporaryDirectory(prefix="douyin4u-test-", dir=os.environ.get("DOUYIN4U_TEST_TMPDIR")) as tmp:
-        password_file = Path(tmp) / "vnc_password"
-        password = secrets.token_hex(4)  # 8 characters: all of them count in VNC authentication
-        password_file.write_text(password + "\n", encoding="utf-8")
-        password_file.chmod(0o644)  # bind-mounted as a secret; the entrypoint (root) copies it for uid 1000
-        port = _free_port()
-        env = dict(os.environ, DOUYIN4U_IMAGE=IMAGE, DOUYIN4U_VNC_PASSWORD_FILE=str(password_file),
-                   DOUYIN4U_NOVNC_PORT=str(port))
-        s = Stack(f"douyin4u-test-{uuid.uuid4().hex[:8]}", env, port, password)
-        try:
-            s.compose("up", "-d")
-            deadline = time.monotonic() + HEALTHY_TIMEOUT_SECONDS
-            while True:
-                health = subprocess.run(
-                    ["docker", "inspect", "-f", "{{.State.Health.Status}}", s.container_id()],
-                    capture_output=True, text=True,
-                ).stdout.strip()
-                if health == "healthy":
-                    break
-                if time.monotonic() > deadline:
-                    logs = s.compose("logs", "--no-color", check=False).stdout
-                    pytest.fail(f"not healthy after {HEALTHY_TIMEOUT_SECONDS} s ({health}):\n{logs}")
-                time.sleep(2)
-            yield s
-        finally:
-            s.compose("down", "--volumes", "--remove-orphans", check=False)
+    with running_stack(ROOT / "compose.yaml", Path(__file__).with_name("compose.idle.yaml")) as s:
+        yield s
 
 
 @pytest.fixture(scope="module")
@@ -136,7 +70,7 @@ def test_brands_name_google_chrome_at_the_locked_version(readout):
     uad = readout["page"]["userAgentData"]
     assert "Google Chrome" in [b["brand"] for b in uad["brands"]]
     full = {b["brand"]: b["version"] for b in uad["highEntropy"]["fullVersionList"]}
-    assert full["Google Chrome"] == _lock("CHROME_VERSION").rsplit("-", 1)[0]
+    assert full["Google Chrome"] == lock("CHROME_VERSION").rsplit("-", 1)[0]
     assert '"Google Chrome"' in readout["request_headers"]["Sec-CH-UA"]
 
 
@@ -190,8 +124,10 @@ def test_debug_port_is_not_default_loopback_only_and_unpublished(stack, readout)
     listening = readout["launch"]["cdp_listening_on"]
     assert listening and all(addr.startswith("127.0.0.1:") for addr in listening)
     published = subprocess.run(["docker", "port", stack.container_id()], capture_output=True, text=True,
-                               check=True).stdout.split()
-    assert published == ["6080/tcp", "->", f"127.0.0.1:{stack.novnc_port}"]
+                               check=True).stdout.splitlines()
+    # The service and noVNC, each on the host's loopback only; nothing else.
+    assert sorted(published) == [f"6080/tcp -> 127.0.0.1:{stack.novnc_port}",
+                                 f"8080/tcp -> 127.0.0.1:{stack.publish_port}"]
 
 
 def test_chrome_runs_inside_its_own_namespace_sandbox(readout):
@@ -245,6 +181,64 @@ def test_profile_and_data_are_named_volumes(stack):
     assert kinds["/data"] == "volume"
 
 
+def _run_in_image(*argv, user=None, timeout=120):
+    """``docker run`` of the image with no entrypoint, for what needs no stack."""
+    user_args = ["--user", user] if user else []
+    return subprocess.run(["docker", "run", "--rm", *user_args, "--entrypoint", argv[0], IMAGE, *argv[1:]],
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def test_service_environment_is_a_root_owned_hashed_install_with_no_installer(stack):
+    imports = "import douyin4u.service, mcp, cryptography, PIL, playwright"
+    assert _run_in_image("/opt/venv/bin/python", "-c", imports).returncode == 0
+    assert _run_in_image("stat", "-c", "%U", "/opt/venv").stdout.strip() == "root"
+    assert _run_in_image("touch", "/opt/venv/x", user="1000").returncode != 0  # read-only to the service's own user
+    assert _run_in_image("/opt/venv/bin/python", "-m", "pip", "--version").returncode != 0
+    assert _run_in_image("/opt/venv/bin/python", "-c", "import setuptools").returncode != 0
+    assert _run_in_image("python", "-c", "import sys; print(sys.prefix)").stdout.strip() == "/opt/venv"  # on PATH
+
+
+def test_the_image_carries_neither_the_fake_page_nor_a_profile_nor_the_tests():
+    found = _run_in_image("find", "/", "-xdev", "(", "-iname", "fake_douyin*", "-o", "-name", "browser-profile",
+                          "-o", "-path", "*/site-packages/tests", "-o", "-path", "/src", ")", "-print")
+    assert found.returncode == 0 and found.stdout.strip() == ""
+
+
+def test_the_image_holds_no_token_only_the_path_of_the_secret_file():
+    env = json.loads(subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Env}}", IMAGE],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert "DOUYIN4U_MCP_TOKEN_FILE=/run/secrets/mcp_token" in env
+    assert not [e for e in env if e.startswith("DOUYIN4U_MCP_TOKEN=")]
+    assert "DOUYIN4U_HOST=0.0.0.0" in env and "DOUYIN4U_PORT=8080" in env and "DOUYIN4U_DISPLAY=:99" in env
+
+
+def test_only_the_services_own_process_holds_the_token(stack):
+    # The idle stack's `sleep` stands in for the service: the session hands the token to that process alone.
+    script = ('for p in /proc/[0-9]*; do tr "\\0" "\\n" < $p/environ 2>/dev/null | '
+              'grep -q "^DOUYIN4U_MCP_TOKEN=" && cat $p/comm; done; true')
+    assert stack.exec("sh", "-c", script).stdout.split() == ["sleep"]
+    assert stack.exec("test", "-e", "/run/douyin4u/mcp-token", check=False).returncode != 0  # no private copy left
+    inspected = subprocess.run(["docker", "inspect", stack.container_id()], capture_output=True, text=True,
+                               check=True).stdout
+    assert stack.token not in inspected  # not in the container's environment, command or mounts' paths
+
+
+def test_health_check_asks_the_service_unless_told_there_is_none(stack):
+    asked = stack.exec("env", "-u", "DOUYIN4U_HEALTH_SERVICE", "/usr/local/bin/douyin4u-health", check=False)
+    assert asked.returncode == 1 and "/healthz" in asked.stdout  # no service in this stack to answer
+    assert stack.exec("/usr/local/bin/douyin4u-health", check=False).returncode == 0
+
+
+def test_playwright_driver_and_screen_grab_run_in_the_read_only_container(stack):
+    # What the service needs of its venv, as uid 1000 on the read-only root with the tmpfs home.
+    script = ("from playwright.sync_api import sync_playwright; from PIL import ImageGrab, features; "
+              "assert features.check('xcb'); "
+              "p = sync_playwright().start(); p.stop(); "
+              "img = ImageGrab.grab(xdisplay=':99'); print(img.size)")
+    run = stack.exec("python", "-c", script)
+    assert run.stdout.strip() == "(1920, 1080)"
+
+
 def test_container_refuses_to_start_without_a_vnc_password():
     run = subprocess.run(["docker", "run", "--rm", IMAGE], capture_output=True, text=True, timeout=120)
     assert run.returncode != 0
@@ -265,3 +259,10 @@ def test_container_refuses_a_profile_locked_by_another_host():
         assert "locked by host 'elsewhere'" in run.stderr
     finally:
         subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
+
+
+def test_container_refuses_to_start_without_the_mcp_token():
+    run = subprocess.run(["docker", "run", "--rm", "-e", "DOUYIN4U_VNC=off", IMAGE], capture_output=True, text=True,
+                         timeout=120)
+    assert run.returncode != 0
+    assert "MCP bearer token file /run/secrets/mcp_token is missing" in run.stderr
