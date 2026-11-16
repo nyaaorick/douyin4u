@@ -5,7 +5,8 @@
 Kept apart from ``client.py`` because it is a different language with
 different constraints, and because keeping it inline pushed that file past
 this project's 800-line ceiling. Nothing here executes in Python; each
-constant is a string handed to ``page.evaluate()``.
+constant is a string handed to ``page.evaluate()``, always with
+``script_arg()`` as its one argument.
 
 The page is Douyin's main-site chat, ``www.douyin.com/chat?isPopup=1`` (the
 message window opened from the right-hand sidebar of ``www.douyin.com/user/self``).
@@ -20,13 +21,11 @@ Three conventions hold across the scripts, and all are load-bearing:
    Playwright transport a live object graph across the CDP boundary once
    produced a "circular reference detected" failure in Python. Stringifying
    inside the browser means only inert text ever crosses that boundary.
-2. **``data-e2e`` hooks first, class names second.** This page ships test
-   hooks (``conversation-item``, ``msg-input``) that are the most stable
-   handle it offers, and they are used wherever one exists. Where none does,
-   the page's CSS-module class names are *unhashed* component paths
-   (``messageMessageBoxmessageBox``), matched as whole class tokens -- a
-   substring match would also catch their siblings
-   (``conversationConversationItemtitleWrapper`` contains ``...title``).
+2. **No selector is written here.** Every hook, class name and fiber prop
+   comes from ``selectors.SELECTORS``, which each script receives as
+   ``arg.sel``, so a page change is fixed in that one table. (A table spliced
+   into the JS text instead would turn every literal brace here into an
+   escape.)
 3. **Identity comes from the objects React renders, not from the DOM.** The
    fan's ``secUid``, each message's ``serverId`` and sequence reach no DOM
    attribute; they sit on the conversation and message objects in the fiber
@@ -37,6 +36,14 @@ Three conventions hold across the scripts, and all are load-bearing:
 See ``client.py``'s module docstring for why the fiber tree has to be
 walked at all.
 """
+
+from douyin4u.page.selectors import SELECTORS
+
+
+def script_arg(**extra) -> dict:
+    """The one argument every script here takes: the selector table, plus
+    whatever that script reads beside it (``serverId`` for JS_CONVERT_VOICE)."""
+    return {"sel": SELECTORS, **extra}
 
 # Read the visible conversation roster. Each row's conversation object sits
 # one fiber level above its `data-e2e="conversation-item"` element (found by a
@@ -49,15 +56,17 @@ walked at all.
 # alone cannot (see inbound.InboundScanMixin._changed). `type` 1 is a one-to-one chat;
 # anything else is treated as a group and never opened (fail closed).
 JS_READ_ROSTER = r"""
-() => {
+(arg) => {
+  const S = arg.sel;
   const findFiberKey = (el) => Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
   const conversationOf = (el) => {
+    const spec = S.fiber.conversation;
     const key = findFiberKey(el);
     let fiber = key ? el[key] : null;
-    for (let i = 0; i < 6 && fiber; i++) {
+    for (let i = 0; i < spec.depth && fiber; i++) {
       const props = fiber.memoizedProps;
-      const convo = props && typeof props === 'object' ? props.conversation : null;
-      if (convo && typeof convo === 'object' && typeof convo.toParticipantSecUserId === 'string') return convo;
+      const convo = props && typeof props === 'object' ? props[spec.prop] : null;
+      if (convo && typeof convo === 'object' && typeof convo[spec.requires] === 'string') return convo;
       fiber = fiber.return;
     }
     return null;
@@ -75,7 +84,7 @@ JS_READ_ROSTER = r"""
     return '';
   };
   const results = [];
-  document.querySelectorAll('[data-e2e="conversation-item"]').forEach((row, index) => {
+  document.querySelectorAll(S.row).forEach((row, index) => {
     // A row with no layout cannot be clicked. The creator-center page had
     // zero-area phantom duplicates of real rows (2026-09-16); none have been
     // seen here, but a click aimed at one fails the same way, so skip it.
@@ -85,7 +94,7 @@ JS_READ_ROSTER = r"""
     if (!convo) return; // shape not found -- fail closed, skip this entry
     const last = convo.lastMessage || null;
     const created = last && last.createdAt ? new Date(last.createdAt).getTime() : NaN;
-    const title = row.querySelector('.conversationConversationItemtitle');
+    const title = row.querySelector(S.row_title);
     results.push({
       index,
       sec_uid: convo.toParticipantSecUserId || '',
@@ -94,7 +103,7 @@ JS_READ_ROSTER = r"""
       is_from_me: Boolean(last && last.isFromMe),
       preview_text: last ? textOf(last) : '',
       nickname: title ? String(title.innerText || '').trim() : '',
-      is_active: /(^|\s)conversationConversationItemcurConversation(\s|$)/.test(String(row.className)),
+      is_active: row.classList.contains(S.row_active_token),
       created_time_ms: Number.isFinite(created) ? created : null,
       // The newest message's sequence: what the open panel must be showing
       // before a drain of it may count as complete (tracker.panel_is_behind).
@@ -131,7 +140,8 @@ JS_READ_ROSTER = r"""
 # the creator-center chat on 2026-09-21 came back like this, while the same
 # account's phone messages in the same thread did not.
 JS_READ_PANEL = r"""
-() => {
+(arg) => {
+  const S = arg.sel;
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   const findFiberKey = (el) => Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
   const idText = (v) => (v === null || v === undefined) ? '' : String(v);
@@ -164,13 +174,15 @@ JS_READ_PANEL = r"""
   // the roster call) could already be stale by the time these rows are
   // collected, which would file one fan's messages under another fan's id.
   // The roster's highlighted row is only the fallback.
-  const listEl = document.querySelector('.messageMessageListwrapper');
-  let current = listEl ? propOf(listEl, 'curConversation', 6) : null;
-  if (!current || typeof current.toParticipantSecUserId !== 'string') {
-    const activeRow = document.querySelector('[data-e2e="conversation-item"].conversationConversationItemcurConversation');
-    current = activeRow ? propOf(activeRow, 'conversation', 6) : null;
+  const curSpec = S.fiber.cur_conversation;
+  const rowSpec = S.fiber.conversation;
+  const listEl = document.querySelector(S.list_wrapper);
+  let current = listEl ? propOf(listEl, curSpec.prop, curSpec.depth) : null;
+  if (!current || typeof current[curSpec.requires] !== 'string') {
+    const activeRow = document.querySelector(S.row + '.' + S.row_active_token);
+    current = activeRow ? propOf(activeRow, rowSpec.prop, rowSpec.depth) : null;
   }
-  const activeSecUid = current && typeof current.toParticipantSecUserId === 'string' ? current.toParticipantSecUserId : '';
+  const activeSecUid = current && typeof current[rowSpec.requires] === 'string' ? current.toParticipantSecUserId : '';
   const activeShortId = current ? idText(current.shortId) : '';
 
   const bubbleText = (contentEl) => {
@@ -189,29 +201,28 @@ JS_READ_PANEL = r"""
       const parsed = JSON.parse((msg && msg.content) || '{}');
       if (typeof parsed.text === 'string') return parsed.text;
     } catch (e) { /* fall back to what is on screen */ }
-    const textEl = el.querySelector('[class*="TextMessageTexttextInnerContent"]');
+    const textEl = el.querySelector(S.text_inner);
     return textEl ? bubbleText(textEl) : '';
   };
   // A voice note's transcript exists only on screen, once 转文字 has been
   // clicked (JS_CONVERT_VOICE): the message's own `ai_audio_text` stays empty
   // either way (checked live 2026-10-07).
   const voiceTextOf = (el) => {
-    const textEl = el.querySelector('[class*="MessageItemAudiovoiceText"]:not([class*="Divider"])');
+    const textEl = el.querySelector(S.voice_text);
     return textEl ? textEl.textContent : '';
   };
 
-  const boxes = Array.from(document.querySelectorAll('.messageMessageBoxmessageBox'))
+  const boxes = Array.from(document.querySelectorAll(S.message_box))
     .map((el) => ({ el, top: el.getBoundingClientRect().top }))
     .sort((a, b) => a.top - b.top);
 
   const items = boxes.map(({ el }, index) => {
-    const msg = propOf(el, 'message', 4);
-    const cls = String(el.className);
-    const isMe = msg ? Boolean(msg.isFromMe) : /(^|\s)messageMessageBoxisFromMe(\s|$)/.test(cls);
+    const msg = propOf(el, S.fiber.message.prop, S.fiber.message.depth);
+    const isMe = msg ? Boolean(msg.isFromMe) : el.classList.contains(S.from_me_token);
     let kind = 'unknown';
-    if (el.querySelector('[class*="MessageItemAudio"]')) kind = 'voice';
-    else if (el.querySelector('[class*="MessageItemText"]')) kind = 'text';
-    else if (el.querySelector('[class*="MessageItemImage"]')) kind = 'image';
+    if (el.querySelector(S.voice_item)) kind = 'voice';
+    else if (el.querySelector(S.text_item)) kind = 'text';
+    else if (el.querySelector(S.image_item)) kind = 'image';
     const ext = (msg && msg.ext) || {};
     const created = msg ? new Date(msg.createdAt).getTime() : NaN;
     let text = '';
@@ -235,10 +246,10 @@ JS_READ_PANEL = r"""
   // rotated 180deg, so scrollTop 0 is the newest message (at the visual
   // bottom) and anything more is the operator reading history -- in which
   // case the newest messages are not rendered at all.
-  const scroller = document.querySelector('.messageMessageListlist');
+  const scroller = document.querySelector(S.list_scroller);
   const scrolledPx = scroller ? Math.abs(scroller.scrollTop) : null;
 
-  const headerEl = document.querySelector('.RightPanelHeadertitle');
+  const headerEl = document.querySelector(S.header_title);
   return JSON.stringify({
     header_text: headerEl ? norm(headerEl.textContent) : null,
     active_sec_uid: activeSecUid,
@@ -259,8 +270,9 @@ JS_READ_PANEL = r"""
 # change the server never sees. The scroller is rotated 180deg, so 0 is the
 # newest end (see JS_READ_PANEL's scrolled_px).
 JS_SCROLL_TO_NEWEST = r"""
-() => {
-  const scroller = document.querySelector('.messageMessageListlist');
+(arg) => {
+  const S = arg.sel;
+  const scroller = document.querySelector(S.list_scroller);
   if (!scroller) return JSON.stringify({ scrolled_back: false, before: null });
   const before = Math.abs(scroller.scrollTop);
   scroller.scrollTop = 0;
@@ -280,38 +292,41 @@ JS_SCROLL_TO_NEWEST = r"""
 # Synthetic events: no real mouse moves and focus stays in the composer, so a
 # reply being typed is not interrupted. Only an item whose text is exactly
 # 转文字 is clicked, and only when there is exactly one: 撤回 and 删除 sit in
-# the same menu. Takes the message's serverId; resolves once the item was
-# clicked or the menu did not offer it.
+# the same menu. Takes the message's serverId (``script_arg(serverId=...)``);
+# resolves once the item was clicked or the menu did not offer it.
 JS_CONVERT_VOICE = r"""
-async (serverId) => {
+async (arg) => {
+  const S = arg.sel;
+  const serverId = arg.serverId;
   const done = (status) => JSON.stringify({ voice_convert: status });
   const messageOf = (el) => {
+    const spec = S.fiber.message;
     const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
     let fiber = key ? el[key] : null;
-    for (let i = 0; i < 4 && fiber; i++) {
+    for (let i = 0; i < spec.depth && fiber; i++) {
       const props = fiber.memoizedProps;
-      if (props && props.message && typeof props.message === 'object') return props.message;
+      if (props && props[spec.prop] && typeof props[spec.prop] === 'object') return props[spec.prop];
       fiber = fiber.return;
     }
     return null;
   };
-  const box = Array.from(document.querySelectorAll('.messageMessageBoxmessageBox')).find((el) => {
+  const box = Array.from(document.querySelectorAll(S.message_box)).find((el) => {
     const msg = messageOf(el);
     return msg && String(msg.serverId) === serverId;
   });
   if (!box) return done('not_on_screen');
-  if (box.querySelector('[class*="MessageItemAudiovoiceText"]:not([class*="Divider"])')) return done('already');
-  const target = box.querySelector('[class*="MessageItemAudioaudioBox"]');
+  if (box.querySelector(S.voice_text)) return done('already');
+  const target = box.querySelector(S.voice_box);
   if (!target) return done('not_voice');
   const r = target.getBoundingClientRect();
   target.dispatchEvent(new MouseEvent('contextmenu', {
     bubbles: true, cancelable: true, button: 2, clientX: r.x + 10, clientY: r.y + 10,
   }));
   for (let waited = 0; waited <= 1500; waited += 100) {
-    const items = Array.from(document.querySelectorAll('[class*="MessageOperatePopBodydesc"]'))
-      .filter((n) => n.textContent.trim() === '转文字');
+    const items = Array.from(document.querySelectorAll(S.menu_label))
+      .filter((n) => n.textContent.trim() === S.menu_transcribe_text);
     if (items.length === 1) {
-      const button = items[0].closest('[class*="MessageOperatePopBodybuttonItem"]') || items[0];
+      const button = items[0].closest(S.menu_item) || items[0];
       button.click();
       return done('clicked');
     }
@@ -344,8 +359,9 @@ async (serverId) => {
 # not read: a browser window that is merely behind another one still types
 # fine, so it must never gate a send.
 JS_COMPOSER_STATE = r"""
-() => {
-  const el = document.querySelector('[data-e2e="msg-input"] [contenteditable="true"]');
+(arg) => {
+  const S = arg.sel;
+  const el = document.querySelector(S.composer);
   if (!el) return JSON.stringify({ text: '', focused: false });
   const active = document.activeElement;
   return JSON.stringify({
@@ -378,7 +394,8 @@ JS_COMPOSER_STATE = r"""
 # channel -- no roster and no composer reads as `chat_not_rendered` -- it is
 # just named less precisely. So is an inbox with no conversations at all.
 JS_DETECT_STATE = r"""
-() => {
+(arg) => {
+  const S = arg.sel;
   const visible = (el) => {
     if (!el) return false;
     const rect = el.getBoundingClientRect();
@@ -391,17 +408,12 @@ JS_DETECT_STATE = r"""
         && Number(style.opacity) > 0.01;
   };
 
-  const challenge = Array.from(document.querySelectorAll(
-    '[id*="verifycenter"], [class*="verifycenter"], [id*="nocaptcha"],'
-    + ' [class*="nocaptcha"], [class*="captcha"]'
-  )).some(visible);
+  const challenge = Array.from(document.querySelectorAll(S.challenge)).some(visible);
 
-  const loggedOut = document.querySelectorAll(
-    '.douyin_login_new_class, [class*="douyin-login-container-"]'
-  ).length > 0;
+  const loggedOut = document.querySelectorAll(S.logged_out).length > 0;
 
-  const chatReady = document.querySelectorAll('[data-e2e="conversation-item"]').length > 0
-    || document.querySelectorAll('[data-e2e="msg-input"]').length > 0;
+  const chatReady = document.querySelectorAll(S.row).length > 0
+    || document.querySelectorAll(S.composer_hook).length > 0;
 
   return JSON.stringify({
     challenge: challenge,

@@ -20,6 +20,7 @@ from douyin4u.page.scripts import (
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
+    script_arg,
 )
 
 T0 = 1_789_000_000_000
@@ -49,8 +50,8 @@ SCENARIO = {
 }
 
 
-def run(page, script, *args):
-    return json.loads(page.evaluate(script, *args))
+def run(page, script, **extra):
+    return json.loads(page.evaluate(script, script_arg(**extra)))
 
 
 def load(page, scenario=None, **config):
@@ -133,11 +134,11 @@ def test_convert_voice_clicks_only_its_menu_item_and_the_transcript_is_read(fake
     load(fake_page)
     voice = run(fake_page, JS_READ_PANEL)["items"][2]
 
-    assert run(fake_page, JS_CONVERT_VOICE, voice["server_id"]) == {"voice_convert": "clicked"}
+    assert run(fake_page, JS_CONVERT_VOICE, serverId=voice["server_id"]) == {"voice_convert": "clicked"}
     fake_page.wait_for_function("() => document.querySelector('.MessageItemAudiovoiceText')")
 
     assert run(fake_page, JS_READ_PANEL)["items"][2]["text"] == "语音内容"
-    assert run(fake_page, JS_CONVERT_VOICE, voice["server_id"]) == {"voice_convert": "already"}
+    assert run(fake_page, JS_CONVERT_VOICE, serverId=voice["server_id"]) == {"voice_convert": "already"}
     # 撤回 and 删除 share the menu; neither was ever clicked.
     assert fake_page.evaluate("() => window.__fake.log") == []
 
@@ -146,8 +147,8 @@ def test_convert_voice_says_why_when_there_is_nothing_to_convert(fake_page):
     load(fake_page)
     text = run(fake_page, JS_READ_PANEL)["items"][0]
 
-    assert run(fake_page, JS_CONVERT_VOICE, "no-such-id") == {"voice_convert": "not_on_screen"}
-    assert run(fake_page, JS_CONVERT_VOICE, text["server_id"]) == {"voice_convert": "not_voice"}
+    assert run(fake_page, JS_CONVERT_VOICE, serverId="no-such-id") == {"voice_convert": "not_on_screen"}
+    assert run(fake_page, JS_CONVERT_VOICE, serverId=text["server_id"]) == {"voice_convert": "not_voice"}
 
 
 # ------------------------------------------------------------------ scroll

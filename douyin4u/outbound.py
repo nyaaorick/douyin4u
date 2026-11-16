@@ -31,7 +31,8 @@ from douyin4u.humanize import (
     sample_reading_ms,
     sample_thinking_pause_ms,
 )
-from douyin4u.page.scripts import JS_COMPOSER_STATE
+from douyin4u.page.scripts import JS_COMPOSER_STATE, script_arg
+from douyin4u.page.selectors import SELECTORS
 from douyin4u.tracker import alnum_only
 
 logger = logging.getLogger(__name__)
@@ -43,10 +44,6 @@ logger = logging.getLogger(__name__)
 _SEND_CONFIRM_RETRY_MS = 1200
 # How long Douyin is given to clear the composer and paint the new bubble.
 _POST_ENTER_SETTLE_MS = 1500
-
-# The page's own test hook for the message box (see client.py's module
-# docstring); also written out inside page/scripts.py.
-_SEL_COMPOSER = '[data-e2e="msg-input"] [contenteditable="true"]'
 
 
 def reply_lines(text: str) -> list:
@@ -155,7 +152,7 @@ class OutboundMixin:
         except Exception as e:
             logger.warning(f"[Douyin4u] could not bring the tab to the front: {e}")
 
-        composer = self._page.locator(_SEL_COMPOSER)
+        composer = self._page.locator(SELECTORS["composer"])
         try:
             composer.click(timeout=8000)
             self._clear_composer()
@@ -319,7 +316,7 @@ class OutboundMixin:
         caller treats that as "do not send", which is the safe direction.
         """
         try:
-            return json.loads(self._page.evaluate(JS_COMPOSER_STATE))
+            return json.loads(self._page.evaluate(JS_COMPOSER_STATE, script_arg()))
         except Exception:
             return {"text": "", "focused": False}
 

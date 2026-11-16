@@ -90,7 +90,8 @@ from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.outbound import OutboundMixin, reply_lines
-from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER
+from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER, script_arg
+from douyin4u.page.selectors import SELECTORS
 from douyin4u.tracker import InboundMarks
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ PAGE_CHALLENGE = "challenge"
 PAGE_WRONG_PAGE = "wrong_page"
 PAGE_LOADING = "loading"
 # Right URL, fully loaded, yet no roster, tabs or composer: a stuck render,
-# or Douyin changed the page and page/scripts.py's selectors need updating.
+# or Douyin changed the page and page/selectors.py needs updating.
 PAGE_CHAT_NOT_RENDERED = "chat_not_rendered"
 PAGE_UNREADABLE = "page_unreadable"
 PAGE_STATES = (
@@ -152,13 +153,6 @@ _RETURN_RETRY_SECONDS = 300.0
 _NAVIGATE_TIMEOUT_MS = 20000
 # The SPA keeps mounting after "load"; same settle time as the smoke test.
 _SPA_SETTLE_MS = 1500
-
-# The page's own test hook for a roster row (see the module docstring).
-# JS_READ_ROSTER's `index` counts matches of it, which is what makes
-# `.nth(index)` click the row it describes. Also written out inside
-# page/scripts.py -- it can't be interpolated into those raw JS blocks without
-# turning them into f-strings and escaping every literal brace.
-_SEL_CONVERSATION_ROW = '[data-e2e="conversation-item"]'
 
 # send_text() statuses. 0 is delivered in full, as with ``Wcf.send_text``;
 # every negative value means nothing went out.
@@ -747,7 +741,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
         """
         try:
             url = self._page.url or ""
-            state = json.loads(self._page.evaluate(JS_DETECT_STATE))
+            state = json.loads(self._page.evaluate(JS_DETECT_STATE, script_arg()))
         except Exception as e:
             self._page_detail = str(e)
             return PAGE_UNREADABLE
@@ -809,7 +803,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
             logger.warning(
                 f"{prefix} the chat page loaded but shows no conversation list, tabs "
                 "or composer -- reload the tab; if it persists, Douyin changed the "
-                "page and page/scripts.py's selectors need updating"
+                "page and page/selectors.py needs updating"
             )
         else:
             logger.error(f"{prefix} could not read the attached tab: {detail}")
@@ -832,7 +826,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
     # ----------------------------------------------------------- page reads
     def _read_roster(self) -> list:
         try:
-            raw = self._page.evaluate(JS_READ_ROSTER)
+            raw = self._page.evaluate(JS_READ_ROSTER, script_arg())
         except Exception as e:
             logger.error(f"[Douyin4u] roster read failed: {e}")
             return []
@@ -850,7 +844,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
         real answer about the page.
         """
         try:
-            raw = self._page.evaluate(JS_READ_PANEL)
+            raw = self._page.evaluate(JS_READ_PANEL, script_arg())
         except Exception as e:
             logger.error(f"[Douyin4u] panel read failed: {e}")
             return None
@@ -895,7 +889,9 @@ class Douyin(InboundScanMixin, OutboundMixin):
         except Exception as e:
             logger.warning(f"[Douyin4u] could not bring the tab to the front: {e}")
         try:
-            self._page.locator(_SEL_CONVERSATION_ROW).nth(index).click(timeout=8000)
+            # JS_READ_ROSTER's `index` counts matches of this same selector,
+            # which is what makes nth() click the row it describes.
+            self._page.locator(SELECTORS["row"]).nth(index).click(timeout=8000)
         except Exception as e:
             logger.warning(f"[Douyin4u] could not click conversation row {index}: {e}")
             return False

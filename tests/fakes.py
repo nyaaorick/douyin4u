@@ -91,7 +91,7 @@ class FakePage:
     def evaluate(self, js, *args, **kwargs):
         self.evaluated.append(js)
         if js is JS_CONVERT_VOICE:
-            self.voice_converts.append(args[0] if args else None)
+            self.voice_converts.append(args[0]["serverId"])
             return json.dumps({"voice_convert": "clicked"})
         if js is JS_SCROLL_TO_NEWEST:
             self.scrolled_back += 1

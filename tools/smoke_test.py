@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL  # noqa: E402
 from douyin4u.client import _on_chat_page  # noqa: E402
-from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER  # noqa: E402
+from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER, script_arg  # noqa: E402
 
 _ROSTER_PRINT_LIMIT = 20
 _PANEL_TAIL_LIMIT = 5
@@ -72,7 +72,7 @@ def _find_chat_page(browser):
 
 
 def _print_state(page) -> dict:
-    state = json.loads(page.evaluate(JS_DETECT_STATE))
+    state = json.loads(page.evaluate(JS_DETECT_STATE, script_arg()))
     print("\n--- page state (the same check the client runs every tick) ---")
     print(json.dumps(state, ensure_ascii=False, indent=2))
     if state.get("challenge"):
@@ -87,7 +87,7 @@ def _print_state(page) -> dict:
 
 
 def _print_roster(page) -> list:
-    roster = json.loads(page.evaluate(JS_READ_ROSTER))
+    roster = json.loads(page.evaluate(JS_READ_ROSTER, script_arg()))
     print(f"\n--- roster: {len(roster)} conversation(s) ---")
     for row in roster[:_ROSTER_PRINT_LIMIT]:
         print(
@@ -101,7 +101,7 @@ def _print_roster(page) -> list:
 
 
 def _print_panel(page) -> dict:
-    panel = json.loads(page.evaluate(JS_READ_PANEL))
+    panel = json.loads(page.evaluate(JS_READ_PANEL, script_arg()))
     print(f"\n--- open panel: {panel.get('header_text')!r} ---")
     print(f"  active_sec_uid={panel.get('active_sec_uid')!r}")
     items = panel.get("items") or []

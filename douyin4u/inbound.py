@@ -38,7 +38,7 @@ import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
-from douyin4u.page.scripts import JS_CONVERT_VOICE, JS_SCROLL_TO_NEWEST
+from douyin4u.page.scripts import JS_CONVERT_VOICE, JS_SCROLL_TO_NEWEST, script_arg
 from douyin4u.tracker import messages_after, panel_is_behind, read_panel_messages
 
 logger = logging.getLogger(__name__)
@@ -294,7 +294,9 @@ class InboundScanMixin:
         only logged: the note is then handed out without text once the wait
         is over, like any note Douyin could not transcribe."""
         try:
-            status = json.loads(self._page.evaluate(JS_CONVERT_VOICE, server_id)).get("voice_convert")
+            status = json.loads(
+                self._page.evaluate(JS_CONVERT_VOICE, script_arg(serverId=server_id))
+            ).get("voice_convert")
         except Exception as e:
             logger.warning(f"[Douyin4u] could not ask Douyin to transcribe {sec_uid}'s voice note: {e}")
             return
@@ -338,7 +340,7 @@ class InboundScanMixin:
             return
         self._behind_since.pop(sec_uid, None)
         try:
-            result = json.loads(self._page.evaluate(JS_SCROLL_TO_NEWEST))
+            result = json.loads(self._page.evaluate(JS_SCROLL_TO_NEWEST, script_arg()))
         except Exception as e:
             logger.warning(f"[Douyin4u] could not scroll {sec_uid}'s conversation back to its newest message: {e}")
             return
@@ -381,7 +383,7 @@ class InboundScanMixin:
         logger.warning(
             f"[Douyin4u] could not read message ids in {sec_uid}'s open conversation; nothing "
             "from it is handed out until they can be read. If this persists, Douyin changed "
-            "the page and page/scripts.py's JS_READ_PANEL needs updating"
+            "the page and page/selectors.py needs updating"
         )
 
     def _hand_out(self, sec_uid: str, row: dict, new: list):
