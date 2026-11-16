@@ -70,6 +70,7 @@ instead of naming the logout. A logged-out or challenged page now suspends
 all work, says so once, and waits for a human.
 """
 
+import collections
 import logging
 import queue
 import threading
@@ -134,6 +135,12 @@ class SendHandle:
     sent later", which is what the old unguarded queue could only warn
     about. A send that has started is never cut short: half a reply would
     stay on the fan's screen and the rest in the composer.
+
+    One way back: a send the page thread took and then could not begin --
+    the page stopped being ready (a logout, a challenge) before any line's
+    Enter -- returns to ``pending`` at the front of the queue, still
+    withdrawable, with ``blocked_reason`` saying why (``page_not_ready``)
+    until the page thread takes it again.
     """
 
     def __init__(self, receiver: str, text: str, total: int, before_enter=None):
@@ -142,6 +149,7 @@ class SendHandle:
         self.total = total
         self.before_enter = before_enter
         self.result: Optional[SendResult] = None
+        self.blocked_reason = ""
         self._done = threading.Event()
         self._state = "pending"
         self._lock = threading.Lock()
@@ -180,11 +188,48 @@ class SendHandle:
             if self._state != "pending":
                 return False
             self._state = "started"
+            self.blocked_reason = ""
             return True
+
+    def _release(self, reason: str) -> None:
+        """Back to ``pending``: taken, and nothing of it reached an Enter."""
+        with self._lock:
+            if self._state == "started":
+                self._state = "pending"
+                self.blocked_reason = reason
 
     def _finish(self, result: SendResult) -> None:
         self.result = result
         self._done.set()
+
+
+class SendQueue:
+    """Sends waiting for the page thread, oldest first: ``queue.Queue``'s
+    ``put``, ``get_nowait`` and ``empty``, plus ``put_back``, which returns a
+    send the page thread could not begin to the front, so it keeps its place
+    ahead of every send queued after it."""
+
+    def __init__(self):
+        self._items = collections.deque()
+        self._lock = threading.Lock()
+
+    def put(self, handle: SendHandle) -> None:
+        with self._lock:
+            self._items.append(handle)
+
+    def put_back(self, handle: SendHandle) -> None:
+        with self._lock:
+            self._items.appendleft(handle)
+
+    def get_nowait(self) -> SendHandle:
+        with self._lock:
+            if not self._items:
+                raise queue.Empty
+            return self._items.popleft()
+
+    def empty(self) -> bool:
+        with self._lock:
+            return not self._items
 
 
 def _sync_playwright():
@@ -281,7 +326,7 @@ class Douyin(PageLoop, InboundScanMixin):
         self._msg_queue = queue.Queue()
         # Where read messages go, and where positions are read back from.
         self._sink = sink if sink is not None else QueueSink(self._marks, self._msg_queue)
-        self._commands = queue.Queue()
+        self._commands = SendQueue()
         self._sent_listeners: List[SentListener] = []
 
         self._roster_lock = threading.Lock()

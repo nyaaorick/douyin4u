@@ -198,9 +198,13 @@ class PageLoop:
         The page is checked before each one, not once per pass: a send can end
         in a challenge or a logout, and the next would run straight into it. A
         send not taken stays queued, unclaimed, so its caller can still
-        withdraw it. Every command that is taken is finished whatever happens
-        to it -- a caller blocked in ``send_text`` must never be left waiting
-        on one that raised.
+        withdraw it. So does one taken and then stopped before any of its
+        lines reached Enter because the page stopped being ready: nothing of
+        it reached the page, so it goes back to the front of the queue
+        (contract, douyin_send_text: "before the first line nothing is typed
+        and the job is queued again"). Every other command that is taken is
+        finished whatever happens to it -- a caller blocked in ``send_text``
+        must never be left waiting on one that raised.
         """
         while not self._commands.empty():
             if self._guard():
@@ -212,12 +216,24 @@ class PageLoop:
             if not command._claim():
                 continue  # withdrawn by a caller that stopped waiting
             result = SendResult(STATUS_FAILED, 0, command.total)
+            blocked = ""
             try:
-                result = self._send_now(command.receiver, command.text, command.before_enter).result()
-            except Exception as e:
-                logger.error(f"[Douyin4u] send to {command.receiver} failed: {e}")
+                try:
+                    result = self._send_now(command.receiver, command.text, command.before_enter).result()
+                except Exception as e:
+                    logger.error(f"[Douyin4u] send to {command.receiver} failed: {e}")
+                if not any(line.entered for line in result.lines):
+                    blocked = self._guard()
             finally:
-                command._finish(result)
+                if blocked:
+                    command._release(blocked)
+                    self._commands.put_back(command)
+                else:
+                    command._finish(result)
+            if blocked:
+                logger.info(f"[Douyin4u] send to {command.receiver} stays queued: the page is not ready "
+                            "and nothing of it was sent")
+                return
 
     def _send_now(self, sec_uid: str, text: str, before_enter=None) -> SendReport:
         """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""

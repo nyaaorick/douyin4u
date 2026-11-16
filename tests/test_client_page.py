@@ -356,7 +356,6 @@ def _challenged_at_detect_read(page, nth):
     page.evaluate = counting
 
 
-@pytest.mark.xfail(strict=True, reason="a send stopped by a challenge before its first key fails instead of staying queued")
 def test_a_send_a_challenge_stops_before_its_first_key_stays_queued(client):
     """The check before the send passed, then a challenge came up before the
     first line's first key. Nothing was typed, so the contract keeps it
@@ -370,6 +369,7 @@ def test_a_send_a_challenge_stops_before_its_first_key_stays_queued(client):
     client._run_sends()
 
     assert (command.result, command.started, client._commands.empty()) == (None, False, False)
+    assert command.blocked_reason == "page_not_ready"
     page.state = dict(page.state, challenge=False)
     client._run_sends()
     assert command.result.status == STATUS_OK and page.delivered == ["你好"]
