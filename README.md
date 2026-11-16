@@ -1,10 +1,21 @@
 # douyin4u
 
-Douyin private messages behind a client shaped like WeChatFerry's
-`wcferry.Wcf` — so a host that already speaks WeChatFerry reaches Douyin with
-the same code.
+The Douyin channel of Agent Heron: Douyin private messages, read and sent
+through the web chat page, to be exposed as an MCP server that an agent uses as
+its client.
 
 > **Not for use in mainland China.** It is published for research and education; you are solely responsible for how you use it, and the authors accept no liability.
+
+## Where it stands
+
+| | |
+|---|---|
+| **Today** | A Python client, `douyin4u.Douyin`, with a `wcferry.Wcf`-shaped interface (below). It is what v1's host was built against. |
+| **Next** | An MCP wrapper that runs on a Linux server beside the agent. It takes the same tool shape as its sibling channel wechat-heron (`wechat_list_messages` with a durable cursor, `wechat_send_text`, ...), so one MCP client serves both channels. Tool names and schemas are not written yet; they go into a contract in the `spec` repo first. |
+| **Is** | A standalone repo. Never a git submodule of the agent or of anything else. |
+
+The wrapper changes how the client is reached, not what it guarantees: the
+section "What it guarantees" below is the behaviour it must keep.
 
 There is no vendor SDK for this: Douyin's private-message API needs an
 enterprise / blue-V account and a review. douyin4u instead drives the same
@@ -85,7 +96,11 @@ typing or sending.
 
 ## Used by
 
-[CowAgent-Rev](https://github.com/nyaaorick/CowAgent-Rev) mounts this repository
-as a git submodule beside `WeChatFerry/`; its `channel/douyin/gateway.py` is
-the host side. See `docs/RPA_NOTES.md` for the page research behind all of
-the above.
+Agent Heron's agent, as an MCP client of the wrapper above (not built yet).
+
+v1, [CowAgent-Rev](https://github.com/nyaaorick/CowAgent-Rev) (archived,
+read-only), mounted this repository as a git submodule beside `WeChatFerry/`;
+its `channel/douyin/gateway.py` was the host side, built against the tag `v1`
+of that repo. That arrangement is retired.
+
+See `docs/RPA_NOTES.md` for the page research behind all of the above.
