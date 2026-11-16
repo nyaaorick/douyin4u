@@ -352,6 +352,24 @@ def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(cl
     assert any("no transcript" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.xfail(strict=True, reason="addendum 3: a voice note that leaves the page keeps its entry for good")
+def test_a_held_voice_note_that_was_recalled_is_forgotten(client):
+    """Addendum bug 3: an entry left only when its note came back, so a note
+    recalled while held stayed in _voice_waits for the client's life."""
+    client._marks.advance("fan1", tracked(1))
+    client._page = FakePage(panels=[
+        panel(msg_rows(1), msg_rows(2, "", kind="voice")),
+        panel(msg_rows(1), msg_rows(3, "算了不说了")),
+    ])
+    drain(client)
+    assert list(client._voice_waits) == ["sid2"]
+
+    out, trusted = drain(client)
+
+    assert ([m.content for m in out], trusted) == (["算了不说了"], True)
+    assert client._voice_waits == {}
+
+
 def test_the_accounts_own_voice_note_is_transcribed_too(client):
     """So the console mirrors what was said, not a bare "voice note"."""
     client._marks.advance("fan1", tracked(0))
