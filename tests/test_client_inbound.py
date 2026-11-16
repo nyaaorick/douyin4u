@@ -141,6 +141,28 @@ def test_rows_still_belonging_to_the_previous_conversation_are_ignored(client):
     assert client._marks.seq("fan1") == 10
 
 
+@pytest.mark.xfail(strict=True, reason="S12: a read that stopped at an unacknowledged bubble counts as up to date")
+def test_a_read_stopped_at_an_unacknowledged_bubble_is_not_up_to_date(client):
+    """F06: rows [#59, the account's own bubble still sending, #61]. The read
+    stops before the bubble, which has no ids yet, so #61 is not read; the
+    drain must not report the conversation as read up to date, or a caller
+    would take #61 as seen."""
+    client._marks.advance("fan1", tracked(58))
+    sending = [dict(msg_rows(60, "收到", is_me=True)[0], server_id="", seq="")]
+    client._page = FakePage(panels=[
+        panel(msg_rows(59, "在吗"), sending, msg_rows(61, "人呢")),
+        panel(msg_rows(59, "在吗"), msg_rows(60, "收到", is_me=True), msg_rows(61, "人呢")),
+    ])
+    roster = [row("fan1", last_seq="61")]
+
+    first = client._drain_open_panel("fan1", roster)
+    before_ack = drained(client)
+    second = client._drain_open_panel("fan1", roster)
+
+    assert (first, [m.seq for m in before_ack]) == (False, [59])
+    assert (second, [m.seq for m in drained(client)]) == (True, [60, 61])
+
+
 def test_older_history_loaded_by_scrolling_up_is_not_new(client):
     client._marks.advance("fan1", tracked(78))
     client._page = FakePage(panel=panel(*[msg_rows(seq) for seq in range(20, 79)]))
