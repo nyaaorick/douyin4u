@@ -679,7 +679,6 @@ def test_a_send_handed_back_unstarted_is_not_handed_again_in_a_hot_loop(service,
     assert len(channel.submitted) <= 4  # backs off like an idle tick, not 10 hand-offs a second
 
 
-@pytest.mark.xfail(strict=True, reason="F-05: a suspended send is handed over again at once")
 def test_a_suspended_send_is_not_handed_again_while_the_snapshot_still_says_ready(service, channel):
     # The page thread saw the login dialog; page_status() has not caught up yet.
     play_with(channel, lines_outcome(1, ("not_sent", "suspended")))
@@ -690,7 +689,33 @@ def test_a_suspended_send_is_not_handed_again_while_the_snapshot_still_says_read
     assert len(service.store.job_events(job["job_id"])) <= 5
 
 
-@pytest.mark.xfail(strict=True, reason="F-05: a submit that raises is tried again 5 times a second")
+def test_the_hold_after_a_suspended_send_ends_when_the_page_state_moves(service, channel):
+    outcomes = iter([lines_outcome(1, ("not_sent", "suspended")), lines_outcome(1, ("sent",))])
+    channel.on_submit = lambda handle: channel.play(handle, next(outcomes))
+    job = submit(service, "a")["job"]
+    deadline = time.monotonic() + 2
+    while not any(e["detail"].get("reason") == "suspended" for e in service.store.job_events(job["job_id"])):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    channel.set(state="logged_out")  # the snapshot catches up ...
+    time.sleep(0.4)
+    channel.set(state="ready")  # ... and the person logs in again
+    started = time.monotonic()
+    wait_for(service, job["job_id"], "locally_confirmed")
+    assert time.monotonic() - started < 2.0  # well inside the 5 s hold
+    assert len(channel.submitted) == 2
+
+
+def test_the_hold_after_a_suspended_send_is_bounded(service, channel, monkeypatch):
+    from douyin4u.service import jobs as jobs_module
+
+    monkeypatch.setattr(jobs_module, "SUSPEND_PAUSE_MS", 400)
+    play_with(channel, lines_outcome(1, ("not_sent", "suspended")))
+    submit(service, "a")
+    time.sleep(1.2)
+    assert 2 <= len(channel.submitted) <= 4  # handed again after the hold, not in a hot loop
+
+
 def test_a_submit_that_raises_is_not_tried_again_in_a_hot_loop(service, channel):
     def refuse(handle):
         raise RuntimeError("the page side is not taking sends")

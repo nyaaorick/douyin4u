@@ -59,6 +59,10 @@ PAGE_GONE_GRACE_MS = 10_000
 HAND_BACK_PAUSE_S = 1.0
 # The longest wait between two tries of a write a started send depends on.
 WRITE_RETRY_MAX_S = 2.0
+# After the page thread stopped a send for a logout or a challenge that the
+# snapshot may not show yet: nothing is handed over until the page state
+# changes, or this long has passed.
+SUSPEND_PAUSE_MS = 5_000
 
 # A line the page thread could not send, before its Enter: the job's error.
 _NOT_SENT = {
@@ -140,6 +144,7 @@ class Jobs:
         self._current = None  # (job_id, conversation_id, handle)
         self._withdrawn = set()
         self._next_check = {}  # job_id -> when its next reconciliation check is due
+        self._suspended_ms = None  # when the page thread last stopped a send as suspended
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
@@ -366,8 +371,11 @@ class Jobs:
             try:
                 busy = self._tick()
             except Exception:
+                # A hand-over that raises (the page side refuses submit_*) is
+                # not tried again before a pause, like a send given back.
                 logger.exception("[douyin4u.jobs] executor tick failed")
-                busy = False
+                self._stop.wait(HAND_BACK_PAUSE_S)
+                continue
             if not busy:
                 self._wake.wait(0.2)
                 self._wake.clear()
@@ -383,6 +391,11 @@ class Jobs:
         if derived.state != "ready":
             self._block_all(derived)
             return False
+        if self._suspended_ms is not None:
+            changed = self._service.monitor.page_since() > self._suspended_ms
+            if not changed and now - self._suspended_ms < SUSPEND_PAUSE_MS:
+                return False
+            self._suspended_ms = None
         self._run(head[0]["job_id"])
         return True
 
@@ -567,6 +580,9 @@ class Jobs:
             if first is not None and first.outcome == "not_sent" and first.reason == "suspended":
                 # A logout or a challenge before anything was typed: back in the
                 # queue, and not an attempt, since nothing reached the page.
+                # Held until the page state moves (_tick): the snapshot may
+                # still say ready.
+                self._suspended_ms = now
                 derived = self._service.evaluate()[1]
                 self._store.transition(job_id, ("running",), "queued",
                                        {"attempt": max(0, job["attempt"] - 1), "commit_attempted": 0,
