@@ -227,3 +227,9 @@ def test_uvicorn_serves_the_app_on_loopback(tmp_path, channel):
         server.should_exit = True
         thread.join(10)
     assert channel.stopped
+
+
+@pytest.mark.xfail(strict=True, reason="F-20(d): a non-ASCII token starts a service nobody can call")
+def test_a_token_that_is_not_ascii_refuses_to_start(tmp_path):
+    with pytest.raises(ConfigError, match="DOUYIN4U_MCP_TOKEN"):
+        load_settings({"DOUYIN4U_MCP_TOKEN": "tökén", "DOUYIN4U_DATA_DIR": str(tmp_path)})

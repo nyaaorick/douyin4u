@@ -202,6 +202,11 @@ class _Origin(http.server.BaseHTTPRequestHandler):
                     time.sleep(0.1)
             except OSError:
                 pass  # the client hung up
+        elif self.path == "/short":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"\0" * 10)  # and the connection closes
         elif self.path == "/elsewhere":
             self.send_response(200)
             self.end_headers()
@@ -519,3 +524,10 @@ def test_a_body_shorter_than_nonce_and_tag_is_incomplete(service, cdn, image_mes
     cdn.answers[image_message["urls"]["large"]] = b"\0" * 27
     error = fetch_error(service, media_id=image_message["media_id"])
     assert error.code == "MEDIA_VERIFICATION_FAILED" and error.details == {"check": "incomplete"}
+
+
+@pytest.mark.xfail(strict=True, reason="F-20(c): a body cut short escapes the fetch")
+def test_a_body_cut_short_is_a_network_failure(loopback):
+    with pytest.raises(media_module.FetchError) as err:
+        media_module.http_fetch(f"{loopback}/short", 2.0)
+    assert err.value.status is None

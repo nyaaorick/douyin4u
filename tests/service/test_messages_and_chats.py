@@ -335,3 +335,17 @@ def test_chats_query_and_identity_filter(ctx, store):
 def test_duplicate_display_names_are_flagged(ctx, store):
     store.on_roster([RosterRow(FAN, "Same"), RosterRow(OTHER, "Same")])
     assert all(c["duplicate_display_name"] for c in call_chats(ctx)["chats"])
+
+
+@pytest.mark.xfail(strict=True, reason="F-20(a): a token whose key holds other types is INTERNAL_ERROR")
+def test_a_page_token_whose_key_has_the_wrong_types_is_invalid_cursor(ctx, store):
+    import base64
+    import json
+
+    from douyin4u.service.tools import _filters_fingerprint
+
+    store.on_roster([RosterRow(f"fan{i}", f"Fan {i}", last_message_at_ms=i) for i in range(3)])
+    body = json.dumps({"f": _filters_fingerprint(ListChatsInput()), "k": ["a", {}, 1]}).encode()
+    with pytest.raises(ServiceError) as err:
+        call_chats(ctx, page_token=base64.urlsafe_b64encode(body).decode().rstrip("="))
+    assert err.value.code == "INVALID_CURSOR"
