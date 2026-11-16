@@ -790,3 +790,81 @@ def test_jobs_created_in_the_same_millisecond_run_in_submission_order(tmp_path):
         assert [j["job_id"] for j in svc.store.jobs_in(("queued",))] == made
     finally:
         svc.store.close()
+
+
+# ========================================================== the hand-over
+@pytest.mark.xfail(strict=True, reason="F-12: a line reported after the executor stopped loses its job")
+def test_a_line_entered_after_the_executor_stopped_is_still_its_jobs(settings):
+    channel = FakeChannel()
+    svc = Service(settings, channel)
+    svc.store.on_roster([RosterRow(FAN, "Fan One")])
+    svc.start()
+    channel.on_submit = lambda handle: handle.begin()  # typing, and still typing at SIGTERM
+    job = submit(svc, "一\n二")["job"]
+    wait_for(svc, job["job_id"], "running")
+    svc.sink.on_line_sent(SentLine(FAN, 0, "一"))
+    svc.jobs.stop()  # the executor stops; the page thread finishes the send
+    svc.sink.on_line_sent(SentLine(FAN, 1, "二"))
+    assert [r["line_index"] for r in svc.store.sent_lines_of(job["job_id"])] == [0, 1]
+    svc.store.close()
+    again = Service(settings, FakeChannel())
+    again.start()
+    try:
+        again.sink.on_messages(FAN, [own("s1", "一", seq=1), own("s2", "二", seq=2)], position=2)
+        assert again.store.job(job["job_id"])["state"] == "locally_confirmed"
+    finally:
+        again.stop()
+        again.store.close()
+
+
+@pytest.mark.xfail(strict=True, reason="F-18: on_line_sent waits on the lock held across submit_*")
+def test_the_sink_never_waits_on_the_hand_over(service, channel):
+    page_lock, entered = threading.Lock(), threading.Event()
+    real_submit = channel.submit_text
+
+    def submit_text(conversation_id, lines):
+        entered.set()
+        with page_lock:  # the page side's own lock, which its submit takes
+            return real_submit(conversation_id, lines)
+
+    channel.submit_text = submit_text
+    page_lock.acquire()  # held by the page thread ...
+    try:
+        submit(service, "a")
+        assert entered.wait(2)
+        reported = threading.Event()
+        threading.Thread(target=lambda: (service.sink.on_line_sent(SentLine(FAN, 0, "x")), reported.set()),
+                         daemon=True).start()
+        assert reported.wait(1.0)  # ... while it reports a line: no deadlock
+    finally:
+        page_lock.release()
+
+
+class _StartsInTheGap(threading.Event):
+    """``started.wait`` times out just as the page thread starts and ends the send."""
+
+    def __init__(self, handle, outcome):
+        super().__init__()
+        self._handle, self._outcome, self._raced = handle, outcome, False
+
+    def wait(self, timeout=None):
+        if self._raced:
+            return super().wait(timeout)
+        self._raced = True
+        self._handle.outcome = self._outcome
+        self.set()
+        self._handle.done.set()
+        return False
+
+
+@pytest.mark.xfail(strict=True, reason="F-19: a send that starts and ends between two checks is a give-back")
+def test_a_send_that_starts_and_ends_between_two_polls_keeps_its_outcome(service, channel):
+    def racy(handle):
+        handle._state = "started"
+        handle.started = _StartsInTheGap(handle, lines_outcome(1, ("not_sent", "target_mismatch")))
+
+    channel.on_submit = racy
+    job = submit(service, "a")["job"]
+    done = wait_for(service, job["job_id"], "failed", timeout=3)
+    assert done["error"]["code"] == "TARGET_VERIFICATION_FAILED"
+    assert len(channel.submitted) == 1  # max_attempts 1: never handed again
