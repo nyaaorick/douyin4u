@@ -404,7 +404,6 @@ def test_stopping_the_client_cuts_the_idle_wait_short(client):
     assert client._page.waits == []
 
 
-@pytest.mark.xfail(strict=True, reason="S10: the idle wait waits a slice before it looks at the queue")
 def test_a_send_queued_before_the_idle_wait_is_taken_before_it_waits(client):
     client._page_state = "ready"
     client._running = True
@@ -418,7 +417,6 @@ def test_a_send_queued_before_the_idle_wait_is_taken_before_it_waits(client):
     assert waited_before == [[]]
 
 
-@pytest.mark.xfail(strict=True, reason="S10: the idle wait looks at the queue every 0.5 s")
 def test_the_idle_wait_looks_at_the_queue_at_least_every_tenth_of_a_second(client):
     """A send queued during the wait is picked up in under 0.1 s, not 0-0.5 s."""
     client._page_state = "ready"

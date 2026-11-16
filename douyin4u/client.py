@@ -145,10 +145,11 @@ PAGE_STATES = (
 # just challenged us is the last thing this client should be doing.
 _BLOCKED_TICK_SECONDS = 30.0
 
-# How often the idle wait between ticks looks for a queued send. The scan's
-# own cadence stays jittered and untouched (see _next_tick_ms); this only
-# decides how long a send already asked for sits before anything picks it up.
-_COMMAND_POLL_MS = 500
+# How often the idle wait between ticks looks for a queued send; it also
+# looks once before its first wait. The scan's own cadence stays jittered and
+# untouched (see _next_tick_ms); this only decides how long a send already
+# asked for sits before anything picks it up: under 0.1 s.
+_COMMAND_POLL_MS = 50
 
 # How often the idle wait re-reads the roster to see whether the conversation
 # on screen has moved. Far shorter than a tick because a read costs nothing
@@ -623,8 +624,8 @@ class Douyin(InboundScanMixin):
     def _idle(self, total_ms: int):
         """Wait out the gap between ticks -- but not past a send that is waiting.
 
-        The wait is sliced, and a queued send cuts the current slice short.
-        An early wake runs sends and nothing else. It deliberately does not
+        The queue is looked at before the first slice and after every one,
+        so a queued send is taken at once. That runs sends and nothing else. It deliberately does not
         scan: scanning clicks conversations, and that cadence is jittered on
         purpose (see ``_next_tick_ms``), so no shortcut here is allowed to
         make the client click more often than it already does. The deadline
@@ -640,6 +641,18 @@ class Douyin(InboundScanMixin):
         deadline = time.monotonic() + total_ms / 1000.0
         next_read = time.monotonic() + _FAST_READ_MS / 1000.0
         while self._running:
+            if not self._commands.empty():
+                try:
+                    self._run_sends()
+                except Exception as e:
+                    # Out in _run_loop this call would sit where only "the tab
+                    # is gone" is ever raised, and that handler stops for good.
+                    logger.error(f"[Douyin4u] running queued sends failed: {e}")
+                    logger.exception(e)
+                # _run_sends checked the page before each send; one that is no
+                # longer ready goes back to the slow cadence.
+                if self._page_state != PAGE_READY:
+                    return
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0:
                 return
@@ -649,21 +662,8 @@ class Douyin(InboundScanMixin):
                 try:
                     self.catch_up_open_conversation()
                 except Exception as e:
-                    # Out in _run_loop this call would sit where only "the tab
-                    # is gone" is ever raised, and that handler stops for good.
+                    # Same reasoning: a failed read is not "the tab is gone".
                     logger.error(f"[Douyin4u] between-tick read failed: {e}")
-            if self._commands.empty():
-                continue
-            try:
-                self._run_sends()
-            except Exception as e:
-                # Same reasoning: a failed send is not "the tab is gone".
-                logger.error(f"[Douyin4u] running queued sends failed: {e}")
-                logger.exception(e)
-            # _run_sends checked the page before each send; one that is no
-            # longer ready goes back to the slow cadence.
-            if self._page_state != PAGE_READY:
-                return
 
     def _tick(self):
         """One pass: classify the page, bring a wandered tab home, then work.
