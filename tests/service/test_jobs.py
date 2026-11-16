@@ -748,3 +748,24 @@ def test_a_page_thread_that_dies_mid_send_does_not_wedge_the_executor(service, c
     play_with(channel, lines_outcome(1, ("sent",)))
     later = submit(service, "还在吗")["job"]
     wait_for(service, later["job_id"], "locally_confirmed")
+
+
+@pytest.mark.xfail(strict=True, reason="F-08: an unwritable index hides a dead page thread from the executor")
+def test_a_dead_page_thread_is_seen_while_the_index_is_not_writable(service, channel, monkeypatch):
+    from douyin4u.service import jobs as jobs_module
+
+    monkeypatch.setattr(jobs_module, "PAGE_GONE_GRACE_MS", 300)
+    started = threading.Event()
+
+    def die_while_typing(handle):
+        handle.begin()
+        started.set()
+        service.monitor.index_writable = False  # on_line_sent raised on the page thread ...
+        channel.set(thread_running=False)  # ... which died with the handle unfinished
+
+    channel.on_submit = die_while_typing
+    job = submit(service, "在吗")["job"]
+    assert started.wait(5)
+    lost = wait_for(service, job["job_id"], "unknown", timeout=3)
+    assert lost["error"]["details"]["cause"] == "executor_interrupted"
+    assert service.evaluate()[1].reason_code == "INDEX_NOT_WRITABLE"
