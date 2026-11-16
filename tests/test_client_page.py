@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-import douyin4u.client as client_module
+import douyin4u.supervisor as supervisor_module
 from douyin4u import PAGE_STATES, STATUS_OK, Douyin
 from douyin4u.browser import cdp_port_open
-from douyin4u.client import SendHandle, _on_chat_page
+from douyin4u.browser import on_chat_page as _on_chat_page
+from douyin4u.client import SendHandle
 from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fakes import CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, reported, row, tracked
@@ -497,13 +498,13 @@ def driver(monkeypatch):
         fake = FakeDriver(**kw)
         fake.started = []
         fake.launches = []
-        monkeypatch.setattr(client_module, "cdp_port_open", lambda url: cdp_open)
+        monkeypatch.setattr(supervisor_module, "cdp_port_open", lambda url: cdp_open)
         monkeypatch.setattr(
-            client_module, "launch_debug_browser",
+            supervisor_module, "launch_debug_browser",
             lambda url, path, profile, **kw: (fake.launches.append((url, path, profile)), launch)[1],
         )
         monkeypatch.setattr(
-            client_module, "_sync_playwright",
+            supervisor_module, "_sync_playwright",
             lambda: SimpleNamespace(start=lambda: fake.started.append(1) or fake),
         )
         return fake

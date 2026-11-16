@@ -9,7 +9,7 @@ for inbound messages (inbound.py), and wait out the gap to the next tick
 while still taking sends and reading the open conversation. It relies on
 what ``Douyin.__init__`` sets (``_chat``, ``_commands``, ``_running``,
 ``_receiving``, the page-state fields, ``_sent_listeners``) and on the
-client's ``_teardown``.
+supervisor's ``_teardown`` (supervisor.py).
 
 Real work happens only in ``PAGE_READY``. A logged-out or challenged page is
 left strictly alone, checked on a slow cadence and nothing more: the one
