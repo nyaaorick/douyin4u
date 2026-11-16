@@ -106,7 +106,7 @@ from douyin4u.outbound import (
 )
 from douyin4u.page.chat_page import ChatPage
 from douyin4u.ingest import read_panel_messages
-from douyin4u.marks import InboundMarks
+from douyin4u.marks import InboundMarks, QueueSink
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +328,8 @@ class Douyin(InboundScanMixin):
         # must not advance any fan's mark past messages it never handed out.
         self._receiving = False
         self._msg_queue = queue.Queue()
+        # Where read messages go, and where positions are read back from.
+        self._sink = QueueSink(self._marks, self._msg_queue)
         self._commands = queue.Queue()
         self._sent_listeners: List[SentListener] = []
 

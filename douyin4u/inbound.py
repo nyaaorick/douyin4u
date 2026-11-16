@@ -5,9 +5,9 @@
 A mixin rather than free functions because every step reads the live page
 through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
-``_chat``, ``_marks``, ``_reopen_after``, ``_ids_unreadable_warned``,
-``_behind_since``, ``_voice_waits``, ``_msg_queue`` -- and on the client's
-``_open_conversation``, ``_note_roster`` and ``_guard``.
+``_chat``, ``_sink``, ``_marks``, ``_reopen_after``,
+``_ids_unreadable_warned``, ``_behind_since``, ``_voice_waits`` -- and on the
+client's ``_open_conversation``, ``_note_roster`` and ``_guard``.
 
 What counts as *new* is decided in ingest.py, by message id; this module is
 the order of operations around it:
@@ -18,11 +18,11 @@ the order of operations around it:
    time (or, failing that, preview) differs from where it stood when last
    drained. That is saved with the fan's mark, so a restart does not re-open
    every fan -- each re-open used to be one more chance to replay history.
-3. Each message past the fan's mark becomes one ``DyMsg`` on the queue
-   ``get_msg`` reads, and the mark moves past it. Both directions: the
-   account's own messages are handed out too, flagged ``is_self``, because
-   only the host knows which of them it sent and which a person typed on the
-   real page or app.
+3. The messages past the fan's position become ``DyMsg``s, handed to the
+   sink in one call that also moves the position (``ingest.Sink``). Both
+   directions: the account's own messages are handed out too, flagged
+   ``is_self``, because only the host knows which of them it sent and which
+   a person typed on the real page or app.
 4. A voice note is held until its transcript is on the page: the first
    read clicks its 转文字 and stops there, and a later read hands it out with
    the text (``_hold_for_voice_text``). The one click per note is a person's
@@ -38,6 +38,7 @@ import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
 from douyin4u.ingest import messages_after, panel_is_behind, read_panel_messages
+from douyin4u.marks import QueueSink
 
 logger = logging.getLogger(__name__)
 
@@ -242,16 +243,17 @@ class InboundScanMixin:
         if behind:
             self._scroll_back_if_left_too_long(sec_uid)
 
-        if self._marks.seq(sec_uid) is None:
+        if self._sink.position(sec_uid) is None:
             # A baseline taken from an older window would later replay
             # everything between it and the real newest message as new.
             return False if behind else self._baseline(sec_uid, read.messages[-1])
 
-        self._marks.rebase_if_renumbered(sec_uid, read.messages)
-        new = messages_after(read.messages, self._marks.seq(sec_uid))
+        if isinstance(self._sink, QueueSink):
+            self._sink.rebase_if_renumbered(sec_uid, read.messages)
+        new = messages_after(read.messages, self._sink.position(sec_uid))
         ready, holding = self._hold_for_voice_text(sec_uid, new)
-        if ready:
-            self._hand_out(sec_uid, row, ready)
+        if ready and not self._hand_out(sec_uid, row, ready):
+            return False
         if holding:
             # Not read up to date: the conversation stays "changed" and the
             # next pass reads it again.
@@ -376,7 +378,8 @@ class InboundScanMixin:
         if reread.foreign or not reread.messages or reread.messages[-1].seq != newest.seq:
             logger.debug(f"[Douyin4u] {sec_uid}'s panel is still changing; baseline next tick")
             return False
-        self._marks.advance(sec_uid, newest)
+        if not self._deliver(sec_uid, [], newest.seq):
+            return False
         logger.info(
             f"[Douyin4u] first sight of {sec_uid}: starting after its message #{newest.seq}; "
             "nothing already on screen is handed out"
@@ -393,16 +396,13 @@ class InboundScanMixin:
             "the page and page/selectors.py needs updating"
         )
 
-    def _hand_out(self, sec_uid: str, row: dict, new: list):
-        """Queue each new message for ``get_msg`` and move the mark past it.
-
-        Per message, in order, so a mark never runs ahead of what was queued:
-        whatever the host then makes of a message, it is handed out once.
-        """
+    def _hand_out(self, sec_uid: str, row: dict, new: list) -> bool:
+        """Hand the new messages to the sink, oldest first, and move the
+        fan's position past them; False when the sink refused them."""
         nickname = row.get("nickname") or ""
         is_stranger = bool(row.get("is_stranger"))
-        for message in new:
-            self._msg_queue.put(DyMsg(
+        messages = [
+            DyMsg(
                 id=message.server_id,
                 seq=message.seq,
                 type=message.kind,
@@ -414,5 +414,19 @@ class InboundScanMixin:
                 created_at_ms=message.created_at_ms,
                 self_only=message.self_only,
                 callback_code=message.callback_code,
-            ))
-            self._marks.advance(sec_uid, message)
+            )
+            for message in new
+        ]
+        return self._deliver(sec_uid, messages, new[-1].seq)
+
+    def _deliver(self, sec_uid: str, messages: list, position: int) -> bool:
+        """The one place a position moves: the sink stores *messages* and
+        the position together (see ingest.Sink). A sink that raises leaves
+        both where they were, and the same messages are offered again on a
+        later read."""
+        try:
+            self._sink.on_messages(sec_uid, messages, position)
+        except Exception as e:
+            logger.error(f"[Douyin4u] the sink did not take {sec_uid}'s messages up to #{position}: {e}")
+            return False
+        return True

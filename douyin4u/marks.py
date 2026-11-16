@@ -1,20 +1,23 @@
 # encoding:utf-8
 
-"""Each fan's position -- the last message handed out -- kept across a restart.
+"""Where read messages go when the host names no sink: ``get_msg``'s queue,
+and each fan's position -- the last message handed out -- kept across a
+restart.
 
-The default store of positions, a JSON file the host names
-(``Douyin(marks_path=...)``); without a path the positions live in memory
-only, which is what every test (and a client that has not started) uses --
-nothing then ever touches the operator's real file. Fails closed toward not
-replaying: an unreadable file means "no marks", and the next read of each fan
-starts from first sight (ingest.py), a silent gap, never a replay.
+``QueueSink`` is that default sink (see ``ingest.Sink`` for what a sink
+promises). Its positions are ``InboundMarks``, a JSON file the host names
+(``Douyin(marks_path=...)``); without a path they live in memory only, which
+is what every test (and a client that has not started) uses -- nothing then
+ever touches the operator's real file. Fails closed toward not replaying: an
+unreadable file means "no marks", and the next read of each fan starts from
+first sight (ingest.py), a silent gap, never a replay.
 """
 
 import json
 import logging
 import os
 import tempfile
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from douyin4u.ingest import PanelMessage, parse_seq
 
@@ -61,11 +64,16 @@ class InboundMarks:
     # ------------------------------------------------------------- writes
     def advance(self, sec_uid: str, message: PanelMessage) -> None:
         """Move the mark to *message*, never backwards."""
+        self.advance_to(sec_uid, message.seq, message.server_id)
+
+    def advance_to(self, sec_uid: str, seq: int, server_id: str = "") -> None:
+        """Move the mark to *seq*, never backwards. ``server_id`` is the
+        message at *seq*, when known: what ``rebase_if_renumbered`` follows."""
         current = self.seq(sec_uid)
-        if current is not None and message.seq <= current:
+        if current is not None and seq <= current:
             return
         entry = dict(self._fans.get(sec_uid) or {})
-        entry.update(seq=message.seq, server_id=message.server_id)
+        entry.update(seq=seq, server_id=server_id)
         self._fans = {**self._fans, sec_uid: entry}
         self._save()
 
@@ -178,3 +186,32 @@ class InboundMarks:
                     os.remove(tmp_path)
                 except OSError:
                     pass
+
+
+class QueueSink:
+    """The sink a client uses when its host names none: each message goes on
+    ``get_msg``'s queue, then the fan's position moves in ``InboundMarks``.
+
+    Queue first, position second, so a position never runs ahead of what was
+    handed out. Only the default positions can follow a message the page
+    renumbered (``rebase_if_renumbered``); a host's are plain numbers.
+    """
+
+    def __init__(self, marks: InboundMarks, handed_out):
+        self.marks = marks
+        self._queue = handed_out
+
+    def position(self, sec_uid: str) -> Optional[int]:
+        return self.marks.seq(sec_uid)
+
+    def on_roster(self, contacts: Sequence[dict]) -> None:
+        """Nothing to keep: the client's own ``get_contacts`` has the roster."""
+
+    def on_messages(self, sec_uid: str, messages: Sequence, position: int) -> None:
+        for message in messages:
+            self._queue.put(message)
+        anchor = messages[-1].id if messages and messages[-1].seq == position else ""
+        self.marks.advance_to(sec_uid, position, anchor)
+
+    def rebase_if_renumbered(self, sec_uid: str, messages: List[PanelMessage]) -> bool:
+        return self.marks.rebase_if_renumbered(sec_uid, messages)

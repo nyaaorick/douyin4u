@@ -42,7 +42,7 @@ unreadable read is skipped.
 """
 
 from dataclasses import dataclass
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, Protocol, Sequence
 
 # How far from its newest end the message list may sit and still count as
 # showing it: a sub-pixel scroll offset is not the operator scrolling away.
@@ -161,3 +161,31 @@ def panel_is_behind(messages: List[PanelMessage], last_seq, scrolled_px) -> bool
         return False
     shown = max((m.seq for m in messages), default=None)
     return shown is None or shown < newest
+
+
+class Sink(Protocol):
+    """Where the page thread puts what it reads, and where it reads each
+    fan's position back from. ``Douyin(sink=...)``; without one, marks.py's
+    ``QueueSink`` (``get_msg``'s queue and a marks file).
+
+    Every call runs on the page thread, must be quick, and must not call back
+    into the client.
+    """
+
+    def position(self, sec_uid: str) -> Optional[int]:
+        """The fan's position: the sequence (``indexInConversationV2``) of the
+        last message stored for them, or None for a fan never stored. Only
+        messages past it are offered."""
+
+    def on_roster(self, contacts: Sequence[dict]) -> None:
+        """Every roster the inbound scan reads, as ``get_contacts`` rows,
+        before anything on it is read further. A raise stops that scan."""
+
+    def on_messages(self, sec_uid: str, messages: Sequence, position: int) -> None:
+        """Store *messages* (``DyMsg``, oldest first; possibly none) and make
+        *position* the fan's position: both, or neither. Called before any
+        position moves. A raise means neither happened: the page thread
+        counts nothing as delivered and offers the same messages again on a
+        later read, so a sink deduplicates a redelivery by the message's
+        ``id`` (Douyin's server id)."""
+
