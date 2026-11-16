@@ -246,6 +246,8 @@ class InboundScanMixin:
             self._sink.rebase_if_renumbered(sec_uid, read.messages)
             position = self._sink.position(sec_uid)
         new = messages_after(read.messages, position)
+        if up_to_date:
+            self._forget_voice_notes_gone(sec_uid, new)
         ready, holding = self._hold_for_voice_text(sec_uid, new)
         if ready and not self._hand_out(sec_uid, row, ready):
             return False
@@ -284,6 +286,16 @@ class InboundScanMixin:
             )
             ready.append(message)
         return ready, False
+
+    def _forget_voice_notes_gone(self, sec_uid: str, new: list) -> None:
+        """Drop *sec_uid*'s held notes that a complete read no longer shows
+        past the position: recalled while they waited (addendum bug 3; an
+        entry used to leave only when its note showed again). Only a complete
+        read that reached the newest message can say a note is gone."""
+        present = {message.server_id for message in new}
+        for server_id, (owner, _since) in list(self._voice_waits.items()):
+            if owner == sec_uid and server_id not in present:
+                del self._voice_waits[server_id]
 
     def _waiting_for_voice_text(self, sec_uid: str) -> bool:
         now = time.time()

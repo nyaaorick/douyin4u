@@ -352,7 +352,6 @@ def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(cl
     assert any("no transcript" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.xfail(strict=True, reason="addendum 3: a voice note that leaves the page keeps its entry for good")
 def test_a_held_voice_note_that_was_recalled_is_forgotten(client):
     """Addendum bug 3: an entry left only when its note came back, so a note
     recalled while held stayed in _voice_waits for the client's life."""
