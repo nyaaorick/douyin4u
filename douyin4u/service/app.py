@@ -31,6 +31,7 @@ from starlette.exceptions import HTTPException
 from douyin4u import __version__
 from douyin4u.service import envelope, http, tools
 from douyin4u.service.clock import now_ms
+from douyin4u.service.capture import Captures, grab_display
 from douyin4u.service.config import Settings
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.jobs import Jobs
@@ -93,7 +94,7 @@ class Sink:
 
 class Service:
     def __init__(self, settings: Settings, channel: Channel, *, clock=now_ms, store: Optional[Store] = None,
-                 fetch=http_fetch):
+                 fetch=http_fetch, grab=grab_display):
         self.settings = settings
         self.channel = channel
         self.clock = clock
@@ -103,6 +104,8 @@ class Service:
         self.monitor = PageMonitor(self.store, clock)
         self.jobs = Jobs(self)
         self.media = Media(self.store, timeout_s=settings.media_timeout_s, fetch=fetch)
+        self.captures = Captures(os.path.join(settings.data_dir, "captures"), settings.display, clock=clock,
+                                 ephemeral_ttl_s=settings.capture_ttl_s, grab=grab)
         self.sink = Sink(self)
         self.started_ms = clock()
 
@@ -348,7 +351,8 @@ def create_app(service: Service, extra_routes=()):
                                    status=status)
 
     starlette = Starlette(
-        routes=http.health_routes(service) + http.media_routes(service) + list(extra_routes)
+        routes=http.health_routes(service) + http.media_routes(service) + http.capture_routes(service)
+        + list(extra_routes)
         + list(mcp_app.routes),
         lifespan=lifespan,
         exception_handlers={ServiceError: http_error, HTTPException: http_error, Exception: http_error},

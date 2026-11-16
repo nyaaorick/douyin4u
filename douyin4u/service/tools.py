@@ -22,6 +22,7 @@ from typing import List, Literal, Optional
 import mcp_types
 from pydantic import BaseModel, ConfigDict, Field
 
+from douyin4u.service.capture import capture_meta
 from douyin4u.service.clock import ms_to_timestamp, timestamp_to_ms
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.jobs import job_out
@@ -418,6 +419,25 @@ async def fetch_media(inp: FetchMediaInput, ctx):
     return ToolOutput({"media_id": inp.media_id, "variant": inp.variant, "image": ref}, blocks)
 
 
+# =================================================== douyin_get_screenshot
+class ScreenshotInput(ToolInput):
+    inline: Literal["auto", "never"] = "auto"
+    retain: bool = False
+
+
+async def screenshot(inp: ScreenshotInput, ctx):
+    service = ctx.service
+    # The state known when the capture started; reading it never touches the page.
+    account_state = service.evaluate()[1].state
+    image, meta = await service.captures.take(retain=inp.retain)
+    path = f"/v1/accounts/{ctx.account_id}/captures/{meta['capture_id']}/artifacts/screenshot.png"
+    ref, blocks = image_ref(image, path=path, inline=inp.inline, settings=service.settings,
+                            expires_at=ms_to_timestamp(meta["expires_ms"]))
+    capture = capture_meta(meta, account_id=ctx.account_id, account_state=account_state,
+                           adapter=service.settings.adapter)
+    return ToolOutput({"capture": capture, "image": ref, "clipped": False, "occlusion": "not_checked"}, blocks)
+
+
 # ================================================================ registry
 class ToolOutput:
     """A handler result with image blocks to attach after the envelope."""
@@ -450,6 +470,8 @@ TOOLS = [
     ToolSpec("douyin_get_job", "A job by job_id or request_id; wait_ms long-polls until it rests.",
              GetJobInput, get_job),
     ToolSpec("douyin_cancel_job", "Withdraw a job that has not started.", CancelJobInput, cancel_job),
+    ToolSpec("douyin_get_screenshot", "The container's whole screen as PNG; answers in every page state.",
+             ScreenshotInput, screenshot),
     ToolSpec("douyin_get_diagnostics", "Runtime health, page history, browser and selector health.",
              DiagnosticsInput, diagnostics),
 ]

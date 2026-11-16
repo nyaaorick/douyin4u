@@ -151,6 +151,26 @@ def media_routes(service) -> list:
     return [Route("/v1/accounts/{account_id}/media/{media_id}/content", media_content, methods=["GET", "HEAD"])]
 
 
+# wechat-heron's artifact names; a douyin4u capture records only the screenshot.
+ARTIFACT_NAMES = ("screenshot.png", "screenshot.jpg", "qr.png", "ui_tree.json", "windows.json", "capture.json")
+
+
+def capture_routes(service) -> list:
+    async def artifact(request: Request) -> Response:
+        check_path(request, "capture_id")
+        capture_id, name = request.path_params["capture_id"], request.path_params["name"]
+        if name not in ARTIFACT_NAMES:
+            raise ServiceError("INVALID_ARGUMENT", "Unknown artifact name.", details={"field": "name", "reason": "enum"})
+        if name != "screenshot.png":
+            raise ServiceError("CAPTURE_NOT_FOUND", "The capture has no such artifact.",
+                               details={"capture_id": capture_id, "reason": "no_such_artifact"})
+        image = service.captures.artifact(capture_id)
+        return binary(request, image.data, image.mime_type, image.sha256, {"x-heron-capture-id": capture_id})
+
+    return [Route("/v1/accounts/{account_id}/captures/{capture_id}/artifacts/{name}", artifact,
+                  methods=["GET", "HEAD"])]
+
+
 def health_routes(service) -> list:
     async def healthz(request: Request) -> Response:
         return JSONResponse({"status": "ok", "service": "douyin4u", "version": service.version,
