@@ -526,7 +526,6 @@ def test_a_body_shorter_than_nonce_and_tag_is_incomplete(service, cdn, image_mes
     assert error.code == "MEDIA_VERIFICATION_FAILED" and error.details == {"check": "incomplete"}
 
 
-@pytest.mark.xfail(strict=True, reason="F-20(c): a body cut short escapes the fetch")
 def test_a_body_cut_short_is_a_network_failure(loopback):
     with pytest.raises(media_module.FetchError) as err:
         media_module.http_fetch(f"{loopback}/short", 2.0)

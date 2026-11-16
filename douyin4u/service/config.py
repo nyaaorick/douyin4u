@@ -91,6 +91,9 @@ def load_settings(env: Mapping[str, str] = None) -> Settings:
     token = (env.get("DOUYIN4U_MCP_TOKEN") or "").strip()
     if not token:
         raise ConfigError("DOUYIN4U_MCP_TOKEN is unset or empty: the service never runs without authentication")
+    if not token.isascii():
+        # An HTTP header carries it as latin-1 bytes: a non-ASCII token could never match.
+        raise ConfigError("DOUYIN4U_MCP_TOKEN must be ASCII: no request could ever carry it")
     data_dir = (env.get("DOUYIN4U_DATA_DIR") or "").strip()
     if not data_dir or not os.path.isabs(data_dir):
         raise ConfigError("DOUYIN4U_DATA_DIR must be set to an absolute path: it holds every fan's position")

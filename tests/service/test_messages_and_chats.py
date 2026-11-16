@@ -337,7 +337,6 @@ def test_duplicate_display_names_are_flagged(ctx, store):
     assert all(c["duplicate_display_name"] for c in call_chats(ctx)["chats"])
 
 
-@pytest.mark.xfail(strict=True, reason="F-20(a): a token whose key holds other types is INTERNAL_ERROR")
 def test_a_page_token_whose_key_has_the_wrong_types_is_invalid_cursor(ctx, store):
     import base64
     import json

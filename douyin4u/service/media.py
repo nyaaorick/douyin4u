@@ -32,6 +32,7 @@ run on threads of their own (``workers``), never the loop's shared executor.
 
 import asyncio
 import hashlib
+import http.client
 import io
 import os
 import time
@@ -121,13 +122,15 @@ def http_fetch(url: str, timeout_s: float, max_bytes: int = MAX_FETCH_BYTES) -> 
                 if size > max_bytes:
                     raise _unverified("size")
                 chunks.append(chunk)
+            if declared.isdigit() and size < int(declared):
+                raise FetchError(None, "IncompleteRead")  # the connection closed early
     except _Deadline:
         raise TimeoutError("the fetch did not end within its budget") from None
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
             raise _unverified("source") from None
         raise FetchError(e.code) from None
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         raise FetchError(None, type(e).__name__) from None
     return b"".join(chunks)
 
@@ -204,19 +207,26 @@ class Media:
 
     def upload(self, data: bytes, filename: str, *, directory: str, now_ms: int, ttl_s: int) -> dict:
         """Keep an uploaded image for douyin_send_media. Images the composer takes only."""
-        mime = sniff(data)
-        if mime not in SENDABLE:
+        try:
+            image = describe(data)  # opened as an image, not judged by its first bytes
+        except ServiceError:
+            image = None
+        if image is None or image.mime_type not in SENDABLE:
             raise ServiceError("UNSUPPORTED_MEDIA", "Only JPEG, PNG and GIF images can be sent.",
                                details={"kind": "file", "reason": "not_a_sendable_image"})
-        sha256 = hashlib.sha256(data).hexdigest()
+        mime, sha256 = image.mime_type, image.sha256
         os.makedirs(directory, exist_ok=True)
         path = os.path.join(directory, f"{sha256}.{SENDABLE[mime]}")
         deduplicated = os.path.exists(path)
         if not deduplicated:
             temp = f"{path}.{os.getpid()}.part"
-            with open(temp, "wb") as f:
-                f.write(data)
-            os.replace(temp, path)
+            try:
+                with open(temp, "wb") as f:
+                    f.write(data)
+                os.replace(temp, path)
+            finally:
+                if os.path.exists(temp):
+                    os.remove(temp)  # a write that failed leaves nothing behind
         media_id = new_id("med", now_ms)
         expires = now_ms + ttl_s * 1000
         self._store.add_upload(media_id=media_id, path=path, filename=filename, mime_type=mime,
@@ -232,8 +242,12 @@ class Media:
             if variant != "original":
                 raise ServiceError("VARIANT_NOT_AVAILABLE", "An upload has only its original.",
                                    details={"variant": variant, "kind": "image"})
-            with open(row["path"], "rb") as f:
-                return describe(f.read())
+            try:
+                with open(row["path"], "rb") as f:
+                    return describe(f.read())
+            except OSError:
+                raise ServiceError("MEDIA_EXPIRED", "The upload is no longer kept.",
+                                   details={"variant": variant}) from None
         ref = row["ref"] or {}
         url = (ref.get("urls") or {}).get(variant)
         if not url:

@@ -245,8 +245,10 @@ def _filters_fingerprint(inp: ListChatsInput) -> str:
 def _decode_page_token(token: str, fingerprint: str) -> list:
     try:
         body = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
-        if body["f"] == fingerprint and isinstance(body["k"], list) and len(body["k"]) == 3:
-            return body["k"]
+        key = body["k"]
+        if body["f"] == fingerprint and isinstance(key, list) and len(key) == 3 and isinstance(key[0], bool) \
+                and isinstance(key[1], int) and not isinstance(key[1], bool) and isinstance(key[2], str):
+            return key  # the shape _chat_key makes, or comparing it raises
     except (binascii.Error, ValueError, KeyError, TypeError):
         pass
     raise ServiceError("INVALID_CURSOR", "The page token is malformed or was made for other filters.",
@@ -378,7 +380,8 @@ async def send_media(inp: SendMediaInput, ctx) -> dict:
             # A message's image is never kept, so there is no file to send.
             raise ServiceError("UNSUPPORTED_MEDIA", "Only an uploaded image can be sent.",
                                details={"kind": "image", "reason": "not_an_upload"})
-        if not media["path"] or not os.path.exists(media["path"]):
+        if not media["path"] or not os.path.exists(media["path"]) \
+                or (media["expires_at_ms"] is not None and media["expires_at_ms"] <= ctx.service.clock()):
             raise ServiceError("MEDIA_EXPIRED", "The upload is no longer kept.", details={"variant": "original"})
         return media
 

@@ -198,7 +198,6 @@ def test_the_same_request_id_is_the_same_image_job(service, channel):
 
 
 # ------------------------------------------------- what an upload must be
-@pytest.mark.xfail(strict=True, reason="F-16: three magic bytes make an image")
 def test_an_upload_that_only_starts_like_a_jpeg_is_refused_and_not_kept(service, settings):
     fake = b"\xff\xd8\xff" + b"<html><script>not a jpeg</script>" * 10
     response = upload(service, fake, **{"Content-Type": "image/jpeg", "X-Heron-Filename": "x.jpg"})
@@ -207,7 +206,6 @@ def test_an_upload_that_only_starts_like_a_jpeg_is_refused_and_not_kept(service,
         os.listdir(os.path.join(settings.data_dir, "uploads")) == []
 
 
-@pytest.mark.xfail(strict=True, reason="F-16: a failed write leaves its .part file")
 def test_a_failed_write_leaves_no_part_file(service, settings, monkeypatch):
     from douyin4u.service import media as media_module
 
@@ -221,7 +219,6 @@ def test_a_failed_write_leaves_no_part_file(service, settings, monkeypatch):
     assert os.listdir(directory) == []
 
 
-@pytest.mark.xfail(strict=True, reason="F-15: expires_at is never enforced")
 def test_an_upload_past_its_expiry_cannot_be_sent(service, settings):
     media_id = uploaded(service)
     service.clock = lambda: now_ms() + (settings.upload_ttl_s + 1) * 1000
@@ -230,7 +227,6 @@ def test_an_upload_past_its_expiry_cannot_be_sent(service, settings):
     assert err.value.code == "MEDIA_EXPIRED"
 
 
-@pytest.mark.xfail(strict=True, reason="F-20(b): an upload whose file is gone is a 500")
 def test_an_upload_whose_file_is_gone_is_media_expired(service):
     media_id = uploaded(service)
     os.remove(service.store.media(media_id)["path"])
