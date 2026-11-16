@@ -81,9 +81,12 @@ def test_the_roster_reads_every_conversation_off_its_fiber_props(fake_page):
     fan1 = rows[1]
     assert fan1["nickname"] == "小明"  # the exact title token, not its wrapper
     assert (fan1["is_group"], fan1["is_stranger"], fan1["is_active"]) == (False, False, True)
-    assert (fan1["is_from_me"], fan1["preview_text"]) == (False, "")  # an image
-    assert (fan1["created_time_ms"], fan1["last_seq"]) == (T0 + 3000, "62")
-    assert (rows[0]["is_stranger"], rows[0]["preview_text"], rows[0]["is_active"]) == (True, "hi", False)
+    # The newest message, read as a panel row would be: here an image.
+    last = fan1["last"]
+    assert (last["is_me"], last["raw_type"], last["text"]) == (False, 27, None)
+    assert (last["created_at_ms"], last["seq"], last["short_id"]) == (T0 + 3000, "62", "7001")
+    assert last["server_id"] and "resource_url" in last["content"]
+    assert (rows[0]["is_stranger"], rows[0]["last"]["text"], rows[0]["is_active"]) == (True, "hi", False)
     assert rows[2]["is_group"] is True
 
 

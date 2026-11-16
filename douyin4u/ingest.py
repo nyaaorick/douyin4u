@@ -210,6 +210,68 @@ def first_sight_position(messages: List[PanelMessage], first_start_ms: Optional[
     return messages[-1].seq if first_new is None else first_new.seq - 1
 
 
+def newest_message(row: dict) -> Optional[PanelMessage]:
+    """A roster row's newest message (JS_READ_ROSTER's ``last``), or None
+    when it has none or its ids cannot be read."""
+    last = row.get("last")
+    return parse_message(last) if isinstance(last, dict) else None
+
+
+def newest_seq(row: dict) -> Optional[int]:
+    """The number of a roster row's newest message, or None."""
+    last = row.get("last")
+    return parse_seq(last.get("seq")) if isinstance(last, dict) else None
+
+
+def newest_at_ms(row: dict) -> Optional[int]:
+    """When a roster row's newest message was created, in epoch ms, or None."""
+    last = row.get("last")
+    return _parse_ms(last.get("created_at_ms")) if isinstance(last, dict) else None
+
+
+# What the roster alone says to do with one conversation (roster_step).
+STEP_QUIET = "quiet"        # nothing past the position, or nothing readable
+STEP_DELIVER = "deliver"    # the newest message is the next one: index it from the roster
+STEP_BASELINE = "baseline"  # a fan never stored, whose newest message is history
+STEP_OPEN = "open"          # messages the roster does not show: open the conversation
+
+
+class RosterStep(NamedTuple):
+    action: str
+    message: Optional[PanelMessage] = None
+
+
+def roster_step(row: dict, position: Optional[int], first_start_ms: Optional[int]) -> RosterStep:
+    """Read from the roster, open a conversation only when it must be (Q4,
+    owner, 2026-11-16).
+
+    The roster carries each conversation's newest message with nothing
+    opened, and its number rises by exactly 1 per message (measured on 19).
+    So a newest message one past the fan's position has nothing before it
+    and is indexed from the roster (``deliver``); a fan never stored whose
+    newest message is history under the first-sight rule (``is_history``)
+    starts there with nothing opened (``baseline``). A conversation is
+    opened (``open``) only for what the roster cannot show: a burst -- the
+    newest message is more than one past the position, or a fan never
+    stored has written since the first start -- or a voice note, whose
+    transcript needs a click on its bubble. Nothing is ever indexed past a
+    gap. A newest message whose ids cannot be read says nothing (``quiet``):
+    a click is not made on a guess.
+    """
+    message = newest_message(row)
+    if message is None:
+        return RosterStep(STEP_QUIET)
+    if position is None:
+        if is_history(message, first_start_ms):
+            return RosterStep(STEP_BASELINE, message)
+        return RosterStep(STEP_OPEN, message)
+    if message.seq <= position:
+        return RosterStep(STEP_QUIET, message)
+    if message.seq == position + 1 and message.kind != TYPE_VOICE:
+        return RosterStep(STEP_DELIVER, message)
+    return RosterStep(STEP_OPEN, message)
+
+
 def panel_is_behind(messages: List[PanelMessage], last_seq, scrolled_px) -> bool:
     """Is the panel scrolled back to an older window that leaves out the
     conversation's newest message?

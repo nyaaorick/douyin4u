@@ -14,11 +14,13 @@ the order of operations around it:
 
 1. The conversation already open is drained every tick, and read again
    between ticks the moment it moves (``catch_up_open_conversation``).
-2. At most one other conversation is opened per tick: one whose newest
-   message, by the roster's own number for it, is past the fan's position.
-   That is the one cursor there is: a position kept across a restart, so a
-   restart does not re-open every fan -- each re-open used to be one more
-   chance to replay history.
+2. Every other conversation is read from the roster first (Q4): a newest
+   message one past the fan's position is indexed from the roster with
+   nothing opened (``ingest.roster_step``). At most one conversation is
+   opened per tick, and only for what the roster cannot show -- a burst, a
+   voice note. The one cursor is the fan's position, kept across a restart,
+   so a restart does not re-open every fan -- each re-open used to be one
+   more chance to replay history.
 3. The messages past the fan's position become ``DyMsg``s, handed to the
    sink in one call that also moves the position (``ingest.Sink``). Both
    directions: the account's own messages are handed out too, flagged
@@ -39,11 +41,15 @@ import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
 from douyin4u.ingest import (
+    STEP_BASELINE,
+    STEP_DELIVER,
+    STEP_OPEN,
     first_sight_position,
     messages_after,
+    newest_seq,
     panel_is_behind,
-    parse_seq,
     read_panel_messages,
+    roster_step,
 )
 from douyin4u.marks import QueueSink
 
@@ -105,6 +111,8 @@ class InboundScanMixin:
         active = _active_row(roster)
         if active is not None:
             self._drain_open_panel(active["sec_uid"], roster)
+        if not self._read_from_roster(roster, skip_sec_uid=active["sec_uid"] if active else None):
+            return
 
         # At most one other conversation opened per tick -- a real click,
         # kept rare so this behaves like a person checking their inbox rather
@@ -125,14 +133,36 @@ class InboundScanMixin:
         if self._open_conversation(candidate["index"], candidate["sec_uid"]):
             self._drain_open_panel(candidate["sec_uid"], roster)
 
+    def _read_from_roster(self, roster: list, skip_sec_uid) -> bool:
+        """Index what the roster alone can say, with nothing opened (Q4):
+        each conversation but the open one whose newest message is the next
+        one, and each fan never stored whose newest message is history
+        (``ingest.roster_step``). Both directions: the account's own message
+        typed on another device is read the same way. False when the sink
+        refused something, and nothing more is read this tick."""
+        for row in roster:
+            sec_uid = row.get("sec_uid")
+            if not sec_uid or row.get("is_group") or sec_uid == skip_sec_uid:
+                continue
+            step = roster_step(row, self._sink.position(sec_uid), self._first_start_ms)
+            if step.action == STEP_DELIVER:
+                if not self._hand_out(sec_uid, row, [step.message]):
+                    return False
+            elif step.action == STEP_BASELINE:
+                if not self._deliver(sec_uid, [], step.message.seq):
+                    return False
+                logger.info(
+                    f"[Douyin4u] first sight of {sec_uid} on the roster: starting after its message "
+                    f"#{step.message.seq}, which is history; nothing is opened"
+                )
+        return True
+
     def _pick_candidate(self, roster: list, skip_sec_uid) -> dict:
         """Which not-currently-open conversation is worth a real click this
-        tick, if any: the first that has moved since it was last drained.
-
-        Direction does not matter. A conversation whose newest message is the
-        account's own can be something the operator typed on the real page or
-        app, which is only seen if the conversation is opened (live 2026-09-17).
-        """
+        tick, if any: one the roster cannot be read for -- a burst, a voice
+        note (``ingest.roster_step``) -- and not held off by a failed open.
+        Direction does not matter: the account's own messages past the
+        position are read like the fan's."""
         now = time.time()
         for row in roster:
             sec_uid = row.get("sec_uid")
@@ -140,7 +170,7 @@ class InboundScanMixin:
                 continue
             if self._reopen_after.get(sec_uid, 0.0) > now:
                 continue
-            if self._changed(sec_uid, row):
+            if roster_step(row, self._sink.position(sec_uid), self._first_start_ms).action == STEP_OPEN:
                 return row
         return None
 
@@ -148,7 +178,7 @@ class InboundScanMixin:
         """Is there a message here past the fan's position?
 
         One cursor: the roster's own number for the conversation's newest
-        message (``last_seq``, Douyin's ``indexInConversationV2``) against the
+        message (``ingest.newest_seq``, Douyin's ``indexInConversationV2``) against the
         position the sink keeps. A number, not the preview text or the
         message time: a fan who sends "在" twice leaves the preview the same,
         and the conversation was then never opened again -- the message was
@@ -160,7 +190,7 @@ class InboundScanMixin:
         position = self._sink.position(sec_uid)
         if position is None:
             return True
-        newest = parse_seq(row.get("last_seq")) if row.get("last_seq") not in (None, "") else None
+        newest = newest_seq(row)
         return newest is not None and newest > position
 
     # ------------------------------------------------------- between ticks
@@ -225,8 +255,8 @@ class InboundScanMixin:
             return False
 
         row = next((r for r in roster if r.get("sec_uid") == sec_uid), None) or {}
-        behind = panel_is_behind(read.messages, row.get("last_seq"), panel.get("scrolled_px"))
-        self._note_behind(sec_uid, behind, row.get("last_seq"), read.messages[-1].seq)
+        behind = panel_is_behind(read.messages, newest_seq(row), panel.get("scrolled_px"))
+        self._note_behind(sec_uid, behind, newest_seq(row), read.messages[-1].seq)
         # A send typing into this conversation reads it and touches nothing.
         sending = self._send_target is not None
         if behind and not sending:

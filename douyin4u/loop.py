@@ -24,7 +24,7 @@ from typing import Optional
 
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
-from douyin4u.ingest import read_panel_messages
+from douyin4u.ingest import newest_at_ms, read_panel_messages
 from douyin4u.outbound import (
     REASON_PAGE_NOT_READY,
     REASON_WRONG_CONVERSATION,
@@ -492,7 +492,7 @@ class PageLoop:
                 "sec_uid": row["sec_uid"],
                 "nickname": row.get("nickname") or "",
                 "is_stranger": bool(row.get("is_stranger")),
-                "last_message_at_ms": row.get("created_time_ms"),
+                "last_message_at_ms": newest_at_ms(row),
             }
             for row in roster
             if row.get("sec_uid") and not row.get("is_group")

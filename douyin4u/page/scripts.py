@@ -138,11 +138,13 @@ def _script(body: str, is_async: bool = False) -> str:
 # future refactor does not silently break this). `index` is the row's position
 # among every match, which is what the channel's click targets with nth().
 #
-# `last_seq` is the newest message's number -- what tells "this fan said
-# something" from "this fan said the same thing again", which the preview text
-# alone cannot (see inbound.InboundScanMixin._changed); `created_time_ms` is its
-# time. `type` 1 is a one-to-one chat; anything else is treated as a group and
-# never opened (fail closed).
+# `last` is the conversation's newest message, read with the same fields as a
+# panel row (the prelude's messageFields): the roster carries it with no
+# conversation open, 0.3-1.0 s after Douyin's createdAt (measured 2026-11-16).
+# Its number is what tells "this fan said something" from "this fan said the
+# same thing again", and, one past the fan's position, a message that can be
+# indexed with nothing opened (ingest.roster_step). `type` 1 is a one-to-one
+# chat; anything else is treated as a group and never opened (fail closed).
 JS_READ_ROSTER = _script(r"""
   const results = [];
   let found = 0;
@@ -156,21 +158,15 @@ JS_READ_ROSTER = _script(r"""
     const convo = fiberObject(row, 'conversation');
     if (!convo) return; // shape not found -- fail closed, skip this entry
     const last = convo.lastMessage || null;
-    const created = last && last.createdAt ? new Date(last.createdAt).getTime() : NaN;
     const title = row.querySelector(S.row_title);
     results.push({
       index,
       sec_uid: convo.toParticipantSecUserId || '',
       is_group: convo.type !== 1,
       is_stranger: Boolean(convo.isStrangerConversation),
-      is_from_me: Boolean(last && last.isFromMe),
-      preview_text: last ? contentText(last) || '' : '',
       nickname: title ? String(title.innerText || '').trim() : '',
       is_active: row.classList.contains(S.row_active_token),
-      created_time_ms: Number.isFinite(created) ? created : null,
-      // The newest message's sequence: what the open panel must be showing
-      // before a drain of it may count as complete (ingest.panel_is_behind).
-      last_seq: last ? longText(last.indexInConversationV2) : '',
+      last: last ? messageFields(last) : null,
     });
   });
   return JSON.stringify({ found, rows: results });

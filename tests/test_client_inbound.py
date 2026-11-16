@@ -386,12 +386,14 @@ def test_the_accounts_own_voice_note_is_transcribed_too(client):
 
 def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(client):
     client._marks.advance("fan1", tracked(0))
+    client._marks.advance("fan2", tracked(10))
     client._page = FakePage(
-        roster=[row("fan1", is_active=True, index=0), row("fan2", index=1, preview_text="新消息")],
+        roster=[row("fan1", is_active=True, index=0), row("fan2", index=1, last_seq=15)],
         panel=panel(msg_rows(1, "", kind="voice")),
     )
     opened = []
     client._open_conversation = lambda index, sec_uid: opened.append(sec_uid) or True
+    _hours_open(client)
 
     client._scan_inbound()
 
@@ -478,8 +480,16 @@ def test_scan_drains_the_open_conversation(client):
     assert client._marks.seq("fan1") == 60
 
 
+def _a_burst(client):
+    """fan1 has written five messages past their position: a burst, which
+    only opening the conversation can read."""
+    client._marks.advance("fan1", tracked(10))
+    _hours_open(client)
+    return [row("fan1", index=0, last_seq=15)]
+
+
 def test_a_conversation_whose_click_failed_is_not_clicked_again_right_away(client):
-    roster = [row("fan1", index=0, preview_text="hi", is_from_me=False)]
+    roster = _a_burst(client)
     client._page = FakePage(roster=roster)
     clicks = []
     client._open_conversation = lambda index, sec_uid: clicks.append(sec_uid) or False
@@ -493,7 +503,7 @@ def test_a_conversation_whose_click_failed_is_not_clicked_again_right_away(clien
 def test_the_scan_never_clicks_a_conversation_open_on_a_page_that_is_not_ready(client):
     """The page can change between the tick's check and the click (the open
     conversation's drain can wait out a baseline re-read first)."""
-    roster = [row("fan1", index=0, preview_text="hi", is_from_me=False)]
+    roster = _a_burst(client)
     client._page = FakePage(roster=roster, state={"challenge": True, "logged_out": False,
                                                   "chat_ready": True, "ready_state": "complete"})
     clicks = []
@@ -509,7 +519,7 @@ def test_a_failed_click_does_not_use_up_the_change(client):
     """Only a message handed out moves the position. Remembering where the
     conversation stood before the click meant a failed click consumed the
     change and the message was never looked at again."""
-    roster = [row("fan1", index=0, preview_text="hi", is_from_me=False)]
+    roster = _a_burst(client)
     client._page = FakePage(roster=roster)
     client._open_conversation = lambda index, sec_uid: False
 
@@ -552,7 +562,6 @@ def _hours_open(dy):
     dy._local_minutes = lambda: 600
 
 
-@pytest.mark.xfail(strict=True, reason="S15b: every changed conversation costs a click")
 def test_a_single_new_message_is_read_from_the_roster_without_opening_its_conversation(client):
     """Q4, the plan's measure: clicks per single inbound message 1 -> 0. The
     roster's newest message is the fan's position plus one, so nothing sits
@@ -615,30 +624,49 @@ def test_nothing_is_indexed_past_messages_the_panel_does_not_show(client):
 
 # --------------------------------------------------------- candidate picking
 def test_pick_candidate_skips_group_chats(client):
-    roster = [row("fan1", is_group=True, preview_text="hi", is_from_me=False)]
+    client._marks.advance("group1", tracked(10))
+    roster = [row("group1", is_group=True, last_seq=15)]
     assert client._pick_candidate(roster, skip_sec_uid=None) is None
 
 
 def test_pick_candidate_skips_the_conversation_already_open(client):
-    roster = [row("fan1", preview_text="hi", is_from_me=False)]
+    roster = _a_burst(client)
     assert client._pick_candidate(roster, skip_sec_uid="fan1") is None
 
 
-def test_pick_candidate_opens_a_row_whose_latest_message_is_our_own(client):
-    """A message typed directly on the real page/app is only seen if its
-    conversation is opened (seen live 2026-09-17)."""
-    roster = [row("fan1", preview_text="ok!", is_from_me=True)]
-    assert client._pick_candidate(roster, skip_sec_uid=None) is not None
+def test_the_accounts_own_message_typed_on_another_device_is_read_from_the_roster(client):
+    """A reply the creator typed on their phone, the next message after the
+    position: indexed with nothing opened, flagged as the account's own."""
+    client._marks.advance("fan1", tracked(60))
+    client._page = FakePage(roster=[row("fan1", index=0, last_seq=61, last_text="ok!", last_is_me=True)])
+
+    client._scan_inbound()
+
+    (msg,) = drained(client)
+    assert (msg.content, msg.is_self, client._marks.seq("fan1")) == ("ok!", True, 61)
 
 
-def test_pick_candidate_returns_a_fan_never_handled(client):
-    roster = [row("fan1", preview_text="hi", is_from_me=False)]
-    assert client._pick_candidate(roster, skip_sec_uid=None) is not None
+def test_a_fan_never_stored_who_wrote_since_the_first_start_is_opened():
+    dy = Douyin(first_start_ms=FIRST_START)
+    roster = [row("fan1", index=0, last_seq=5, last_at_ms=FIRST_START + 1)]
+    assert dy._pick_candidate(roster, skip_sec_uid=None) is not None
+
+
+def test_a_fan_never_stored_whose_newest_message_is_history_starts_there_unopened(client):
+    """First sight from the roster: the position is set, nothing is opened
+    and nothing is handed out (no first start: everything is history)."""
+    client._page = FakePage(roster=[row("fan1", index=0, last_seq=7)])
+    client._open_conversation = lambda index, sec_uid: pytest.fail("history needs no click")
+    _hours_open(client)
+
+    client._scan_inbound()
+
+    assert (drained(client), client._marks.seq("fan1")) == ([], 7)
 
 
 def test_pick_candidate_ignores_a_fan_whose_newest_message_is_at_its_position(client):
     client._marks.advance("fan1", tracked(60))
-    roster = [row("fan1", preview_text="hi", is_from_me=False, last_seq="60")]
+    roster = [row("fan1", last_seq="60")]
 
     assert client._pick_candidate(roster, skip_sec_uid=None) is None
 
@@ -650,17 +678,18 @@ def test_the_same_message_twice_is_still_seen_as_a_change(client):
     second message was not late -- it was never read at all. The roster's
     number for the newest message moves on every one."""
     client._marks.advance("fan1", tracked(60))
-    roster = [row("fan1", preview_text="在", is_from_me=False, last_seq="61")]
+    roster = [row("fan1", last_text="在", last_seq="61")]
 
-    assert client._pick_candidate(roster, skip_sec_uid=None) is not None
+    assert client._changed("fan1", roster[0]) is True
 
 
-def test_a_row_whose_newest_message_number_cannot_be_read_is_not_clicked(client):
-    """A click is not made on a guess; a fan never stored still is read."""
+def test_a_row_whose_newest_message_cannot_be_read_is_not_clicked(client):
+    """A click is not made on a guess, for a fan stored or not."""
     client._marks.advance("fan1", tracked(60))
+    _hours_open(client)
 
     assert client._pick_candidate([row("fan1", last_seq="")], skip_sec_uid=None) is None
-    assert client._pick_candidate([row("fan2", last_seq="")], skip_sec_uid=None) is not None
+    assert client._pick_candidate([row("fan2", last_seq="")], skip_sec_uid=None) is None
 
 
 def test_a_drained_conversation_is_not_reopened(client):
