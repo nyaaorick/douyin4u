@@ -1,0 +1,200 @@
+# encoding:utf-8
+
+"""The page scripts themselves, run in a real Chromium against the fake page.
+
+Every other test feeds the client what a script *would* return. These run
+each script in douyin4u/page_scripts.py on tests/fake_douyin/page.html, which
+carries the page's hooks, class names and fiber props, so a script that stops
+matching the page it was written for fails here and not only on the live
+account. They skip unless ``DOUYIN4U_TEST_CHROME`` names a browser binary.
+"""
+
+import json
+
+import pytest
+
+from douyin4u.page_scripts import (
+    JS_COMPOSER_STATE,
+    JS_CONVERT_VOICE,
+    JS_DETECT_STATE,
+    JS_READ_PANEL,
+    JS_READ_ROSTER,
+    JS_SCROLL_TO_NEWEST,
+)
+
+T0 = 1_789_000_000_000
+COMPOSER = '[data-e2e="msg-input"] [contenteditable="true"]'
+
+SCENARIO = {
+    "conversations": [
+        {
+            "secUid": "MS4wfan1", "nickname": "小明", "shortId": "7001", "firstSeq": 59,
+            "messages": [
+                {"text": "在吗", "createdAt": T0},
+                {"text": "我在的", "fromMe": True, "createdAt": T0 + 1000},
+                {"type": 17, "transcript": "语音内容", "createdAt": T0 + 2000},
+                {"type": 27, "createdAt": T0 + 3000},
+            ],
+        },
+        {
+            "secUid": "MS4wfan2", "nickname": "小红", "shortId": "7002", "stranger": True,
+            "messages": [{"text": "hi", "createdAt": T0 + 5000}],
+        },
+        {
+            "secUid": "group1", "nickname": "群", "shortId": "7003", "type": 2,
+            "messages": [{"text": "群消息", "createdAt": T0 - 1000}],
+        },
+    ],
+    "active": "MS4wfan1",
+}
+
+
+def run(page, script, *args):
+    return json.loads(page.evaluate(script, *args))
+
+
+def load(page, scenario=None, **config):
+    for key, value in config.items():
+        page.evaluate("([k, v]) => { window.__fake.config[k] = v; }", [key, value])
+    page.evaluate("s => window.__fake.load(s)", scenario or SCENARIO)
+
+
+def fake_state(page):
+    return json.loads(page.evaluate("() => window.__fake.state()"))
+
+
+# ------------------------------------------------------------------ roster
+def test_the_roster_reads_every_conversation_off_its_fiber_props(fake_page):
+    load(fake_page)
+
+    rows = run(fake_page, JS_READ_ROSTER)
+
+    # Newest conversation first, as the page orders them; index is the
+    # position among the hooks, which is what a click with nth() targets.
+    assert [r["sec_uid"] for r in rows] == ["MS4wfan2", "MS4wfan1", "group1"]
+    assert [r["index"] for r in rows] == [0, 1, 2]
+    fan1 = rows[1]
+    assert fan1["nickname"] == "小明"  # the exact title token, not its wrapper
+    assert (fan1["is_group"], fan1["is_stranger"], fan1["is_active"]) == (False, False, True)
+    assert (fan1["is_from_me"], fan1["preview_text"]) == (False, "")  # an image
+    assert (fan1["created_time_ms"], fan1["last_seq"]) == (T0 + 3000, "62")
+    assert (rows[0]["is_stranger"], rows[0]["preview_text"], rows[0]["is_active"]) == (True, "hi", False)
+    assert rows[2]["is_group"] is True
+
+
+def test_a_row_whose_conversation_prop_was_renamed_is_skipped(fake_page):
+    load(fake_page, conversationProp="conversationModel")
+
+    assert run(fake_page, JS_READ_ROSTER) == []
+
+
+# ------------------------------------------------------------------- panel
+def test_the_panel_reads_the_open_conversation_in_on_screen_order(fake_page):
+    load(fake_page)
+
+    panel = run(fake_page, JS_READ_PANEL)
+
+    assert (panel["active_sec_uid"], panel["active_short_id"]) == ("MS4wfan1", "7001")
+    assert (panel["header_text"], panel["scrolled_px"]) == ("小明", 0)
+    items = panel["items"]
+    assert [i["kind"] for i in items] == ["text", "text", "voice", "image"]
+    assert [i["is_me"] for i in items] == [False, True, False, False]
+    assert [i["text"] for i in items] == ["在吗", "我在的", "", ""]
+    assert [i["seq"] for i in items] == ["59", "60", "61", "62"]
+    assert all(i["server_id"] and i["short_id"] == "7001" for i in items)
+    assert [i["created_at_ms"] for i in items] == [T0, T0 + 1000, T0 + 2000, T0 + 3000]
+    assert not any(i["self_only"] for i in items)
+
+
+def test_a_bubble_the_server_has_not_acknowledged_carries_no_ids(fake_page):
+    load(fake_page, ackDelayMs=60000)
+    fake_page.click(COMPOSER)
+    fake_page.keyboard.type("收到")
+    fake_page.keyboard.press("Enter")
+
+    newest = run(fake_page, JS_READ_PANEL)["items"][-1]
+
+    assert (newest["is_me"], newest["text"]) == (True, "收到")
+    assert (newest["server_id"], newest["seq"]) == ("", "")
+
+
+def test_a_message_kept_to_its_sender_is_flagged(fake_page):
+    scenario = {"conversations": [{"secUid": "fan1", "shortId": "1", "messages": [
+        {"text": "在的", "fromMe": True, "selfOnly": True}]}], "active": "fan1"}
+    load(fake_page, scenario)
+
+    (item,) = run(fake_page, JS_READ_PANEL)["items"]
+
+    assert (item["self_only"], item["callback_code"]) == (True, "8101")
+
+
+# ------------------------------------------------------------------- voice
+def test_convert_voice_clicks_only_its_menu_item_and_the_transcript_is_read(fake_page):
+    load(fake_page)
+    voice = run(fake_page, JS_READ_PANEL)["items"][2]
+
+    assert run(fake_page, JS_CONVERT_VOICE, voice["server_id"]) == {"voice_convert": "clicked"}
+    fake_page.wait_for_function("() => document.querySelector('.MessageItemAudiovoiceText')")
+
+    assert run(fake_page, JS_READ_PANEL)["items"][2]["text"] == "语音内容"
+    assert run(fake_page, JS_CONVERT_VOICE, voice["server_id"]) == {"voice_convert": "already"}
+    # 撤回 and 删除 share the menu; neither was ever clicked.
+    assert fake_page.evaluate("() => window.__fake.log") == []
+
+
+def test_convert_voice_says_why_when_there_is_nothing_to_convert(fake_page):
+    load(fake_page)
+    text = run(fake_page, JS_READ_PANEL)["items"][0]
+
+    assert run(fake_page, JS_CONVERT_VOICE, "no-such-id") == {"voice_convert": "not_on_screen"}
+    assert run(fake_page, JS_CONVERT_VOICE, text["server_id"]) == {"voice_convert": "not_voice"}
+
+
+# ------------------------------------------------------------------ scroll
+def test_scroll_to_newest_brings_a_scrolled_up_list_back(fake_page):
+    many = [{"text": f"第{n}条", "createdAt": T0 + n} for n in range(40)]
+    load(fake_page, {"conversations": [{"secUid": "fan1", "shortId": "1", "messages": many}],
+                     "active": "fan1"})
+    fake_page.evaluate("() => window.__fake.scrollUp(300)")
+    assert run(fake_page, JS_READ_PANEL)["scrolled_px"] == 300
+
+    assert run(fake_page, JS_SCROLL_TO_NEWEST) == {"scrolled_back": True, "before": 300}
+    assert run(fake_page, JS_READ_PANEL)["scrolled_px"] == 0
+
+
+# ---------------------------------------------------------------- composer
+def test_the_composer_state_reads_its_text_and_whether_it_holds_the_caret(fake_page):
+    load(fake_page)
+    assert run(fake_page, JS_COMPOSER_STATE) == {"text": "", "focused": False}
+
+    fake_page.click(COMPOSER)
+    fake_page.keyboard.type("你好")
+
+    assert run(fake_page, JS_COMPOSER_STATE) == {"text": "你好", "focused": True}
+
+
+# -------------------------------------------------------------- page state
+def test_a_healthy_chat_page_reads_as_ready_despite_its_hidden_captcha_frame(fake_page):
+    load(fake_page)
+
+    state = run(fake_page, JS_DETECT_STATE)
+
+    assert state == {"challenge": False, "logged_out": False, "chat_ready": True,
+                     "ready_state": "complete"}
+
+
+@pytest.mark.parametrize("cover, field", [
+    ("verifycenter-mask", "challenge"),
+    ("douyin_login_new_class", "logged_out"),
+])
+def test_a_challenge_or_a_login_screen_is_seen(fake_page, cover, field):
+    load(fake_page)
+    fake_page.evaluate("c => window.__fake.cover(c)", cover)
+
+    assert run(fake_page, JS_DETECT_STATE)[field] is True
+
+
+def test_a_page_with_no_roster_and_no_composer_is_not_chat_ready(fake_page):
+    load(fake_page, {"conversations": [], "active": None})
+
+    assert run(fake_page, JS_DETECT_STATE)["chat_ready"] is False

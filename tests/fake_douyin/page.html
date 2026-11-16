@@ -1,0 +1,355 @@
+<!doctype html>
+<!--
+A fake of Douyin's main-site chat page (www.douyin.com/chat), shaped only as
+far as douyin4u's page scripts read it: the data-e2e hooks, the CSS-module
+class names, and the React fiber props that carry the conversation and
+message objects. Nothing here is Douyin's code; every shape is the one the
+scripts in douyin4u/page_scripts.py expect, so a test that runs those scripts
+here runs the real JS against the page it was written for.
+
+Driven from a test through window.__fake (see the bottom of this file):
+load a scenario, have a fan write, show a challenge, rename a fiber prop.
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>fake douyin chat</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; display: flex; height: 100vh; }
+  #roster { width: 260px; overflow-y: auto; border-right: 1px solid #ccc; }
+  [data-e2e="conversation-item"] { padding: 8px; height: 40px; cursor: pointer; }
+  .conversationConversationItemcurConversation { background: #eef; }
+  #panel { flex: 1; display: flex; flex-direction: column; }
+  .RightPanelHeadertitle { padding: 8px; border-bottom: 1px solid #ccc; }
+  .messageMessageListwrapper { flex: 1; min-height: 0; }
+  /* The real list is rotated 180deg, so scrollTop 0 is its newest end. */
+  .messageMessageListlist { height: 400px; overflow-y: auto; transform: rotate(180deg); }
+  .messageMessageBoxmessageBox { transform: rotate(180deg); min-height: 32px; padding: 4px 8px; }
+  .messageMessageBoxisFromMe { text-align: right; }
+  [data-e2e="msg-input"] { border-top: 1px solid #ccc; padding: 8px; }
+  [data-e2e="msg-input"] [contenteditable] { min-height: 24px; outline: none; }
+  .MessageOperatePopBodycontainer { position: fixed; background: #fff; border: 1px solid #999; z-index: 10; }
+  .MessageOperatePopBodybuttonItem { padding: 4px 12px; cursor: pointer; }
+  .cover { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 100; }
+</style>
+</head>
+<body>
+<div id="roster"></div>
+<div id="panel"></div>
+<!-- On every real chat page, logged in and unchallenged: present, 0x0. -->
+<iframe id="nocaptcha-container" style="width:0;height:0;border:0"></iframe>
+<script>
+(() => {
+  // React keeps its fiber on a DOM node under a key with a random suffix.
+  const FIBER_KEY = '__reactFiber$' + Math.random().toString(36).slice(2, 10);
+
+  const config = {
+    // What Enter does: 'send' delivers and clears, 'empty_only' clears and
+    // delivers nothing, 'keep' leaves the text in the composer.
+    enter: 'send',
+    // How long the server takes to give a sent message its ids.
+    ackDelayMs: 150,
+    // How long 转文字 takes to show a transcript.
+    transcriptDelayMs: 200,
+    // The fiber prop names the scripts look for; a test renames one to
+    // simulate a front-end deploy that changed it.
+    conversationProp: 'conversation',
+    messageProp: 'message',
+    curConversationProp: 'curConversation',
+  };
+
+  // A protobuf Long, the type of indexInConversationV2.
+  class Long {
+    constructor(value) { this.low = value | 0; this.high = 0; this.unsigned = false; }
+    toString() { return String(this.low); }
+  }
+
+  // The page's model objects are class instances whose fields are prototype
+  // getters, so Object.keys shows nothing useful: the scripts read by name.
+  class Message {
+    constructor(data) { this._d = data; }
+    get serverId() { return this._d.serverId; }
+    get indexInConversationV2() { return this._d.seq === null ? undefined : new Long(this._d.seq); }
+    get createdAt() { return this._d.createdAt; }
+    get conversationShortId() { return this._d.shortId; }
+    get isFromMe() { return this._d.fromMe; }
+    get type() { return this._d.type; }
+    get content() { return JSON.stringify(this._d.type === 7 ? { text: this._d.text } : {}); }
+    get ext() {
+      return this._d.selfOnly
+        ? { 's:visible': 'self-uid', visible_code: '1', im_callback_status_code: '8101' }
+        : {};
+    }
+  }
+
+  class Conversation {
+    constructor(data) { this._d = data; }
+    get toParticipantSecUserId() { return this._d.secUid; }
+    get shortId() { return this._d.shortId; }
+    get type() { return this._d.type; }
+    get isStrangerConversation() { return this._d.stranger; }
+    get lastMessage() {
+      const list = this._d.messages;
+      return list.length ? new Message(list[list.length - 1]) : null;
+    }
+  }
+
+  const model = { conversations: [], active: null, nextId: 1, scrollTop: 0 };
+  const byId = (secUid) => model.conversations.find((c) => c.secUid === secUid) || null;
+
+  // Each node gets a chain of fibers; `props` lists them from the node upward.
+  const attachFiber = (el, props) => {
+    let fiber = null;
+    for (let i = props.length - 1; i >= 0; i--) fiber = { memoizedProps: props[i], return: fiber };
+    el[FIBER_KEY] = fiber;
+  };
+
+  const newMessage = (convo, m) => ({
+    serverId: m.pending ? '' : String(7000000 + model.nextId++),
+    seq: m.pending ? null : convo.nextSeq++,
+    createdAt: m.createdAt || Date.now(),
+    shortId: convo.shortId,
+    fromMe: Boolean(m.fromMe),
+    type: m.type || 7,
+    text: m.text || '',
+    transcript: m.transcript || '',
+    transcribed: Boolean(m.transcribed),
+    selfOnly: Boolean(m.selfOnly),
+  });
+
+  const addConversation = (spec) => {
+    const convo = {
+      secUid: spec.secUid,
+      nickname: spec.nickname || spec.secUid,
+      shortId: spec.shortId || String(6000000 + model.conversations.length),
+      type: spec.type || 1,
+      stranger: Boolean(spec.stranger),
+      nextSeq: spec.firstSeq || 1,
+      messages: [],
+    };
+    convo.messages = (spec.messages || []).map((m) => newMessage(convo, m));
+    model.conversations.push(convo);
+    return convo;
+  };
+
+  // ------------------------------------------------------------- roster
+  const rosterEl = document.getElementById('roster');
+  const newest = (convo) => {
+    const last = convo.messages[convo.messages.length - 1];
+    return last ? last.createdAt : 0;
+  };
+  const renderRoster = () => {
+    rosterEl.textContent = '';
+    const ordered = model.conversations.slice().sort((a, b) => newest(b) - newest(a));
+    for (const convo of ordered) {
+      const row = document.createElement('div');
+      row.setAttribute('data-e2e', 'conversation-item');
+      row.className = 'conversationConversationItemconversationItem'
+        + (convo.secUid === model.active ? ' conversationConversationItemcurConversation' : '');
+      // The wrapper's class contains "...title" too: only the exact token
+      // may be read as the nickname.
+      const wrap = document.createElement('div');
+      wrap.className = 'conversationConversationItemtitleWrapper';
+      const title = document.createElement('span');
+      title.className = 'conversationConversationItemtitle';
+      title.textContent = convo.nickname;
+      wrap.appendChild(title);
+      row.appendChild(wrap);
+      attachFiber(row, [{ className: row.className }, { [config.conversationProp]: new Conversation(convo) }]);
+      row.addEventListener('click', () => api.open(convo.secUid));
+      rosterEl.appendChild(row);
+    }
+  };
+
+  // -------------------------------------------------------------- panel
+  const panelEl = document.getElementById('panel');
+  const header = document.createElement('div');
+  header.className = 'RightPanelHeadertitle';
+  const listWrapper = document.createElement('div');
+  listWrapper.className = 'messageMessageListwrapper';
+  const scroller = document.createElement('div');
+  scroller.className = 'messageMessageListlist';
+  listWrapper.appendChild(scroller);
+
+  // The composer is built once and never re-rendered, so a re-render cannot
+  // take the caret away from a test that is typing.
+  const inputHook = document.createElement('div');
+  inputHook.setAttribute('data-e2e', 'msg-input');
+  const editor = document.createElement('div');
+  editor.setAttribute('contenteditable', 'true');
+  editor.setAttribute('data-slate-editor', 'true');
+  editor.setAttribute('role', 'textbox');
+  inputHook.appendChild(editor);
+
+  const bubbleContent = (m) => {
+    const out = document.createElement('div');
+    if (m.type === 17) {
+      out.className = 'MessageItemAudiocontainer';
+      const box = document.createElement('div');
+      box.className = 'MessageItemAudioaudioBox';
+      box.textContent = "3''";
+      out.appendChild(box);
+      if (m.transcribed) {
+        const divider = document.createElement('div');
+        divider.className = 'MessageItemAudiovoiceTextDivider';
+        out.appendChild(divider);
+        const text = document.createElement('div');
+        text.className = 'MessageItemAudiovoiceText';
+        text.textContent = m.transcript;
+        out.appendChild(text);
+      }
+    } else if (m.type === 27) {
+      out.className = 'MessageItemImagecontainer';
+      const img = document.createElement('img');
+      img.alt = '';
+      out.appendChild(img);
+    } else {
+      out.className = 'MessageItemTextcontainer';
+      const text = document.createElement('span');
+      text.className = 'TextMessageTexttextInnerContent';
+      text.textContent = m.text;
+      out.appendChild(text);
+    }
+    return out;
+  };
+
+  const renderPanel = () => {
+    const convo = byId(model.active);
+    if (!convo) {
+      panelEl.textContent = '';
+      return;
+    }
+    if (!header.isConnected) {
+      panelEl.textContent = '';
+      panelEl.append(header, listWrapper, inputHook);
+    }
+    header.textContent = convo.nickname;
+    attachFiber(listWrapper, [{}, { [config.curConversationProp]: new Conversation(convo) }]);
+    const keep = scroller.scrollTop;
+    scroller.textContent = '';
+    // DOM order is newest first; the 180deg rotation puts it at the bottom.
+    for (const m of convo.messages.slice().reverse()) {
+      const box = document.createElement('div');
+      box.className = 'messageMessageBoxmessageBox' + (m.fromMe ? ' messageMessageBoxisFromMe' : '');
+      box.appendChild(bubbleContent(m));
+      attachFiber(box, [{ className: box.className }, {}, { [config.messageProp]: new Message(m) }]);
+      scroller.appendChild(box);
+    }
+    scroller.scrollTop = keep;
+  };
+
+  const render = () => { renderRoster(); renderPanel(); };
+
+  // ---------------------------------------------------------- sending
+  const strip = (s) => String(s || '').replace(/[​-‍﻿]/g, '').trim();
+  editor.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    event.preventDefault();
+    const text = strip(editor.innerText);
+    if (!text || config.enter === 'keep') return;
+    const convo = byId(model.active);
+    if (config.enter === 'send' && convo) {
+      const m = newMessage(convo, { fromMe: true, text, pending: true });
+      convo.messages.push(m);
+      // The server acknowledges a moment later; until then the bubble has
+      // no ids, which the scripts must leave alone.
+      setTimeout(() => {
+        m.serverId = String(7000000 + model.nextId++);
+        m.seq = convo.nextSeq++;
+        render();
+      }, config.ackDelayMs);
+    }
+    editor.textContent = '';
+    render();
+  });
+
+  // ------------------------------------------------------ the 转文字 menu
+  let menu = null;
+  const closeMenu = () => { if (menu) { menu.remove(); menu = null; } };
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMenu(); });
+  document.addEventListener('contextmenu', (event) => {
+    const box = event.target.closest && event.target.closest('.messageMessageBoxmessageBox');
+    if (!box) return;
+    event.preventDefault();
+    closeMenu();
+    const fiber = box[FIBER_KEY];
+    const data = fiber && fiber.return && fiber.return.return && fiber.return.return.memoizedProps[config.messageProp];
+    menu = document.createElement('div');
+    menu.className = 'MessageOperatePopBodycontainer';
+    menu.style.left = event.clientX + 'px';
+    menu.style.top = event.clientY + 'px';
+    const labels = ['点赞', '回复'].concat(data && data._d.type === 17 ? ['转文字'] : []).concat(['撤回', '删除']);
+    for (const label of labels) {
+      const item = document.createElement('div');
+      item.className = 'MessageOperatePopBodybuttonItem';
+      const desc = document.createElement('span');
+      desc.className = 'MessageOperatePopBodydesc';
+      desc.textContent = label;
+      item.appendChild(desc);
+      item.addEventListener('click', () => {
+        closeMenu();
+        if (label === '转文字' && data) {
+          setTimeout(() => { data._d.transcribed = true; render(); }, config.transcriptDelayMs);
+        } else if (label !== '点赞' && label !== '回复') {
+          api.log.push('clicked ' + label);
+        }
+      });
+      menu.appendChild(item);
+    }
+    document.body.appendChild(menu);
+  });
+
+  // -------------------------------------------------------- the test API
+  let cover = null;
+  const api = {
+    config,
+    log: [],
+    load(spec) {
+      model.conversations = [];
+      model.scrollTop = 0;
+      for (const c of spec.conversations || []) addConversation(c);
+      model.active = spec.active || null;
+      render();
+    },
+    open(secUid) {
+      model.active = secUid;
+      scroller.scrollTop = 0;
+      render();
+    },
+    receive(secUid, m) {
+      const convo = byId(secUid);
+      convo.messages.push(newMessage(convo, m || {}));
+      render();
+    },
+    // Scroll the open conversation away from its newest message, as a person
+    // reading back would.
+    scrollUp(px) { scroller.scrollTop = px; return scroller.scrollTop; },
+    rerender() { render(); },
+    // Something over the whole page: a modal of unknown markup, a challenge,
+    // or the old creator-center login container.
+    cover(className) {
+      api.uncover();
+      cover = document.createElement('div');
+      cover.className = 'cover ' + (className || '');
+      document.body.appendChild(cover);
+    },
+    uncover() { if (cover) { cover.remove(); cover = null; } },
+    // What the fake server holds, for assertions.
+    state() {
+      return JSON.stringify({
+        active: model.active,
+        composer: strip(editor.innerText),
+        conversations: model.conversations.map((c) => ({
+          secUid: c.secUid,
+          messages: c.messages.map((m) => ({
+            seq: m.seq, serverId: m.serverId, fromMe: m.fromMe, type: m.type, text: m.text,
+          })),
+        })),
+      });
+    },
+  };
+  window.__fake = api;
+})();
+</script>
+</body>
+</html>
