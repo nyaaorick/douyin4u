@@ -336,6 +336,25 @@ def test_a_queued_send_does_not_wait_out_the_whole_tick(client):
     assert command.result.status == STATUS_OK
 
 
+@pytest.mark.xfail(strict=True, reason="red: the next queued send runs on a challenged page")
+def test_a_challenge_after_one_queued_send_keeps_the_next_one_queued(client):
+    """Live 2026-11-16 review: the next queued send ran after a challenge.
+    It stays queued, untouched, until the page is ready again or its caller
+    withdraws it."""
+    first, second = _queue_send(client), _queue_send(client)
+
+    def send_then_challenged(sec_uid, text, before_enter=None):
+        client._page.state = dict(client._page.state, challenge=True)
+        return reported(text, 1)
+    client._send_now = send_then_challenged
+
+    client._run_sends()
+
+    assert first.result.status == STATUS_OK
+    assert second.result is None and not client._commands.empty()
+    assert second.cancel() is True  # never claimed: still withdrawable
+
+
 def test_an_early_wake_sends_but_never_scans(client):
     """Scanning clicks conversations, and that cadence is jittered on purpose
     (2026-09-15 logout). Nothing that shortens the wait for a queued send may

@@ -374,6 +374,22 @@ def test_a_conversation_whose_click_failed_is_not_clicked_again_right_away(clien
     assert clicks == ["fan1"]
 
 
+@pytest.mark.xfail(strict=True, reason="red: the scan clicks a conversation open on a challenged page")
+def test_the_scan_never_clicks_a_conversation_open_on_a_page_that_is_not_ready(client):
+    """The page can change between the tick's check and the click (the open
+    conversation's drain can wait out a baseline re-read first)."""
+    roster = [row("fan1", index=0, preview_text="hi", is_from_me=False)]
+    client._page = FakePage(roster=roster, state={"challenge": True, "logged_out": False,
+                                                  "chat_ready": True, "ready_state": "complete"})
+    clicks = []
+    client._open_conversation = lambda index, sec_uid: clicks.append(sec_uid) or True
+
+    client._scan_inbound()
+
+    assert clicks == []
+    assert client._page_state == "challenge"
+
+
 def test_a_failed_click_does_not_use_up_the_change(client):
     """The preview is remembered only after the conversation was actually
     read. Remembering it before the click meant a failed click consumed the

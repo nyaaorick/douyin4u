@@ -100,7 +100,8 @@ class FakePage:
         if js is JS_DETECT_STATE:
             if self.state_raises:
                 raise RuntimeError("page went away mid-read")
-            return json.dumps(self.state)
+            # The conversation the page has open, as the panel reports it.
+            return json.dumps({"open_sec_uid": self.active_sec_uid, **self.state})
         if js is JS_READ_PANEL:
             if self.panel_raises:
                 raise RuntimeError("page went away mid-read")

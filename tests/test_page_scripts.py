@@ -231,6 +231,20 @@ def test_a_renamed_fiber_prop_is_not_ready_for_the_client(fake_page, fake_site):
     assert dy._detect_page_state() == "chat_not_rendered"
 
 
+@pytest.mark.xfail(strict=True, reason="red: the page-state script does not say which conversation is open")
+def test_the_page_state_names_the_open_conversation(fake_page):
+    """What the guard before every keystroke and Enter compares with the
+    target, read in the same evaluate() as the state itself."""
+    load(fake_page)
+    assert run(fake_page, JS_DETECT_STATE)["open_sec_uid"] == "MS4wfan1"
+
+    fake_page.evaluate("() => window.__fake.open('MS4wfan2')")
+    assert run(fake_page, JS_DETECT_STATE)["open_sec_uid"] == "MS4wfan2"
+
+    load(fake_page, {"conversations": SCENARIO["conversations"], "active": None})
+    assert run(fake_page, JS_DETECT_STATE)["open_sec_uid"] == ""
+
+
 def test_a_page_with_no_roster_and_no_composer_is_not_chat_ready(fake_page):
     load(fake_page, {"conversations": [], "active": None})
 

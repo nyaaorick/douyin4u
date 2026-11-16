@@ -243,6 +243,69 @@ def test_a_panel_unreadable_before_typing_stops_the_line_untyped(client):
     assert page.typed == [] and page.delivered == []
 
 
+# ------------------------------------------- the guard before keys and Enter
+CHALLENGE = {"challenge": True, "logged_out": False, "chat_ready": True, "ready_state": "complete"}
+
+
+def _after_enter(page, change):
+    """Run *change(page)* once, right after the first Enter."""
+    press = page.press_key
+
+    def press_key(key):
+        press(key)
+        if key == "Enter" and not getattr(page, "_changed", False):
+            page._changed = True
+            change(page)
+    page.press_key = press_key
+    return page
+
+
+@pytest.mark.xfail(strict=True, reason="red: a challenge mid-reply does not stop the next line")
+def test_a_challenge_mid_reply_stops_before_the_next_line_is_typed(client):
+    """Live 2026-11-16 review: three more lines were typed after a challenge."""
+    page = _after_enter(FakeSendPage(roster=[row("fan1", index=0, is_active=True)]),
+                        lambda p: setattr(p, "state", CHALLENGE))
+    client._page = page
+
+    result = client._send_now("fan1", "一\n二\n三").result()
+
+    assert (result.status, result.sent) == (STATUS_PARTIAL, 1)
+    assert [(o.outcome, o.reason) for o in result.lines] == [(LINE_SENT, ""), (LINE_NOT_SENT, "page_not_ready")]
+    assert page.typed == ["一"] and page.delivered == ["一"]
+    assert client._page_state == "challenge"
+
+
+@pytest.mark.xfail(strict=True, reason="red: a reload mid-reply types the rest wherever the page is")
+def test_a_reload_mid_reply_stops_before_typing_into_another_conversation(client):
+    """After a reload no conversation is open, or another one is: typing on
+    would send the rest of the reply to whoever that is."""
+    page = _after_enter(FakeSendPage(roster=[row("fan1", index=0, is_active=True)]),
+                        lambda p: setattr(p, "active_sec_uid", ""))
+    client._page = page
+
+    result = client._send_now("fan1", "一\n二").result()
+
+    assert [(o.outcome, o.reason) for o in result.lines] == [(LINE_SENT, ""), (LINE_NOT_SENT, "wrong_conversation")]
+    assert page.delivered == ["一"]
+
+
+@pytest.mark.xfail(strict=True, reason="red: nothing is checked between typing a line and its Enter")
+def test_a_challenge_while_a_line_is_typed_stops_it_before_enter(client):
+    page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
+    type_char = page._type_char
+
+    def challenge_midway(char):
+        type_char(char)
+        page.state = CHALLENGE
+    page._type_char = challenge_midway
+    client._page = page
+
+    result = client._send_now("fan1", "你好").result()
+
+    assert [(o.outcome, o.reason, o.entered) for o in result.lines] == [(LINE_NOT_SENT, "page_not_ready", False)]
+    assert page.delivered == []
+
+
 # ------------------------------------------------------- the hook before Enter
 def test_the_hook_before_enter_runs_for_each_line_before_it_goes(client):
     page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
