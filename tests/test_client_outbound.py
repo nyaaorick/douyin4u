@@ -260,6 +260,46 @@ def test_send_text_hands_its_hook_to_the_page_thread(client):
     assert seen == [hook]
 
 
+# ------------------------------------------------------- a send that raised
+def _raising_on(line_to_raise, after_enter=False):
+    """A stand-in line sender: every line confirmed until *line_to_raise*,
+    which raises -- after its Enter when *after_enter*."""
+    def type_line(text, before_enter=None):
+        if text == line_to_raise:
+            if after_enter and before_enter is not None:
+                before_enter()
+            raise RuntimeError("Target page, context or browser has been closed")
+        return confirmed(text)
+    return type_line
+
+
+@pytest.mark.xfail(strict=True, reason="red: a raise loses the count of the lines already sent")
+def test_a_send_that_raised_after_two_of_three_lines_reports_the_two(client):
+    """Reported as nothing sent, a retry would send the first two lines to
+    the fan a second time."""
+    client._running = True
+    client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
+    client._type_and_send_line = _raising_on("三")
+    threading.Timer(0.05, client._run_sends).start()
+
+    result = client.send_text("一\n二\n三", "fan1", timeout=5)
+
+    assert result[:3] == (STATUS_PARTIAL, 2, 3)
+    assert [(o.outcome, o.reason) for o in result.lines] == [
+        (LINE_SENT, ""), (LINE_SENT, ""), (LINE_NOT_SENT, "raised")]
+
+
+@pytest.mark.xfail(strict=True, reason="red: a raise after Enter reads as a line that never left")
+def test_a_line_whose_send_raised_after_its_enter_is_unconfirmed(client):
+    client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
+    client._type_and_send_line = _raising_on("二", after_enter=True)
+
+    report = client._send_now("fan1", "一\n二\n三")
+
+    assert (report.sent, len(report.lines)) == (1, 3)
+    assert report.outcomes[1] == ("二", LINE_UNCONFIRMED, "error_after_enter", True)
+
+
 # --------------------------------------------------------------- send_text
 def _serve(client, sent_lines, delay=0.0):
     """Run the page thread's send pass once a command is queued."""
