@@ -97,7 +97,7 @@ JS_READ_ROSTER = r"""
       is_active: /(^|\s)conversationConversationItemcurConversation(\s|$)/.test(String(row.className)),
       created_time_ms: Number.isFinite(created) ? created : null,
       // The newest message's sequence: what the open panel must be showing
-      // before a drain of it may count as complete (inbound_tracker.panel_is_behind).
+      // before a drain of it may count as complete (tracker.panel_is_behind).
       last_seq: last ? longText(last.indexInConversationV2) : '',
     });
   });
@@ -107,7 +107,7 @@ JS_READ_ROSTER = r"""
 
 # Read the currently-open panel: which conversation it shows and every message
 # on it, oldest first, classified so the channel can tell a text message apart
-# from a photo or a sticker without ever constructing a DouyinMessage for the
+# from a photo or a sticker without ever constructing a DyMsg for the
 # wrong kind.
 #
 # Every row carries the real message's identity, read off the message object
@@ -115,7 +115,7 @@ JS_READ_ROSTER = r"""
 # per-conversation sequence `indexInConversationV2` (a protobuf Long, not a
 # number), `createdAt`, and `conversationShortId`. These -- not a row's
 # position -- are what tell a new message from an old one (see
-# inbound_tracker.py). They are the same ids the creator-center page exposed,
+# tracker.py). They are the same ids the creator-center page exposed,
 # so marks saved before the move stayed valid.
 #
 # The list is virtualized and reversed: DOM order is newest first. Rows are
@@ -253,7 +253,7 @@ JS_READ_PANEL = r"""
 #
 # The list is virtualized, so while it sits scrolled up the newest messages
 # are not on the page at all and nothing new can be read (see
-# inbound_tracker.panel_is_behind). On 2026-09-21 an open thread was found
+# tracker.panel_is_behind). On 2026-09-21 an open thread was found
 # scrolled up several times, and what arrived meanwhile reached the console
 # only once someone scrolled it back by hand. Setting scrollTop is a client-side
 # change the server never sees. The scroller is rotated 180deg, so 0 is the
