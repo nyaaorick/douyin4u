@@ -1,0 +1,300 @@
+# encoding:utf-8
+
+"""The whole service on the fake page: ROADMAP row 10's clauses, on the host.
+
+The real app (bearer gate, MCP endpoint, tools, job executor, index), the
+adapter, and the library's Douyin client on its own page thread, attached
+over CDP to a headless Chromium whose one tab is the fake chat page
+(tests/fake_douyin/). Every tool is called through ``/mcp`` with the bearer
+token, by the MCP SDK's own client, over the ASGI transport: no socket, no
+Docker. The app's event loop runs on a thread of its own, so the test thread
+keeps its synchronous Playwright for driving the fake page.
+
+Clauses proven here:
+- a message a fan writes on the page comes out of douyin_list_messages
+  through its cursor (the open conversation, and one read from the roster
+  alone); a conversation with no messages is listed by douyin_list_chats;
+- a douyin_send_text job reaches locally_confirmed, and the line's own
+  message comes back with origin "api";
+- douyin_fetch_media decrypts an encrypted image the fake page serves
+  (skipped until the fake page serves one: tests/fake_douyin/fake_image.py);
+- a douyin_send_media job walks the send-file dialog to locally_confirmed.
+
+They skip unless DOUYIN4U_TEST_CHROME names a browser binary.
+"""
+
+import asyncio
+import hashlib
+import io
+import json
+import socket
+import threading
+import time
+import uuid
+
+import pytest
+
+pytest.importorskip("mcp")
+
+from conftest import TOKEN, envelope_of, http_client, mcp_client  # noqa: E402
+from douyin4u.service.adapter import DouyinChannel  # noqa: E402
+from douyin4u.service.app import Service, create_app  # noqa: E402
+from douyin4u.service.config import Settings  # noqa: E402
+
+FAN = "MS4wLjABAAAA-e2e-fan"
+OTHER = "MS4wLjABAAAA-e2e-other"
+EMPTY = "MS4wLjABAAAA-e2e-empty"
+SCENARIO = {
+    "conversations": [
+        {"secUid": FAN, "nickname": "小明", "shortId": "7101", "firstSeq": 59,
+         "messages": [{"text": "在吗"}, {"text": "我在的", "fromMe": True}]},
+        {"secUid": OTHER, "nickname": "小红", "shortId": "7102", "firstSeq": 10, "messages": [{"text": "hi"}]},
+        {"secUid": EMPTY, "nickname": "新粉丝", "shortId": "7103", "messages": []},
+    ],
+    "active": FAN,
+}
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert port != 9222
+    return port
+
+
+def _until(predicate, seconds=30.0, what="the condition", every=0.2):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(every)
+    pytest.fail(f"timed out after {seconds}s waiting for {what}")
+
+
+def png(width=8, height=8) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (200, 30, 30)).save(out, format="PNG")
+    return out.getvalue()
+
+
+@pytest.fixture
+def fake_tab(playwright_driver, chrome_path, fake_site, tmp_path):
+    """A headless Chromium on a free debug port, its one tab on the fake chat
+    page with the scenario loaded: ``(cdp_url, chat_url, page)``. Loaded
+    before the service's index exists, so all of it is history to it."""
+    port = _free_port()
+    context = playwright_driver.chromium.launch_persistent_context(
+        str(tmp_path / "profile"), executable_path=chrome_path, headless=True,
+        args=[f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1"],
+        viewport={"width": 1280, "height": 800})
+    page = context.pages[0] if context.pages else context.new_page()
+    chat_url = f"{fake_site}/chat?isPopup=1"
+    page.goto(chat_url)
+    page.evaluate("s => window.__fake.load(s)", SCENARIO)
+    yield f"http://127.0.0.1:{port}", chat_url, page
+    context.close()
+
+
+class Agent:
+    """The agent's side: the app running on a loop thread of its own, and
+    calls through /mcp with the bearer token."""
+
+    def __init__(self, app):
+        self.app = app
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, name="e2e-app", daemon=True)
+        self.thread.start()
+        self._up = threading.Event()
+        self._down = asyncio.Event()
+        # The lifespan is entered and left by one task, as a server does.
+        self._serving = asyncio.run_coroutine_threadsafe(self._serve(), self.loop)
+        while not self._up.wait(0.1):  # the service starts: the page thread attaches
+            if self._serving.done():
+                self._serving.result()
+
+    async def _serve(self):
+        async with self.app.starlette.router.lifespan_context(self.app.starlette):
+            self._up.set()
+            await self._down.wait()
+
+    def _run(self, coro, timeout=90):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def close(self):
+        self.loop.call_soon_threadsafe(self._down.set)
+        self._serving.result(60)
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(10)
+
+    def call(self, tool, **arguments) -> dict:
+        async def go():
+            async with mcp_client(self.app, TOKEN) as client:
+                return envelope_of(await client.call_tool(tool, arguments))
+        return self._run(go())
+
+    def data(self, tool, **arguments) -> dict:
+        env = self.call(tool, **arguments)
+        assert env["ok"], env["error"]
+        return env["data"]
+
+    def upload(self, body: bytes, filename: str) -> dict:
+        async def go():
+            async with http_client(self.app, TOKEN) as hc:
+                return await hc.post("/v1/accounts/default/uploads", content=body,
+                                     headers={"X-Heron-Filename": filename})
+        response = self._run(go())
+        assert response.status_code == 201, response.text
+        return response.json()["data"]
+
+    def get(self, path: str):
+        async def go():
+            async with http_client(self.app, TOKEN) as hc:
+                return await hc.get(path)
+        return self._run(go())
+
+    # ------------------------------------------------------ waiting on it
+    def ready_with(self, *conversations, seconds=30.0):
+        """Until the account is ready and each conversation is sendable."""
+        def check():
+            if self.data("douyin_account_status")["state"] != "ready":
+                return False
+            chats = {c["conversation_id"]: c for c in self.data("douyin_list_chats")["chats"]}
+            return all(chats.get(c, {}).get("sendable") for c in conversations) and chats
+        return _until(check, seconds, f"ready, with {conversations} sendable", every=0.3)
+
+    def latest_cursor(self) -> str:
+        return self.data("douyin_list_messages", cursor="latest", limit=1)["next_cursor"]
+
+    def job_at_rest(self, job: dict) -> dict:
+        while job["state"] in ("queued", "running"):
+            job = self.data("douyin_get_job", job_id=job["job_id"], wait_ms=30000)["job"]
+        return job
+
+    def next_messages(self, cursor: str, *, until, seconds=20.0, **filters) -> list:
+        """Every message from *cursor* on, long-polled through the cursor,
+        until what was seen satisfies *until*."""
+        seen = []
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            page = self.data("douyin_list_messages", cursor=cursor, wait_ms=5000, **filters)
+            seen += page["messages"]
+            cursor = page["next_cursor"]
+            if until(seen):
+                return seen
+        pytest.fail(f"the messages never came within {seconds}s; saw {seen}")
+
+
+@pytest.fixture
+def agent(fake_tab, tmp_path):
+    cdp_url, chat_url, page = fake_tab
+    settings = Settings(token=TOKEN, data_dir=str(tmp_path / "data"), chat_url=chat_url,
+                        max_sends_per_hour=30, max_sends_per_day=200)
+    assert settings.fake_page_mode
+    channel = DouyinChannel(cdp_url, chat_url=chat_url, launch_browser=False, active_hours="00:00-23:59",
+                            tick_min_seconds=0.3, tick_max_seconds=0.6)
+    service = Service(settings, channel)
+    running = Agent(create_app(service))
+    yield running, page
+    running.close()
+    service.store.close()
+
+
+def _fake_state(page) -> dict:
+    return json.loads(page.evaluate("() => window.__fake.state()"))
+
+
+def _conversation(page, sec_uid) -> dict:
+    return next(c for c in _fake_state(page)["conversations"] if c["secUid"] == sec_uid)
+
+
+# ================================================================ the clauses
+def test_a_fan_message_on_the_page_comes_out_through_the_cursor(agent):
+    agent, page = agent
+    chats = agent.ready_with(FAN, OTHER, EMPTY)
+    assert chats[EMPTY]["display_name"] == "新粉丝" and chats[EMPTY]["last_message_at"] is None
+    cursor = agent.latest_cursor()
+
+    # The open conversation, and one read from the roster alone (no click).
+    page.evaluate("f => window.__fake.receive(f, {text: '新消息'})", FAN)
+    page.evaluate("f => window.__fake.receive(f, {text: '你好呀'})", OTHER)
+
+    seen = agent.next_messages(cursor, until=lambda seen: len(seen) >= 2)
+    got = {(m["conversation_id"], m["text"], m["direction"], m["origin"]) for m in seen}
+    assert got == {(FAN, "新消息", "inbound", None), (OTHER, "你好呀", "inbound", None)}
+    assert all("gap_before" not in m for m in seen)  # history before first sight is not a gap
+    assert _fake_state(page)["active"] == FAN  # nothing was opened to read OTHER
+
+
+def test_a_send_text_job_is_locally_confirmed_and_its_message_reads_api(agent):
+    agent, page = agent
+    agent.ready_with(FAN)
+    cursor = agent.latest_cursor()
+
+    sent = agent.data("douyin_send_text", conversation_id=FAN, request_id=f"e2e-text-{uuid.uuid4().hex[:8]}",
+                      text="收到，谢谢", wait_ms=60000)
+    job = agent.job_at_rest(sent["job"])
+
+    assert job["state"] == "locally_confirmed", job
+    assert (job["result"]["lines_total"], job["result"]["lines_sent"]) == (1, 1)
+    # Confirmed by its bubble, which the server gives its ids a moment later.
+    delivered = _until(lambda: [m for m in _conversation(page, FAN)["messages"]
+                                if m["fromMe"] and m["text"] == "收到，谢谢" and m["serverId"]], 5, "the ack")
+    assert len(delivered) == 1
+
+    seen = agent.next_messages(cursor, conversation_id=FAN,
+                               until=lambda seen: any(m["text"] == "收到，谢谢" for m in seen))
+    (own,) = [m for m in seen if m["text"] == "收到，谢谢"]
+    assert own["direction"] == "outbound"
+    assert own["origin"] == "api" and own["source"]["source_message_id"] == delivered[0]["serverId"]
+
+
+def test_fetch_media_decrypts_an_encrypted_image_from_the_fake_page(agent):
+    try:
+        from fake_douyin import fake_image
+    except ImportError:
+        pytest.skip("the fake page serves no encrypted image yet: tests/fake_douyin has no fake_image.py "
+                    "(owned by the container work; ROADMAP row 10's image clause waits for it)")
+    agent, page = agent
+    agent.ready_with(FAN)
+    plain = fake_image.png()
+    cursor = agent.latest_cursor()
+
+    # The image URLs name the fake page's own origin, which a fake-page service
+    # fetches from; the key is the page's default, the one it encrypts under.
+    page.evaluate("(a) => { window.__fake.config.imageBase = location.origin;"
+                  " window.__fake.receive(a.fan, {type: 27, dataSize: a.size}); }", {"fan": FAN, "size": len(plain)})
+    seen = agent.next_messages(cursor, until=lambda seen: any(m["type"] == "image" for m in seen))
+
+    (attachment,) = [m for m in seen if m["type"] == "image"][0]["attachments"]
+    for variant in ("large", "original"):
+        ref = agent.data("douyin_fetch_media", media_id=attachment["media_id"], variant=variant,
+                         inline="never")["image"]
+        assert ref["sha256"] == hashlib.sha256(plain).hexdigest() and ref["mime_type"] == "image/png"
+        download = agent.get(ref["download"]["path"])
+        assert download.status_code == 200 and download.content == plain
+
+
+def test_a_send_media_job_walks_the_dialog_to_locally_confirmed(agent):
+    agent, page = agent
+    agent.ready_with(FAN)
+    cursor = agent.latest_cursor()
+    upload = agent.upload(png(), "e2e.png")
+
+    sent = agent.data("douyin_send_media", conversation_id=FAN, request_id=f"e2e-media-{uuid.uuid4().hex[:8]}",
+                      media_id=upload["media_id"], wait_ms=60000)
+    job = agent.job_at_rest(sent["job"])
+
+    assert job["state"] == "locally_confirmed", job
+    assert job["result"]["method_used"] == "file_input"
+    assert _fake_state(page)["modal"] is None  # the dialog it opened is closed again
+    images = [m for m in _conversation(page, FAN)["messages"] if m["fromMe"] and m["type"] == 27]
+    assert [m["status"] for m in images] == [""] and images[0]["serverId"]  # delivered, not 发送中 or 发送失败
+
+    seen = agent.next_messages(cursor, conversation_id=FAN,
+                               until=lambda seen: any(m["type"] == "image" for m in seen))
+    (own,) = [m for m in seen if m["type"] == "image"]
+    assert (own["direction"], own["origin"]) == ("outbound", "api")
