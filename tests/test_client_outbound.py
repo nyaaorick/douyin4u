@@ -22,6 +22,7 @@ from douyin4u import (
     STATUS_OK,
     STATUS_PARTIAL,
     STATUS_TIMEOUT,
+    STATUS_UNCONFIRMED,
 )
 from douyin4u.outbound import LineOutcome, composer_holds
 from fakes import FakePage, FakeSendPage, confirmed, reported, row
@@ -299,7 +300,6 @@ def test_a_line_whose_send_raised_after_its_enter_is_unconfirmed(client):
 
 
 # ------------------------------------------------- Enter, and no bubble yet
-@pytest.mark.xfail(strict=True, reason="red: Enter without a bubble reads as nothing went out")
 def test_a_line_entered_with_no_bubble_is_unconfirmed_not_failed(client):
     """A negative status promises nothing went out, and a caller retries on
     it. Enter was pressed: the line may be on the fan's screen."""
@@ -310,10 +310,10 @@ def test_a_line_entered_with_no_bubble_is_unconfirmed_not_failed(client):
     result = client.send_text("你好呀", "fan1", timeout=5)
 
     assert result.status >= 0 and result.status not in (STATUS_OK, STATUS_PARTIAL)
+    assert result.status == STATUS_UNCONFIRMED
     assert (result.sent, result.reason) == (0, "confirm_timeout")
 
 
-@pytest.mark.xfail(strict=True, reason="red: an unconfirmed last line reads as a clean partial send")
 def test_an_unconfirmed_line_after_sent_ones_is_not_a_plain_partial(client):
     """PARTIAL says where the reply stopped for certain; after an unconfirmed
     line nobody knows."""
@@ -324,6 +324,7 @@ def test_an_unconfirmed_line_after_sent_ones_is_not_a_plain_partial(client):
     result = client._send_now("fan1", "一\n二\n三").result()
 
     assert result.status >= 0 and result.status not in (STATUS_OK, STATUS_PARTIAL)
+    assert result.status == STATUS_UNCONFIRMED
     assert (result.sent, result.total) == (1, 3)
 
 

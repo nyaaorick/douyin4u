@@ -36,10 +36,14 @@ from douyin4u.tracker import alnum_only
 logger = logging.getLogger(__name__)
 
 # A send's status: 0 is delivered in full; every negative value means nothing
-# went out. The page thread answers OK, PARTIAL or FAILED; the client answers
-# the rest without touching the page.
+# went out. The page thread answers OK, PARTIAL, UNCONFIRMED or FAILED; the
+# client answers the rest without touching the page.
 STATUS_OK = 0
+# Some lines sent, then one that certainly was not: the rest never went.
 STATUS_PARTIAL = 1
+# A line's Enter was pressed and nothing confirmed or refuted it: it may be on
+# the fan's screen, so this is neither "nothing went out" nor a clean stop.
+STATUS_UNCONFIRMED = 2
 STATUS_FAILED = -1
 STATUS_NOT_RUNNING = -2
 STATUS_TIMEOUT = -3
@@ -186,6 +190,8 @@ class SendReport:
         total, sent = len(self.lines), self.sent
         if sent >= total:
             status = STATUS_OK
+        elif any(o.outcome == LINE_UNCONFIRMED for o in self.outcomes):
+            status = STATUS_UNCONFIRMED
         else:
             status = STATUS_PARTIAL if sent else STATUS_FAILED
         stopped = next((o.reason for o in self.outcomes if o.outcome != LINE_SENT), "")
