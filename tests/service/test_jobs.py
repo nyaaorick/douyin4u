@@ -750,7 +750,6 @@ def test_a_page_thread_that_dies_mid_send_does_not_wedge_the_executor(service, c
     wait_for(service, later["job_id"], "locally_confirmed")
 
 
-@pytest.mark.xfail(strict=True, reason="F-08: an unwritable index hides a dead page thread from the executor")
 def test_a_dead_page_thread_is_seen_while_the_index_is_not_writable(service, channel, monkeypatch):
     from douyin4u.service import jobs as jobs_module
 

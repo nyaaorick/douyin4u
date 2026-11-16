@@ -42,6 +42,7 @@ from douyin4u.service.clock import ms_to_timestamp, new_id
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.notify import Signal
 from douyin4u.service.port import LineResult, SendOutcome
+from douyin4u.service.status import page_thread_hung
 from douyin4u.tracker import alnum_only
 
 logger = logging.getLogger(__name__)
@@ -475,8 +476,11 @@ class Jobs:
         while not handle.done.wait(0.5):
             if self._stop.is_set():
                 return False
-            derived = self._service.evaluate()[1]
-            if derived.reason_code not in ("PAGE_THREAD_STOPPED", "PAGE_THREAD_HUNG"):
+            # The snapshot itself, not the account state: a state decided
+            # before the page thread is looked at (the index not writable)
+            # must not hide a dead one.
+            page = self._service.page()
+            if page.thread_running and not page_thread_hung(page, self._clock()):
                 gone_since = None
                 continue
             gone_since = gone_since or self._clock()

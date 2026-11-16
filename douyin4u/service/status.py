@@ -48,14 +48,18 @@ class Derived(NamedTuple):
     from_page: bool  # True: the page's own state decided; False: the runtime did
 
 
+def page_thread_hung(page: PageStatus, now_ms: int) -> bool:
+    """A running page thread whose last check is older than ``HEARTBEAT_STALE_MS``."""
+    return page.thread_running and page.checked_at_ms is not None and now_ms - page.checked_at_ms > HEARTBEAT_STALE_MS
+
+
 def derive_state(page: PageStatus, *, now_ms: int, page_since_ms: int,
                  shutting_down: bool = False, index_writable: bool = True) -> Derived:
     if shutting_down:
         return Derived("stopped", "none", "SERVICE_STOPPING", False)
     if not index_writable:
         return Derived("failed", "check_runtime", "INDEX_NOT_WRITABLE", False)
-    hung = (page.thread_running and page.checked_at_ms is not None
-            and now_ms - page.checked_at_ms > HEARTBEAT_STALE_MS)
+    hung = page_thread_hung(page, now_ms)
     if page.lost or not page.thread_running or hung:
         reason = "PAGE_THREAD_HUNG" if hung else ("BROWSER_LOST" if page.lost else "PAGE_THREAD_STOPPED")
         if page.repairing:
