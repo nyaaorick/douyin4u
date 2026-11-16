@@ -3,7 +3,7 @@
 """The page scripts themselves, run in a real Chromium against the fake page.
 
 Every other test feeds the client what a script *would* return. These run
-each script in douyin4u/page_scripts.py on tests/fake_douyin/page.html, which
+each script in douyin4u/page/scripts.py on tests/fake_douyin/page.html, which
 carries the page's hooks, class names and fiber props, so a script that stops
 matching the page it was written for fails here and not only on the live
 account. They skip unless ``DOUYIN4U_TEST_CHROME`` names a browser binary.
@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from douyin4u.page_scripts import (
+from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
     JS_DETECT_STATE,

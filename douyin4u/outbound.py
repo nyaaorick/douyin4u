@@ -31,7 +31,7 @@ from douyin4u.humanize import (
     sample_reading_ms,
     sample_thinking_pause_ms,
 )
-from douyin4u.page_scripts import JS_COMPOSER_STATE
+from douyin4u.page.scripts import JS_COMPOSER_STATE
 from douyin4u.tracker import alnum_only
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ _SEND_CONFIRM_RETRY_MS = 1200
 _POST_ENTER_SETTLE_MS = 1500
 
 # The page's own test hook for the message box (see client.py's module
-# docstring); also written out inside page_scripts.py.
+# docstring); also written out inside page/scripts.py.
 _SEL_COMPOSER = '[data-e2e="msg-input"] [contenteditable="true"]'
 
 

@@ -9,7 +9,7 @@ knobs was added for a failure seen live; see each class for which.
 import json
 import time
 
-from douyin4u.page_scripts import JS_COMPOSER_STATE
+from douyin4u.page.scripts import JS_COMPOSER_STATE
 from douyin4u.tracker import PanelMessage
 
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"

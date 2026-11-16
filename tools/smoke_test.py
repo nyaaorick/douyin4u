@@ -17,14 +17,14 @@ That's following a link inside an already-authenticated session, not driving
 login or touching a conversation, which is why it's allowed despite the
 read-only stance above.
 
-Runs the exact same JS the client evaluates (``douyin4u/page_scripts.py``),
+Runs the exact same JS the client evaluates (``douyin4u/page/scripts.py``),
 imported rather than re-derived, so a report from this script reflects what
 the client itself would see, not a second copy of the scraping logic that
 could quietly drift from it.
 
 Why this exists: the client reads Douyin's page through test hooks, class
 names and React internals that can change on any front-end deploy (see
-page_scripts.py's own module docstring), so its selectors WILL eventually go
+page/scripts.py's own module docstring), so its selectors WILL eventually go
 stale. When that happens, this is the tool to point at the live page and see
 what broke, instead of re-deriving diagnostics from scratch the way the
 client was first built (a string of throwaway probe scripts, 2026-09-15/16).
@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL  # noqa: E402
 from douyin4u.client import _on_chat_page  # noqa: E402
-from douyin4u.page_scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER  # noqa: E402
+from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER  # noqa: E402
 
 _ROSTER_PRINT_LIMIT = 20
 _PANEL_TAIL_LIMIT = 5

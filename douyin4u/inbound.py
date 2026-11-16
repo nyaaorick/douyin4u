@@ -38,7 +38,7 @@ import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
-from douyin4u.page_scripts import JS_CONVERT_VOICE, JS_SCROLL_TO_NEWEST
+from douyin4u.page.scripts import JS_CONVERT_VOICE, JS_SCROLL_TO_NEWEST
 from douyin4u.tracker import messages_after, panel_is_behind, read_panel_messages
 
 logger = logging.getLogger(__name__)
@@ -381,7 +381,7 @@ class InboundScanMixin:
         logger.warning(
             f"[Douyin4u] could not read message ids in {sec_uid}'s open conversation; nothing "
             "from it is handed out until they can be read. If this persists, Douyin changed "
-            "the page and page_scripts.py's JS_READ_PANEL needs updating"
+            "the page and page/scripts.py's JS_READ_PANEL needs updating"
         )
 
     def _hand_out(self, sec_uid: str, row: dict, new: list):

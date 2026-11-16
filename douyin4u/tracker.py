@@ -24,7 +24,7 @@ seen live the same day:
 The page does carry what WCF has: each row's React props hold the real
 message object, with a ``serverId``, a server-assigned per-conversation
 sequence (``indexInConversationV2``), ``createdAt``, and the conversation's
-``conversationShortId`` (found by a read-only probe; see page_scripts.py's
+``conversationShortId`` (found by a read-only probe; see page/scripts.py's
 JS_READ_PANEL). So the rules here are:
 
 - A message belongs to the open fan only if its own conversation id says so;

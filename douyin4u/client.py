@@ -33,7 +33,7 @@ only (``ext["s:visible"]`` = the account's own uid,
 sent; the fan never received any of them. ``_on_chat_page`` therefore accepts
 only the main-site page, and a self-only message is flagged on its ``DyMsg``.
 
-Two page facts drive nearly every design choice (see page_scripts.py for the
+Two page facts drive nearly every design choice (see page/scripts.py for the
 probe that established them):
 
 1. **The fan's stable id (``secUid``) is not reachable through any DOM
@@ -90,7 +90,7 @@ from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.outbound import OutboundMixin, reply_lines
-from douyin4u.page_scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER
+from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER
 from douyin4u.tracker import InboundMarks
 
 logger = logging.getLogger(__name__)
@@ -116,7 +116,7 @@ PAGE_CHALLENGE = "challenge"
 PAGE_WRONG_PAGE = "wrong_page"
 PAGE_LOADING = "loading"
 # Right URL, fully loaded, yet no roster, tabs or composer: a stuck render,
-# or Douyin changed the page and page_scripts.py's selectors need updating.
+# or Douyin changed the page and page/scripts.py's selectors need updating.
 PAGE_CHAT_NOT_RENDERED = "chat_not_rendered"
 PAGE_UNREADABLE = "page_unreadable"
 PAGE_STATES = (
@@ -156,7 +156,7 @@ _SPA_SETTLE_MS = 1500
 # The page's own test hook for a roster row (see the module docstring).
 # JS_READ_ROSTER's `index` counts matches of it, which is what makes
 # `.nth(index)` click the row it describes. Also written out inside
-# page_scripts.py -- it can't be interpolated into those raw JS blocks without
+# page/scripts.py -- it can't be interpolated into those raw JS blocks without
 # turning them into f-strings and escaping every literal brace.
 _SEL_CONVERSATION_ROW = '[data-e2e="conversation-item"]'
 
@@ -809,7 +809,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
             logger.warning(
                 f"{prefix} the chat page loaded but shows no conversation list, tabs "
                 "or composer -- reload the tab; if it persists, Douyin changed the "
-                "page and page_scripts.py's selectors need updating"
+                "page and page/scripts.py's selectors need updating"
             )
         else:
             logger.error(f"{prefix} could not read the attached tab: {detail}")

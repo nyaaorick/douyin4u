@@ -19,7 +19,7 @@ Where the two platforms genuinely differ, this says more rather than less:
   type table behind it to mirror.
 * **Delivery can silently fail.** ``self_only`` marks one of the account's own
   messages that Douyin stored as visible to the sender alone -- the fan never
-  received it (see ``page_scripts.JS_READ_PANEL``).
+  received it (see ``page.scripts.JS_READ_PANEL``).
 """
 
 from dataclasses import dataclass
