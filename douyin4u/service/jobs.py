@@ -12,9 +12,11 @@ Three things here exist so a reply is never sent twice and never mistaken:
 
 * **running is written when the page thread starts the send.** At a restart
   a job still ``running`` may have put lines on the fan's screen, so it
-  becomes ``unknown`` (``executor_interrupted``), never ``queued`` again. A
-  job handed over but not started is withdrawn (``SendHandle.cancel``) at its
-  deadline, on a cancel, or when the page stops being ready.
+  becomes ``unknown`` (``executor_interrupted``), never ``queued`` again; so
+  does a ``queued`` one with ledger lines. Once a send has started, a write
+  that fails is tried again until it lands. A job handed over but not
+  started is withdrawn (``SendHandle.cancel``) at its deadline, on a cancel,
+  or when the page stops being ready.
 * **the ledger (sent_lines).** Every line the page thread put on the page is
   recorded the moment it reports it, before the next panel read, so the
   account's own message that comes back is known to be the API's (origin
@@ -55,6 +57,8 @@ _POLL_S = 0.1
 PAGE_GONE_GRACE_MS = 10_000
 # After the page side gave a send back unstarted, before handing it again.
 HAND_BACK_PAUSE_S = 1.0
+# The longest wait between two tries of a write a started send depends on.
+WRITE_RETRY_MAX_S = 2.0
 
 # A line the page thread could not send, before its Enter: the job's error.
 _NOT_SENT = {
@@ -146,9 +150,14 @@ class Jobs:
         return self._thread is not None and self._thread.is_alive()
 
     def recover(self) -> None:
-        """At start, before the executor: a job ``running`` may have sent lines."""
+        """At start, before the executor: a job ``running`` may have sent lines,
+        and so may a ``queued`` one with ledger lines (its running write never
+        landed before the process stopped)."""
         for job in self._store.jobs_in(("running",)):
             self._interrupted(job)
+        for job in self._store.jobs_in(("queued",)):
+            if self._store.sent_lines_of(job["job_id"]):
+                self._interrupted(job)
         for job in self._store.jobs_in(("unknown",)):
             if (job["reconciliation"] or {}).get("status") == "pending":
                 self._next_check[job["job_id"]] = self._clock()
@@ -157,8 +166,9 @@ class Jobs:
         """A send that will never report: ``unknown``, ``executor_interrupted``, to reconcile."""
         seen = sum(1 for r in self._store.sent_lines_of(job["job_id"]) if r["confirmed"] or r["matched_message_id"])
         details = {"cause": "executor_interrupted", "lines_sent": seen, "lines_total": job["lines_total"]}
-        if self._store.transition(job["job_id"], ("running",), "unknown",
+        if self._store.transition(job["job_id"], (job["state"],), "unknown",
                                   {"error": _error("OUTCOME_UNKNOWN", details), "lines_sent": seen,
+                                   "attempt": max(job["attempt"], 1), "commit_attempted": 1,
                                    "reconciliation": self._pending()}, detail={"cause": "executor_interrupted"}):
             self._next_check[job["job_id"]] = self._clock()
             self._notify()
@@ -426,16 +436,20 @@ class Jobs:
         try:
             if not self._wait_for_start(job, handle):
                 return
-            running = self._store.transition(
+            # From here the page thread may be typing: the job never stays
+            # queued (it would be handed over again) and never stays running
+            # with its outcome unwritten, whatever the disk says.
+            running = self._durably(f"{job_id}: the running write", lambda: self._store.transition(
                 job_id, ("queued",), "running",
                 {"started_ms": self._clock(), "attempt": job["attempt"] + 1, "commit_attempted": 1},
-                step="send_started")
+                step="send_started"))
             self._notify()
             if running is None:
-                logger.error(f"[douyin4u.jobs] {job_id} started but was no longer queued")
+                if not self._stop.is_set():
+                    logger.error(f"[douyin4u.jobs] {job_id} started but was no longer queued")
                 return
             if self._wait_for_done(running, handle):
-                self._finish(job_id, handle.outcome)
+                self._durably(f"{job_id}: the outcome write", lambda: self._finish(job_id, handle.outcome))
         finally:
             with self._lock:
                 self._current = None
@@ -455,9 +469,22 @@ class Jobs:
             gone_since = gone_since or self._clock()
             if self._clock() - gone_since >= PAGE_GONE_GRACE_MS:
                 logger.error(f"[douyin4u.jobs] {job['job_id']}: the page thread is gone mid-send")
-                self._interrupted(job)
+                self._durably(f"{job['job_id']}: the interrupted write", lambda: self._interrupted(job))
                 return False
         return True
+
+    def _durably(self, what: str, write):
+        """``write()``, tried again in place until it lands; None if the
+        service stops first (recovery then finds the job at the next start)."""
+        delay = 0.05
+        while True:
+            try:
+                return write()
+            except Exception:
+                logger.exception(f"[douyin4u.jobs] {what} failed; trying again")
+            if self._stop.wait(delay):
+                return None
+            delay = min(delay * 2, WRITE_RETRY_MAX_S)
 
     def _wait_for_start(self, job: dict, handle) -> bool:
         """True once the page thread started it; False when it was withdrawn."""
@@ -497,6 +524,8 @@ class Jobs:
 
     def _finish(self, job_id: str, outcome: Optional[SendOutcome]) -> None:
         job = self._store.job(job_id)
+        if job is None or job["state"] != "running":
+            return  # a write tried again after its transition landed
         total = job["lines_total"]
         # A started send that says nothing, or whose outcome leaves out a line
         # the page thread reported entered, broke SendOutcome's promise. Such a

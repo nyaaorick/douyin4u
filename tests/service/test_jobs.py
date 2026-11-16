@@ -376,7 +376,6 @@ def failing_once(monkeypatch, store, to_state):
     return failed
 
 
-@pytest.mark.xfail(strict=True, reason="F-03: a failed running write leaves the job queued while it types")
 def test_a_failed_running_write_never_hands_the_started_send_again(service, channel, monkeypatch):
     failed = failing_once(monkeypatch, service.store, "running")
     play_with(channel, lines_outcome(1, ("sent",)))
@@ -387,7 +386,6 @@ def test_a_failed_running_write_never_hands_the_started_send_again(service, chan
     assert done["attempt"] == 1 and len(service.store.sent_lines_of(job["job_id"])) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="F-03: a failed outcome write leaves the job running")
 def test_a_failed_outcome_write_is_written_again_until_it_lands(service, channel, monkeypatch):
     failed = failing_once(monkeypatch, service.store, "locally_confirmed")
     play_with(channel, lines_outcome(1, ("sent",)))
@@ -396,7 +394,6 @@ def test_a_failed_outcome_write_is_written_again_until_it_lands(service, channel
     assert failed == [job["job_id"]]
 
 
-@pytest.mark.xfail(strict=True, reason="F-03: recovery hands a queued job with ledger lines over again")
 def test_recovery_treats_a_queued_job_with_ledger_lines_as_interrupted(settings):
     first = Service(settings, FakeChannel(state="loading"))
     first.store.on_roster([RosterRow(FAN, "Fan One")])
