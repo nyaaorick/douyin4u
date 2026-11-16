@@ -185,8 +185,12 @@ class InboundScanMixin:
 
     # ----------------------------------------------------------------- drain
     def _drain_open_panel(self, sec_uid: str, roster: list) -> bool:
-        """Hand out every message past *sec_uid*'s mark. True when the read
-        could be trusted (whether or not anything was new).
+        """Hand out every message past *sec_uid*'s mark. True only when the
+        conversation is now read up to date: the read could be trusted, it
+        did not stop early at a row without ids (``complete``), and the panel
+        was not scrolled away from the newest message (``behind``) -- whether
+        or not anything was new. What was read before such a stop is still
+        handed out; the rest is the next read's.
 
         Every way a read can be wrong ends in "do nothing this tick", never in
         moving the mark: the read failed; the panel shows another fan; its
@@ -220,10 +224,12 @@ class InboundScanMixin:
         if behind:
             self._scroll_back_if_left_too_long(sec_uid)
 
+        up_to_date = read.complete and not behind
         if self._sink.position(sec_uid) is None:
-            # A baseline taken from an older window would later replay
-            # everything between it and the real newest message as new.
-            return False if behind else self._baseline(sec_uid, read.messages[-1])
+            # A baseline taken short of the real newest message -- from an
+            # older window, or before a row without ids -- would later replay
+            # everything between the two as new.
+            return self._baseline(sec_uid, read.messages[-1]) if up_to_date else False
 
         if isinstance(self._sink, QueueSink):
             self._sink.rebase_if_renumbered(sec_uid, read.messages)
@@ -235,9 +241,7 @@ class InboundScanMixin:
             # Not read up to date: the conversation stays "changed" and the
             # next pass reads it again.
             return False
-        # What was on screen has been handled; the conversation is still not
-        # read up to date, so it is not remembered as such (see panel_is_behind).
-        return not behind
+        return up_to_date
 
     # ----------------------------------------------------------------- voice
     def _hold_for_voice_text(self, sec_uid: str, new: list):

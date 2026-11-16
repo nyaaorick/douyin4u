@@ -141,7 +141,6 @@ def test_rows_still_belonging_to_the_previous_conversation_are_ignored(client):
     assert client._marks.seq("fan1") == 10
 
 
-@pytest.mark.xfail(strict=True, reason="S12: a read that stopped at an unacknowledged bubble counts as up to date")
 def test_a_read_stopped_at_an_unacknowledged_bubble_is_not_up_to_date(client):
     """F06: rows [#59, the account's own bubble still sending, #61]. The read
     stops before the bubble, which has no ids yet, so #61 is not read; the
