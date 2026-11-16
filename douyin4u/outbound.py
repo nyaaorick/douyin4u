@@ -323,6 +323,18 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
         notify_sent(sec_uid, line)
 
 
+def _guard_stop(guard, when: str, line: str) -> str:
+    """Ask the caller's guard before a step that acts on the page: "" when it
+    may go ahead, else the reason it may not, logged. Nothing more is done to
+    the page then, not even clearing what was typed: a page that is not ready
+    is left alone, and a composer that may now be another fan's is not ours to
+    touch."""
+    reason = guard() if guard is not None else ""
+    if reason:
+        logger.error(f"[Douyin4u] line stopped {when}: {reason}: {line[:40]!r}")
+    return reason
+
+
 def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> LineOutcome:
     """Type one line into the open conversation and send it; its outcome.
 
@@ -340,16 +352,7 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
     def not_sent(reason, entered=False):
         return LineOutcome(text, LINE_NOT_SENT, reason, entered)
 
-    def stopped_by_guard(when):
-        reason = guard() if guard is not None else ""
-        if reason:
-            # Nothing more is done to the page, not even clearing what was
-            # typed: a page that is not ready is left alone, and a composer
-            # that may now be another fan's is not ours to touch.
-            logger.error(f"[Douyin4u] line stopped {when}: {reason}: {text[:40]!r}")
-        return reason
-
-    reason = stopped_by_guard("before its first key")
+    reason = _guard_stop(guard, "before its first key", text)
     if reason:
         return not_sent(reason)
 
@@ -412,7 +415,7 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
 
     # The beat where a person re-reads what they just wrote.
     pause(sample_pre_enter_ms())
-    reason = stopped_by_guard("before its Enter")
+    reason = _guard_stop(guard, "before its Enter", text)
     if reason:
         return not_sent(reason)
     if before_enter is not None:
