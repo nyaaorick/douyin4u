@@ -10,6 +10,8 @@ Clauses proven here (douyin-mcp.md, douyin_fetch_media):
 - the GCM tag is verified and undecrypted bytes are never returned: a
   flipped tag is MEDIA_VERIFICATION_FAILED;
 - a URL that no longer answers is MEDIA_EXPIRED; 15 s, then OPERATION_TIMEOUT;
+- only https on .douyinpic.com is fetched, no redirect is followed (check
+  "source"), and no more is read than the image can be (check "size");
 - data is {media_id, variant, image: ImageRef}, the image attached inline
   under the usual rule; ImageRef.download is the media route, which fetches
   and decrypts per request; DownloadRef.required_scope is null.
@@ -216,7 +218,6 @@ REFUSED_SOURCES = ["file:///etc/passwd", "http://p3-sign.douyinpic.com/x", "http
                    "ftp://p3-sign.douyinpic.com/x", "https://[::1/x"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-04: any URL the message carries is fetched")
 @pytest.mark.parametrize("url", REFUSED_SOURCES)
 def test_only_https_on_douyins_image_cdn_is_ever_fetched(service, cdn, image_message, url):
     cdn.answers[url] = cdn.answers[image_message["urls"]["large"]]  # it would decrypt, were it fetched
@@ -228,7 +229,6 @@ def test_only_https_on_douyins_image_cdn_is_ever_fetched(service, cdn, image_mes
     assert cdn.calls == []  # never opened
 
 
-@pytest.mark.xfail(strict=True, reason="F-04: the real fetch opens any URL")
 def test_the_real_fetch_never_opens_a_file_url(tmp_path):
     secret = tmp_path / "secret"
     secret.write_bytes(b"x" * 64)
@@ -237,7 +237,6 @@ def test_the_real_fetch_never_opens_a_file_url(tmp_path):
     assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "source"}
 
 
-@pytest.mark.xfail(strict=True, reason="F-04: the real fetch follows redirects anywhere")
 def test_the_real_fetch_refuses_a_redirect(origin):
     with pytest.raises(ServiceError) as err:
         media_module.http_fetch(f"{origin}/redirect", 2.0)
@@ -245,14 +244,12 @@ def test_the_real_fetch_refuses_a_redirect(origin):
     assert _Origin.hits == ["/redirect"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-04: the real fetch buffers a body of any size")
 def test_the_real_fetch_reads_no_more_than_its_cap(origin):
     with pytest.raises(ServiceError) as err:
         media_module.http_fetch(f"{origin}/big", 5.0)  # 9 MiB against the 8 MiB default cap
     assert err.value.code == "MEDIA_VERIFICATION_FAILED" and err.value.details == {"check": "size"}
 
 
-@pytest.mark.xfail(strict=True, reason="F-04: the fetch has no cap")
 @pytest.mark.parametrize("variant", ["original", "large"])
 def test_a_body_over_the_cap_is_media_verification_failed(service, cdn, image_message, variant):
     # The original may be its declared size plus the nonce and tag; any other variant 8 MiB.

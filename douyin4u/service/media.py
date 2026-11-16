@@ -9,12 +9,20 @@ service fetches the URL itself -- outside the browser, with no cookies -- so a
 fetch never touches the page or the page thread, and it returns bytes only
 after the GCM tag verified: undecrypted or tampered bytes never leave.
 
+The URL and the key come from the message, which its sender composes, so
+the service fetches only ``https`` from a host under ``.douyinpic.com``
+(Douyin's image CDN), follows no redirect, and reads at most what the image
+can be: ``data_size`` plus nonce and tag for the original, 8 MiB for any
+other variant (``large`` is about 60 KB). Anything else is refused before a
+byte is decrypted.
+
 Errors: a URL that answers 4xx no longer answers (signed URLs expire):
 ``MEDIA_EXPIRED``. A tag that does not verify, or plaintext that is not an
-image, or an original of another size than the message declared:
-``MEDIA_VERIFICATION_FAILED``. The whole fetch has 15 s, then
-``OPERATION_TIMEOUT`` (retryable). A CDN that is unreachable or answers 5xx
-is ``RUNTIME_UNAVAILABLE`` (retryable): neither expired nor tampered.
+image, or an original of another size than the message declared, or a URL
+off the CDN or a redirect (``check: "source"``), or a body over the cap
+(``check: "size"``): ``MEDIA_VERIFICATION_FAILED``. The whole fetch has 15 s,
+then ``OPERATION_TIMEOUT`` (retryable). A CDN that is unreachable or answers
+5xx is ``RUNTIME_UNAVAILABLE`` (retryable): neither expired nor tampered.
 """
 
 import asyncio
@@ -22,6 +30,7 @@ import hashlib
 import io
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Callable, NamedTuple, Optional
 
@@ -34,6 +43,10 @@ from douyin4u.service.errors import ServiceError
 VARIANTS = ("original", "large", "thumbnail")
 NONCE_BYTES = 12
 TAG_BYTES = 16
+# Where an image may be fetched from: Douyin's image CDN (p*-sign.douyinpic.com).
+CDN_HOST_SUFFIX = ".douyinpic.com"
+# The most any variant but an original of known size may be.
+MAX_FETCH_BYTES = 8 << 20
 _MAGIC = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"GIF8", "image/gif"))
 
 
@@ -45,15 +58,43 @@ class FetchError(Exception):
         self.status = status
 
 
-def http_fetch(url: str, timeout_s: float) -> bytes:
-    """A plain GET with no cookies, as measured to work against the CDN."""
+def allowed_source(url: str) -> bool:
+    """``https`` on Douyin's image CDN, and nothing else (no file://, no loopback)."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(url), timeout=timeout_s) as response:
-            return response.read()
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return False
+    return parts.scheme == "https" and host.endswith(CDN_HOST_SUFFIX)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # urllib then raises HTTPError with the 3xx: a redirect is never followed
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def http_fetch(url: str, timeout_s: float, max_bytes: int = MAX_FETCH_BYTES) -> bytes:
+    """A plain GET with no cookies, as measured to work against the CDN; at most ``max_bytes``."""
+    if not allowed_source(url):
+        raise _unverified("source")
+    try:
+        with _OPENER.open(urllib.request.Request(url), timeout=timeout_s) as response:
+            declared = response.headers.get("content-length") or ""
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise _unverified("size")
+            data = response.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            raise _unverified("source") from None
         raise FetchError(e.code) from None
     except (urllib.error.URLError, OSError) as e:
         raise FetchError(None, type(e).__name__) from None
+    if len(data) > max_bytes:
+        raise _unverified("size")
+    return data
 
 
 def sniff(data: bytes) -> Optional[str]:
@@ -113,7 +154,7 @@ SENDABLE = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif"}
 class Media:
     """``douyin_fetch_media`` and the media download, over one fetch function."""
 
-    def __init__(self, store, *, timeout_s: float, fetch: Callable[[str, float], bytes] = http_fetch):
+    def __init__(self, store, *, timeout_s: float, fetch: Callable[[str, float, int], bytes] = http_fetch):
         self._store = store
         self._timeout_s = timeout_s
         self._fetch = fetch
@@ -155,8 +196,13 @@ class Media:
         if not url:
             raise ServiceError("VARIANT_NOT_AVAILABLE", "The message carries no URL for this variant.",
                                details={"variant": variant, "kind": "image"})
+        if not allowed_source(url):
+            raise _unverified("source")
+        size = ref.get("data_size")
+        cap = size + NONCE_BYTES + TAG_BYTES if variant == "original" and size is not None else MAX_FETCH_BYTES
         try:
-            blob = await asyncio.wait_for(asyncio.to_thread(self._fetch, url, self._timeout_s), self._timeout_s)
+            blob = await asyncio.wait_for(asyncio.to_thread(self._fetch, url, self._timeout_s, cap),
+                                          self._timeout_s)
         except asyncio.TimeoutError:
             raise ServiceError("OPERATION_TIMEOUT", "The image fetch did not finish in time.",
                                details={"stage": "fetch", "timeout_ms": int(self._timeout_s * 1000)}) from None
@@ -167,6 +213,8 @@ class Media:
             raise ServiceError("RUNTIME_UNAVAILABLE", "The image CDN did not answer.",
                                details={"component": "media_cdn",
                                         "reason_code": f"http_{e.status}" if e.status else "network_error"}) from None
+        if len(blob) > cap:
+            raise _unverified("size")
         image = describe(decrypt(blob, ref.get("skey")))
         if variant == "original" and ref.get("data_size") is not None and len(image.data) != ref["data_size"]:
             raise _unverified("size")
