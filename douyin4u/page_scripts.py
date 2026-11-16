@@ -99,7 +99,6 @@ JS_READ_ROSTER = r"""
       // The newest message's sequence: what the open panel must be showing
       // before a drain of it may count as complete (inbound_tracker.panel_is_behind).
       last_seq: last ? longText(last.indexInConversationV2) : '',
-      badge_count: typeof convo.badgeCount === 'number' ? convo.badgeCount : null,
     });
   });
   return JSON.stringify(results);
