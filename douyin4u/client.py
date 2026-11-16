@@ -69,7 +69,6 @@ instead of naming the logout. A logged-out or challenged page now suspends
 all work, says so once, and waits for a human.
 """
 
-import json
 import logging
 import queue
 import threading
@@ -90,8 +89,7 @@ from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.outbound import OutboundMixin, reply_lines
-from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER, script_arg
-from douyin4u.page.selectors import SELECTORS
+from douyin4u.page.chat_page import ChatPage
 from douyin4u.tracker import InboundMarks
 
 logger = logging.getLogger(__name__)
@@ -254,7 +252,9 @@ class Douyin(InboundScanMixin, OutboundMixin):
 
         self._playwright = None
         self._browser = None
-        self._page = None
+        # The attached tab, seen through the one module that calls it (see
+        # the _page property).
+        self._chat = None
         self._running = False
         self._attached = False
         self._thread = None
@@ -302,6 +302,20 @@ class Douyin(InboundScanMixin, OutboundMixin):
         self._roster_lock = threading.Lock()
         self._contacts = []
         self._roster_version = 0
+
+    @property
+    def _page(self):
+        """The Playwright page this client is attached to, or None.
+
+        Setting it wraps it in a ChatPage (``self._chat``), which is all the
+        client ever calls; the raw page is kept only for that and for tests,
+        which put a stand-in here.
+        """
+        return self._chat.raw if self._chat is not None else None
+
+    @_page.setter
+    def _page(self, page):
+        self._chat = ChatPage(page) if page is not None else None
 
     # ================================================================ public
     def start(self) -> bool:
@@ -595,7 +609,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
         worth re-checking every half second, so the wait stays a single sleep.
         """
         if self._page_state != PAGE_READY:
-            self._page.wait_for_timeout(total_ms)
+            self._chat.wait(total_ms)
             return
         deadline = time.monotonic() + total_ms / 1000.0
         next_read = time.monotonic() + _FAST_READ_MS / 1000.0
@@ -603,7 +617,7 @@ class Douyin(InboundScanMixin, OutboundMixin):
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0:
                 return
-            self._page.wait_for_timeout(min(_COMMAND_POLL_MS, remaining_ms))
+            self._chat.wait(min(_COMMAND_POLL_MS, remaining_ms))
             if self._receiving and time.monotonic() >= next_read:
                 next_read = time.monotonic() + _FAST_READ_MS / 1000.0
                 try:
@@ -693,18 +707,17 @@ class Douyin(InboundScanMixin, OutboundMixin):
     def _return_to_chat_page(self, now: float = None):
         """Navigate the attached tab back to the chat page.
 
-        Waited on ``"load"`` because the IM widget's open WebSocket means
-        ``networkidle`` never arrives. A navigation that throws or ends up
-        anywhere else (a redirect) puts retries on hold for
+        A navigation that throws or ends up anywhere else (a redirect) puts
+        retries on hold for
         ``_RETURN_RETRY_SECONDS``: forcing a navigation every tick at a page
         that keeps refusing it is a bot pattern of its own.
         """
         now = time.time() if now is None else now
         logger.info(f"[Douyin4u] returning the tab to the chat page from {self._page_detail or 'another page'}")
         try:
-            self._page.goto(self.chat_url, wait_until="load", timeout=_NAVIGATE_TIMEOUT_MS)
-            self._page.wait_for_timeout(_SPA_SETTLE_MS)
-            landed = self._page.url or ""
+            self._chat.goto(self.chat_url, _NAVIGATE_TIMEOUT_MS)
+            self._chat.wait(_SPA_SETTLE_MS)
+            landed = self._chat.url
         except Exception as e:
             landed = ""
             logger.warning(f"[Douyin4u] could not return the tab to the chat page: {e}")
@@ -740,8 +753,8 @@ class Douyin(InboundScanMixin, OutboundMixin):
         ``_page_detail`` alongside, for the states that need one.
         """
         try:
-            url = self._page.url or ""
-            state = json.loads(self._page.evaluate(JS_DETECT_STATE, script_arg()))
+            url = self._chat.url
+            state = self._chat.detect_state()
         except Exception as e:
             self._page_detail = str(e)
             return PAGE_UNREADABLE
@@ -824,36 +837,6 @@ class Douyin(InboundScanMixin, OutboundMixin):
             self._page = None
 
     # ----------------------------------------------------------- page reads
-    def _read_roster(self) -> list:
-        try:
-            raw = self._page.evaluate(JS_READ_ROSTER, script_arg())
-        except Exception as e:
-            logger.error(f"[Douyin4u] roster read failed: {e}")
-            return []
-        try:
-            return json.loads(raw)
-        except Exception as e:
-            logger.error(f"[Douyin4u] roster JSON malformed: {e}")
-            return []
-
-    def _read_panel(self):
-        """The open panel's rows, or None when the read itself failed.
-
-        None and "an empty panel" must stay distinguishable: every caller
-        treats None as "change nothing this tick", while an empty list is a
-        real answer about the page.
-        """
-        try:
-            raw = self._page.evaluate(JS_READ_PANEL, script_arg())
-        except Exception as e:
-            logger.error(f"[Douyin4u] panel read failed: {e}")
-            return None
-        try:
-            return json.loads(raw)
-        except Exception as e:
-            logger.error(f"[Douyin4u] panel JSON malformed: {e}")
-            return None
-
     def _note_roster(self, roster: list) -> None:
         """Keep the one-to-one rows of this roster read for ``get_contacts``."""
         contacts = [
@@ -880,23 +863,16 @@ class Douyin(InboundScanMixin, OutboundMixin):
         cannot silently make.
 
         The tab is brought to the front here because both directions click
-        through this -- reads (``evaluate()``) keep working on a background
-        tab, but a click does not: "element is not visible" the moment the
-        operator has another tab active in the same window (live 2026-09-16).
+        through this (see ChatPage.bring_to_front).
         """
+        self._chat.bring_to_front()
         try:
-            self._page.bring_to_front()
-        except Exception as e:
-            logger.warning(f"[Douyin4u] could not bring the tab to the front: {e}")
-        try:
-            # JS_READ_ROSTER's `index` counts matches of this same selector,
-            # which is what makes nth() click the row it describes.
-            self._page.locator(SELECTORS["row"]).nth(index).click(timeout=8000)
+            self._chat.click_row(index, timeout_ms=8000)
         except Exception as e:
             logger.warning(f"[Douyin4u] could not click conversation row {index}: {e}")
             return False
-        self._page.wait_for_timeout(600)
-        roster = self._read_roster()
+        self._chat.wait(600)
+        roster = self._chat.read_roster()
         active = next((r for r in roster if r.get("is_active")), None)
         if not active or active.get("sec_uid") != sec_uid:
             logger.warning(

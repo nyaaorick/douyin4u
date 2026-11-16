@@ -4,10 +4,9 @@
 believe it went out only when the page shows it.
 
 A mixin for the same reason inbound.py is one: every step touches the
-thread-bound ``self._page``, and only the client's page thread may call any of
+thread-bound ``self._chat``, and only the client's page thread may call any of
 it (``Douyin._run_sends`` is the one caller of ``_send_now``). It relies on the
-client's ``_page``, ``_read_roster``, ``_read_panel``, ``_open_conversation``
-and ``_notify_sent``.
+client's ``_chat``, ``_open_conversation`` and ``_notify_sent``.
 
 Two rules shape everything here:
 
@@ -21,7 +20,6 @@ Two rules shape everything here:
   applied to the only confirmation a page can give.
 """
 
-import json
 import logging
 
 from douyin4u.humanize import (
@@ -31,8 +29,6 @@ from douyin4u.humanize import (
     sample_reading_ms,
     sample_thinking_pause_ms,
 )
-from douyin4u.page.scripts import JS_COMPOSER_STATE, script_arg
-from douyin4u.page.selectors import SELECTORS
 from douyin4u.tracker import alnum_only
 
 logger = logging.getLogger(__name__)
@@ -78,7 +74,7 @@ class OutboundMixin:
         That count is what a host's quota should be charged for: a multi-line
         reply is several messages as far as Douyin is concerned, not one.
         """
-        roster = self._read_roster()
+        roster = self._chat.read_roster()
         row = next((r for r in roster if r.get("sec_uid") == sec_uid), None)
         if row is None:
             logger.error(
@@ -94,10 +90,7 @@ class OutboundMixin:
         # the same window -- confirmed live 2026-09-16. Raised unconditionally,
         # once per send, before either branch below: a conversation that is
         # already open still needs this if its tab is not the active one.
-        try:
-            self._page.bring_to_front()
-        except Exception as e:
-            logger.warning(f"[Douyin4u] could not bring the tab to the front: {e}")
+        self._chat.bring_to_front()
 
         opened = False
         if not row.get("is_active"):
@@ -122,12 +115,12 @@ class OutboundMixin:
         # already there, and pausing again only made every such reply wait
         # another 0.6-6s on top of it.
         if opened:
-            self._page.wait_for_timeout(sample_reading_ms(len(text or "")))
+            self._chat.wait(sample_reading_ms(len(text or "")))
 
         sent = 0
         for position, line in enumerate(lines):
             if position:
-                self._page.wait_for_timeout(sample_inter_line_ms(len(line)))
+                self._chat.wait(sample_inter_line_ms(len(line)))
             if not self._type_and_send_line(line):
                 logger.error(
                     f"[Douyin4u] send to {sec_uid} stopped partway through a "
@@ -147,14 +140,10 @@ class OutboundMixin:
         # before a reading pause of up to 6s and, between lines, gaps of up to
         # 5s. The operator shares this browser, and a tab switched away during
         # either one leaves the click below failing on an invisible element.
-        try:
-            self._page.bring_to_front()
-        except Exception as e:
-            logger.warning(f"[Douyin4u] could not bring the tab to the front: {e}")
+        self._chat.bring_to_front()
 
-        composer = self._page.locator(SELECTORS["composer"])
         try:
-            composer.click(timeout=8000)
+            self._chat.click_composer(timeout_ms=8000)
             self._clear_composer()
         except Exception as e:
             logger.error(f"[Douyin4u] could not focus the composer: {e}")
@@ -164,7 +153,7 @@ class OutboundMixin:
         # Typing goes wherever the caret is. A composer that does not hold it
         # scatters the reply across the page instead of sending it, so this
         # stops before the first keystroke rather than finding out afterwards.
-        if not self._composer_state().get("focused"):
+        if not self._chat.composer_state().get("focused"):
             logger.error(
                 "[Douyin4u] the composer does not hold the caret after being clicked; "
                 "aborting this line rather than typing into whatever does"
@@ -184,7 +173,7 @@ class OutboundMixin:
             self._clear_composer()
             return False
 
-        state = self._composer_state()
+        state = self._chat.composer_state()
         if not composer_holds(state.get("text"), text):
             lost_focus = "" if state.get("focused") else " (the composer lost the caret while typing)"
             logger.error(
@@ -195,13 +184,13 @@ class OutboundMixin:
             return False
 
         # The beat where a person re-reads what they just wrote.
-        self._page.wait_for_timeout(sample_pre_enter_ms())
+        self._chat.wait(sample_pre_enter_ms())
         try:
-            self._page.keyboard.press("Enter")
+            self._chat.press("Enter")
         except Exception as e:
             logger.error(f"[Douyin4u] Enter key press failed: {e}")
             return False
-        self._page.wait_for_timeout(_POST_ENTER_SETTLE_MS)
+        self._chat.wait(_POST_ENTER_SETTLE_MS)
 
         if self._composer_text():
             # Enter did not clear the composer, so something blocked the send
@@ -229,7 +218,7 @@ class OutboundMixin:
         deliberately stops before it (see tracker.py) and would never show the
         very message this is trying to find.
         """
-        panel = self._read_panel()
+        panel = self._chat.read_panel()
         if panel is None:
             return None
         return sum(
@@ -256,7 +245,7 @@ class OutboundMixin:
             return True
         for attempt in range(2):
             if attempt:
-                self._page.wait_for_timeout(_SEND_CONFIRM_RETRY_MS)
+                self._chat.wait(_SEND_CONFIRM_RETRY_MS)
             count = self._own_bubble_count(expected)
             if count is None:
                 logger.warning(
@@ -283,13 +272,12 @@ class OutboundMixin:
         while it types. That matches how a person behaves and is accepted
         deliberately.
         """
-        keyboard = self._page.keyboard
         for char in text:
-            keyboard.type(char)
-            self._page.wait_for_timeout(sample_keystroke_ms())
+            self._chat.type(char)
+            self._chat.wait(sample_keystroke_ms())
             pause = sample_thinking_pause_ms(char)
             if pause:
-                self._page.wait_for_timeout(pause)
+                self._chat.wait(pause)
 
     def _clear_composer(self):
         """Leave the composer empty, before typing and after any failure.
@@ -304,21 +292,10 @@ class OutboundMixin:
         try:
             if not self._composer_text():
                 return
-            self._page.keyboard.press("Control+A")
-            self._page.keyboard.press("Backspace")
+            self._chat.press("Control+A")
+            self._chat.press("Backspace")
         except Exception as e:
             logger.warning(f"[Douyin4u] could not clear the composer: {e}")
 
-    def _composer_state(self) -> dict:
-        """What the composer holds and whether it still owns the caret.
-
-        A failed read answers "empty, unfocused" rather than raising: every
-        caller treats that as "do not send", which is the safe direction.
-        """
-        try:
-            return json.loads(self._page.evaluate(JS_COMPOSER_STATE, script_arg()))
-        except Exception:
-            return {"text": "", "focused": False}
-
     def _composer_text(self) -> str:
-        return self._composer_state().get("text") or ""
+        return self._chat.composer_state().get("text") or ""

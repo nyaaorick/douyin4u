@@ -3,11 +3,11 @@
 """The client's inbound side: find what is new on the page and hand it out.
 
 A mixin rather than free functions because every step reads the live page
-through the client's own thread-bound ``self._page`` (see client.py's module
+through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
-``_page``, ``_marks``, ``_reopen_after``, ``_ids_unreadable_warned``,
-``_behind_since``, ``_voice_waits``, ``_msg_queue`` -- and on the client's ``_read_roster``,
-``_read_panel``, ``_open_conversation`` and ``_note_roster``.
+``_chat``, ``_marks``, ``_reopen_after``, ``_ids_unreadable_warned``,
+``_behind_since``, ``_voice_waits``, ``_msg_queue`` -- and on the client's
+``_open_conversation`` and ``_note_roster``.
 
 What counts as *new* is decided in tracker.py, by message id; this module is
 the order of operations around it:
@@ -33,12 +33,10 @@ What happens to a message after that -- who may be answered, whether it was
 already stored, whether it is too old to answer -- is the host's business.
 """
 
-import json
 import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
-from douyin4u.page.scripts import JS_CONVERT_VOICE, JS_SCROLL_TO_NEWEST, script_arg
 from douyin4u.tracker import messages_after, panel_is_behind, read_panel_messages
 
 logger = logging.getLogger(__name__)
@@ -92,7 +90,7 @@ def _active_row(roster: list):
 class InboundScanMixin:
     # ------------------------------------------------------------------ scan
     def _scan_inbound(self):
-        roster = self._read_roster()
+        roster = self._chat.read_roster()
         if not roster:
             return
 
@@ -190,7 +188,7 @@ class InboundScanMixin:
         acknowledged yet, which has no id to dedupe on -- mark the
         conversation as seen and skip the message for good.
         """
-        roster = self._read_roster()
+        roster = self._chat.read_roster()
         if not roster:
             return False
         active = _active_row(roster)
@@ -209,7 +207,7 @@ class InboundScanMixin:
         -- which is a conversation still loading, since no roster row exists
         without a message.
         """
-        panel = self._read_panel()
+        panel = self._chat.read_panel()
         if panel is None:
             return False
         if (panel.get("active_sec_uid") or "") != sec_uid:
@@ -294,9 +292,7 @@ class InboundScanMixin:
         only logged: the note is then handed out without text once the wait
         is over, like any note Douyin could not transcribe."""
         try:
-            status = json.loads(
-                self._page.evaluate(JS_CONVERT_VOICE, script_arg(serverId=server_id))
-            ).get("voice_convert")
+            status = self._chat.convert_voice(server_id)
         except Exception as e:
             logger.warning(f"[Douyin4u] could not ask Douyin to transcribe {sec_uid}'s voice note: {e}")
             return
@@ -340,7 +336,7 @@ class InboundScanMixin:
             return
         self._behind_since.pop(sec_uid, None)
         try:
-            result = json.loads(self._page.evaluate(JS_SCROLL_TO_NEWEST, script_arg()))
+            result = self._chat.scroll_to_newest()
         except Exception as e:
             logger.warning(f"[Douyin4u] could not scroll {sec_uid}'s conversation back to its newest message: {e}")
             return
@@ -361,8 +357,8 @@ class InboundScanMixin:
         filling in cannot set the starting point too early and have the rest
         of it replayed as new.
         """
-        self._page.wait_for_timeout(_BASELINE_RECHECK_MS)
-        again = self._read_panel()
+        self._chat.wait(_BASELINE_RECHECK_MS)
+        again = self._chat.read_panel()
         if again is None or (again.get("active_sec_uid") or "") != sec_uid:
             return False
         reread = read_panel_messages(again.get("items") or [], again.get("active_short_id") or "")
