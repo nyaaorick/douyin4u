@@ -142,10 +142,10 @@ _MESSAGE_COLUMNS = (
     "sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id"
 )
 _JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation")
-# An own message may claim a ledger line written up to this long after the
-# message's own time (clock skew, a late listener), never one written before
-# the message existed by more than that: an old message with the same words
-# is not this send's line.
+# An own message may claim, by text, a ledger line written within this long of
+# the message's own time, either side (clock skew, a late listener). Later:
+# an old message with the same words is not this send's line. Earlier: a line
+# that never went out is not the creator's reply typed hours later.
 _LEDGER_SKEW_MS = 5_000
 
 # A message as it is returned: its row plus the fan's name at read time.
@@ -292,7 +292,9 @@ class Store:
 
         ``api``: the ledger holds the line the service put on the page -- by
         server id when the send saw it, else the oldest unmatched line of the
-        conversation with the same normalized text. ``other_device``: no line
+        conversation with the same normalized text written within
+        ``_LEDGER_SKEW_MS`` of the message's time; a text that reduces to
+        nothing (emoji only) matches nothing. ``other_device``: no line
         matches and the message was made while this process was recording
         every line it sent. ``unknown``: the service cannot tell (no time, or
         from before this process began).
@@ -303,11 +305,11 @@ class Store:
                               "AND matched_message_id IS NULL ORDER BY id LIMIT 1",
                               (conversation_id, msg.server_id)).fetchone()
         when = msg.created_at_ms if msg.created_at_ms is not None else at
-        if line is None:
-            text = "[image]" if msg.type == "image" else alnum_only(msg.text or "")
+        text = "[image]" if msg.type == "image" else alnum_only(msg.text or "")
+        if line is None and text:
             line = db.execute("SELECT id, job_id FROM sent_lines WHERE conversation_id = ? AND norm_text = ? "
-                              "AND matched_message_id IS NULL AND at_ms <= ? ORDER BY id LIMIT 1",
-                              (conversation_id, text, when + _LEDGER_SKEW_MS)).fetchone()
+                              "AND matched_message_id IS NULL AND at_ms BETWEEN ? AND ? ORDER BY id LIMIT 1",
+                              (conversation_id, text, when - _LEDGER_SKEW_MS, when + _LEDGER_SKEW_MS)).fetchone()
         if line is not None:
             db.execute("UPDATE sent_lines SET matched_message_id = ?, server_id = COALESCE(server_id, ?) "
                        "WHERE id = ?", (message_id, msg.server_id, line["id"]))

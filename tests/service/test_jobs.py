@@ -14,7 +14,8 @@ Clauses proven here (douyin-mcp.md, douyin_send_text; wechat-heron CON-SM-JOB):
   (executor_interrupted), and is reconciled by reading the conversation;
 - cancel withdraws only a job that has not started;
 - Message.origin: api (server id, else the ledger's oldest unmatched line with
-  equal normalized text), other_device, unknown.
+  equal normalized text written within 5 s of the message, either side; a
+  text that reduces to nothing never matches), other_device, unknown.
 """
 
 import asyncio
@@ -511,7 +512,6 @@ def test_one_ledger_line_claims_one_message(service, channel):
     assert [m["origin"] for m in service.store.messages_after(0, limit=5)] == ["api", "other_device"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-01: the text match is bounded from above only")
 def test_an_old_unmatched_line_never_claims_a_later_message_with_the_same_words(service, channel, clock):
     # Enter was pressed and the line never showed: it stays on the ledger, unmatched.
     play_with(channel, lines_outcome(1, ("unconfirmed",)))
@@ -524,7 +524,6 @@ def test_an_old_unmatched_line_never_claims_a_later_message_with_the_same_words(
     assert service.store.job(job["job_id"])["state"] == "unknown"
 
 
-@pytest.mark.xfail(strict=True, reason="F-01: lines that reduce to nothing all match each other")
 def test_lines_that_reduce_to_nothing_never_match_by_text(service, channel):
     play_with(channel, lines_outcome(1, ("unconfirmed",)))
     job = submit(service, "😊")["job"]
@@ -535,7 +534,6 @@ def test_lines_that_reduce_to_nothing_never_match_by_text(service, channel):
     assert service.store.job(job["job_id"])["state"] == "unknown"
 
 
-@pytest.mark.xfail(strict=True, reason="F-01: a retry's message is credited to the old job's line")
 def test_a_retrys_message_is_its_own_not_the_old_jobs(service, channel, clock):
     play_with(channel, lines_outcome(1, ("unconfirmed",)))
     old = submit(service, "收到")["job"]
