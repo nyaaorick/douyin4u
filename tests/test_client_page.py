@@ -336,7 +336,6 @@ def test_a_queued_send_does_not_wait_out_the_whole_tick(client):
     assert command.result.status == STATUS_OK
 
 
-@pytest.mark.xfail(strict=True, reason="red: the next queued send runs on a challenged page")
 def test_a_challenge_after_one_queued_send_keeps_the_next_one_queued(client):
     """Live 2026-11-16 review: the next queued send ran after a challenge.
     It stays queued, untouched, until the page is ready again or its caller

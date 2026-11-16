@@ -260,7 +260,6 @@ def _after_enter(page, change):
     return page
 
 
-@pytest.mark.xfail(strict=True, reason="red: a challenge mid-reply does not stop the next line")
 def test_a_challenge_mid_reply_stops_before_the_next_line_is_typed(client):
     """Live 2026-11-16 review: three more lines were typed after a challenge."""
     page = _after_enter(FakeSendPage(roster=[row("fan1", index=0, is_active=True)]),
@@ -275,7 +274,6 @@ def test_a_challenge_mid_reply_stops_before_the_next_line_is_typed(client):
     assert client._page_state == "challenge"
 
 
-@pytest.mark.xfail(strict=True, reason="red: a reload mid-reply types the rest wherever the page is")
 def test_a_reload_mid_reply_stops_before_typing_into_another_conversation(client):
     """After a reload no conversation is open, or another one is: typing on
     would send the rest of the reply to whoever that is."""
@@ -289,7 +287,6 @@ def test_a_reload_mid_reply_stops_before_typing_into_another_conversation(client
     assert page.delivered == ["一"]
 
 
-@pytest.mark.xfail(strict=True, reason="red: nothing is checked between typing a line and its Enter")
 def test_a_challenge_while_a_line_is_typed_stops_it_before_enter(client):
     page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
     type_char = page._type_char
@@ -356,7 +353,7 @@ def test_send_text_hands_its_hook_to_the_page_thread(client):
 def _raising_on(line_to_raise, after_enter=False):
     """A stand-in line sender: every line confirmed until *line_to_raise*,
     which raises -- after its Enter when *after_enter*."""
-    def type_line(text, before_enter=None):
+    def type_line(text, before_enter=None, guard=None):
         if text == line_to_raise:
             if after_enter and before_enter is not None:
                 before_enter()
@@ -410,7 +407,7 @@ def test_an_unconfirmed_line_after_sent_ones_is_not_a_plain_partial(client):
     line nobody knows."""
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
     outcomes = iter([confirmed("一"), LineOutcome("二", LINE_UNCONFIRMED, "confirm_timeout", True)])
-    client._type_and_send_line = lambda text, before_enter=None: next(outcomes)
+    client._type_and_send_line = lambda text, before_enter=None, guard=None: next(outcomes)
 
     result = client._send_now("fan1", "一\n二\n三").result()
 

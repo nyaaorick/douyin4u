@@ -374,7 +374,6 @@ def test_a_conversation_whose_click_failed_is_not_clicked_again_right_away(clien
     assert clicks == ["fan1"]
 
 
-@pytest.mark.xfail(strict=True, reason="red: the scan clicks a conversation open on a challenged page")
 def test_the_scan_never_clicks_a_conversation_open_on_a_page_that_is_not_ready(client):
     """The page can change between the tick's check and the click (the open
     conversation's drain can wait out a baseline re-read first)."""

@@ -7,7 +7,7 @@ through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_marks``, ``_reopen_after``, ``_ids_unreadable_warned``,
 ``_behind_since``, ``_voice_waits``, ``_msg_queue`` -- and on the client's
-``_open_conversation`` and ``_note_roster``.
+``_open_conversation``, ``_note_roster`` and ``_guard``.
 
 What counts as *new* is decided in tracker.py, by message id; this module is
 the order of operations around it:
@@ -115,6 +115,11 @@ class InboundScanMixin:
             return
         candidate = self._pick_candidate(roster, skip_sec_uid=active["sec_uid"] if active else None)
         if candidate is None:
+            return
+        # The page can have changed since the tick checked it -- the drain
+        # above can wait out a baseline re-read -- and a click on a page that
+        # is not ready is the one thing worse than doing nothing.
+        if self._guard():
             return
         self._reopen_after[candidate["sec_uid"]] = time.time() + _REOPEN_COOLDOWN_SECONDS
         if self._open_conversation(candidate["index"], candidate["sec_uid"]):

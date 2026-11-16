@@ -80,6 +80,16 @@ _PRELUDE = r"""
     }
     return null;
   };
+  // The conversation the page has open: the message list's own
+  // curConversation prop, else the highlighted roster row's. null when
+  // neither can be read -- no conversation open, or the page changed.
+  const openConversation = () => {
+    const listEl = document.querySelector(S.list_wrapper);
+    const current = listEl ? fiberObject(listEl, 'cur_conversation') : null;
+    if (current) return current;
+    const activeRow = document.querySelector(S.row + '.' + S.row_active_token);
+    return activeRow ? fiberObject(activeRow, 'conversation') : null;
+  };
   // A message's own text, from its content JSON; null when it has none.
   const contentText = (msg) => {
     try {
@@ -178,12 +188,7 @@ JS_READ_PANEL = _script(r"""
   // the roster call) could already be stale by the time these rows are
   // collected, which would file one fan's messages under another fan's id.
   // The roster's highlighted row is only the fallback.
-  const listEl = document.querySelector(S.list_wrapper);
-  let current = listEl ? fiberObject(listEl, 'cur_conversation') : null;
-  if (!current) {
-    const activeRow = document.querySelector(S.row + '.' + S.row_active_token);
-    current = activeRow ? fiberObject(activeRow, 'conversation') : null;
-  }
+  const current = openConversation();
   const activeSecUid = current ? current.toParticipantSecUserId : '';
   const activeShortId = current ? idText(current.shortId) : '';
 
@@ -386,6 +391,10 @@ JS_COMPOSER_STATE = _script(r"""
 #   over the chat page (measured 2026-11-16) whose markers were never
 #   recorded; a chat rendered under it would otherwise read as ready. A centre
 #   outside the viewport is not evidence of anything and does not count.
+#
+# `open_sec_uid` is the conversation the page has open, read the way the
+# panel reads it, so the guard before every keystroke and Enter checks the
+# page and the target in one evaluate().
 JS_DETECT_STATE = _script(r"""
   const visible = (el) => {
     if (!el) return false;
@@ -434,5 +443,6 @@ JS_DETECT_STATE = _script(r"""
     rows_found: rows.length,
     rows_parsed: rowsParsed,
     covered: covered,
+    open_sec_uid: (openConversation() || {}).toParticipantSecUserId || '',
   });
 """)

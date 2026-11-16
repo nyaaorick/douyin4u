@@ -247,7 +247,7 @@ def panel(*messages):
     return {"header_text": "小明", "items": [r for message in messages for r in message]}
 
 
-def confirmed(line, before_enter=None):
+def confirmed(line, before_enter=None, guard=None):
     """A line the page confirmed: what a stand-in ``_type_and_send_line``
     answers when every line goes out."""
     return LineOutcome(line, LINE_SENT, entered=True)

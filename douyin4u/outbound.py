@@ -103,6 +103,8 @@ REASON_COMPOSER_UNFOCUSED = "composer_unfocused"
 REASON_TYPING_FAILED = "typing_failed"
 REASON_READBACK_MISMATCH = "readback_mismatch"
 REASON_COMMIT_HOOK_FAILED = "commit_hook_failed"    # the caller's before_enter raised
+REASON_PAGE_NOT_READY = "page_not_ready"            # a logout, a challenge, the tab gone
+REASON_WRONG_CONVERSATION = "wrong_conversation"    # the open conversation is not the target
 REASON_RAISED = "raised"                            # an error, before this line's Enter
 REASON_ERROR_AFTER_ENTER = "error_after_enter"      # an error, after this line's Enter
 REASON_ENTER_FAILED = "enter_failed"                # the key press raised
@@ -198,7 +200,7 @@ class SendReport:
 
 
 def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
-               notify_sent, before_enter=None) -> SendReport:
+               notify_sent, before_enter=None, guard=None) -> SendReport:
     """Type and send one reply, a line per message; the ``SendReport``.
 
     How many lines went out is what a host's quota should be charged for: a
@@ -207,7 +209,9 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     ``type_line(line, before_enter)`` sends one line and answers its
     ``LineOutcome``, and ``notify_sent(sec_uid, line)`` hears of each line
     that was sent. ``before_enter(sec_uid, index, line)``, when given, runs
-    right before each line's Enter (see Douyin.send_text).
+    right before each line's Enter (see Douyin.send_text). ``guard()``, when
+    given, is asked before each line's first key and again before its Enter
+    (see send_line).
     """
     # A multi-line reply is sent as separate messages, closer to how a
     # person chats than one message with embedded newlines (Enter sends;
@@ -217,7 +221,8 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
         return report
     try:
         _send_lines(chat, sec_uid, text, report, open_conversation=open_conversation,
-                    type_line=type_line, notify_sent=notify_sent, before_enter=before_enter)
+                    type_line=type_line, notify_sent=notify_sent, before_enter=before_enter,
+                    guard=guard)
     except Exception as e:
         logger.error(f"[Douyin4u] send to {sec_uid} failed partway: {e}")
         report.interrupt()
@@ -227,7 +232,7 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
 
 
 def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, notify_sent,
-                before_enter) -> None:
+                before_enter, guard) -> None:
     """send_reply's steps, filling *report* as they go."""
     read = chat.read_roster()
     if not read.ok:
@@ -281,7 +286,7 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
                 before_enter(sec_uid, index, line)
             report.entering()
 
-        outcome = type_line(line, commit)
+        outcome = type_line(line, commit, guard=guard)
         report.finish(outcome)
         if outcome.outcome != LINE_SENT:
             logger.error(
@@ -294,14 +299,32 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
         notify_sent(sec_uid, line)
 
 
-def send_line(chat, text: str, before_enter=None) -> LineOutcome:
+def send_line(chat, text: str, before_enter=None, guard=None) -> LineOutcome:
     """Type one line into the open conversation and send it; its outcome.
 
-    ``before_enter()``, when given, runs right before Enter is pressed. If it
-    raises, Enter is not pressed and the line is not sent.
+    ``guard()``, when given, answers "" when the page may be touched and a
+    reason when it may not; it is asked before the line's first key (the
+    composer's clear counts) and again right before Enter, because a
+    challenge, a logout or a reload can arrive at any point of a reply that
+    takes seconds per line. ``before_enter()``, when given, runs right before
+    Enter is pressed. If it raises, Enter is not pressed and the line is not
+    sent.
     """
     def not_sent(reason, entered=False):
         return LineOutcome(text, LINE_NOT_SENT, reason, entered)
+
+    def stopped_by_guard(when):
+        reason = guard() if guard is not None else ""
+        if reason:
+            # Nothing more is done to the page, not even clearing what was
+            # typed: a page that is not ready is left alone, and a composer
+            # that may now be another fan's is not ours to touch.
+            logger.error(f"[Douyin4u] line stopped {when}: {reason}: {text[:40]!r}")
+        return reason
+
+    reason = stopped_by_guard("before its first key")
+    if reason:
+        return not_sent(reason)
 
     # Raised per line, not once per reply: send_reply's own call happens
     # before a reading pause of up to 6s and, between lines, gaps of up to
@@ -362,6 +385,9 @@ def send_line(chat, text: str, before_enter=None) -> LineOutcome:
 
     # The beat where a person re-reads what they just wrote.
     chat.wait(sample_pre_enter_ms())
+    reason = stopped_by_guard("before its Enter")
+    if reason:
+        return not_sent(reason)
     if before_enter is not None:
         try:
             before_enter()

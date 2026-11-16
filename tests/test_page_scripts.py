@@ -185,7 +185,7 @@ def test_a_healthy_chat_page_reads_as_ready_despite_its_hidden_captcha_frame(fak
 
     assert state == {"challenge": False, "logged_out": False, "chat_ready": True,
                      "ready_state": "complete", "rows_found": 3, "rows_parsed": 3,
-                     "covered": False}
+                     "covered": False, "open_sec_uid": "MS4wfan1"}
 
 
 @pytest.mark.parametrize("cover, field", [
@@ -231,7 +231,6 @@ def test_a_renamed_fiber_prop_is_not_ready_for_the_client(fake_page, fake_site):
     assert dy._detect_page_state() == "chat_not_rendered"
 
 
-@pytest.mark.xfail(strict=True, reason="red: the page-state script does not say which conversation is open")
 def test_the_page_state_names_the_open_conversation(fake_page):
     """What the guard before every keystroke and Enter compares with the
     target, read in the same evaluate() as the state itself."""

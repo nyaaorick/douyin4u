@@ -89,6 +89,8 @@ from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.outbound import (
+    REASON_PAGE_NOT_READY,
+    REASON_WRONG_CONVERSATION,
     STATUS_EMPTY,
     STATUS_FAILED,
     STATUS_NOT_RUNNING,
@@ -258,6 +260,8 @@ class Douyin(InboundScanMixin):
         # What _page_state is about: where the tab went for wrong_page, the
         # read error for page_unreadable, "" otherwise.
         self._page_detail = ""
+        # The conversation the page had open at that same read ("" for none).
+        self._open_sec_uid = ""
         # When the tab last moved off the chat page, and until when a failed
         # return to it is on hold. See _should_return_to_chat.
         self._wrong_page_since = 0.0
@@ -625,16 +629,16 @@ class Douyin(InboundScanMixin):
                     logger.error(f"[Douyin4u] between-tick read failed: {e}")
             if self._commands.empty():
                 continue
-            state = self._detect_page_state()
-            self._note_page_state(state)
-            if state != PAGE_READY:
-                return
             try:
                 self._run_sends()
             except Exception as e:
                 # Same reasoning: a failed send is not "the tab is gone".
                 logger.error(f"[Douyin4u] running queued sends failed: {e}")
                 logger.exception(e)
+            # _run_sends checked the page before each send; one that is no
+            # longer ready goes back to the slow cadence.
+            if self._page_state != PAGE_READY:
+                return
 
     def _tick(self):
         """One pass: classify the page, bring a wandered tab home, then work.
@@ -657,10 +661,16 @@ class Douyin(InboundScanMixin):
     def _run_sends(self):
         """Run every send queued so far, oldest first, on this thread.
 
-        Every command is finished whatever happens to it -- a caller blocked in
-        ``send_text`` must never be left waiting on one that raised.
+        The page is checked before each one, not once per pass: a send can end
+        in a challenge or a logout, and the next would run straight into it. A
+        send not taken stays queued, unclaimed, so its caller can still
+        withdraw it. Every command that is taken is finished whatever happens
+        to it -- a caller blocked in ``send_text`` must never be left waiting
+        on one that raised.
         """
-        while True:
+        while not self._commands.empty():
+            if self._guard():
+                return
             try:
                 command = self._commands.get_nowait()
             except queue.Empty:
@@ -683,11 +693,32 @@ class Douyin(InboundScanMixin):
             type_line=self._type_and_send_line,
             notify_sent=self._notify_sent,
             before_enter=before_enter,
+            guard=lambda: self._guard(sec_uid),
         )
 
-    def _type_and_send_line(self, text: str, before_enter=None) -> LineOutcome:
+    def _type_and_send_line(self, text: str, before_enter=None, guard=None) -> LineOutcome:
         """Type and send one line into the open conversation; see outbound.send_line."""
-        return send_line(self._chat, text, before_enter)
+        return send_line(self._chat, text, before_enter, guard)
+
+    def _guard(self, sec_uid: Optional[str] = None) -> str:
+        """The one check before any step that acts on the page: each queued
+        send, each line's first key and its Enter, and the scan's click.
+        "" when the step may go ahead, else why not.
+
+        The page must be ready -- a logout or a challenge suspends all work
+        (live 2026-11-16 review: three more lines were typed after a
+        challenge) -- and, when *sec_uid* is given, the open conversation must
+        be that fan's: a reload or a click by the operator mid-reply would
+        otherwise send the rest of it to whoever is open. The state read here
+        is noted like any tick's, so a status reports it at once.
+        """
+        state = self._detect_page_state()
+        self._note_page_state(state)
+        if state != PAGE_READY:
+            return REASON_PAGE_NOT_READY
+        if sec_uid is not None and self._open_sec_uid != sec_uid:
+            return REASON_WRONG_CONVERSATION
+        return ""
 
     def _fail_pending_sends(self):
         """Answer every send still queued when the loop ends: none will run."""
@@ -769,8 +800,10 @@ class Douyin(InboundScanMixin):
         read = self._chat.detect_state()
         if not read.ok:
             self._page_detail = read.error
+            self._open_sec_uid = ""
             return PAGE_UNREADABLE
         state = read.value
+        self._open_sec_uid = state.get("open_sec_uid") or ""
 
         self._page_detail = ""
         if state.get("challenge"):
