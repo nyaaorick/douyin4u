@@ -37,13 +37,12 @@ import threading
 import unicodedata
 from typing import Optional
 
-from douyin4u.outbound import reply_lines
+from douyin4u.outbound import alnum_only, reply_lines
 from douyin4u.service.clock import ms_to_timestamp, new_id
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.notify import Signal
 from douyin4u.service.port import LineResult, SendOutcome
 from douyin4u.service.status import page_thread_hung
-from douyin4u.outbound import alnum_only
 
 logger = logging.getLogger(__name__)
 

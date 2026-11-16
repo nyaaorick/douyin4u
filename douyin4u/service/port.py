@@ -214,8 +214,9 @@ class IngestSink(Protocol):
     reads the same messages again later. A message already stored whose
     ``self_only`` the page now shows true is reported again through it, and
     the stored message is updated in place. ``on_roster`` is called on every
-    roster read; ``on_page_state`` on every change of the tab's state, which
-    is the page history.
+    roster read; ``on_page_state`` on every page-state event -- each change of
+    the tab's state, and each repair action and its outcome, which come as a
+    repeated ``starting`` -- which is the page history.
     """
 
     def first_start_ms(self) -> int: ...
