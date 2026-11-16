@@ -1,0 +1,87 @@
+#!/bin/bash
+# douyin4u session, uid 1000: the display stack, then the command (CMD: the service) as a child. When any of them
+# exits the rest are stopped and the container exits, so `restart: unless-stopped` brings the whole stack back
+# together; a browser on a dead display, or a display nobody can reach, is not left running.
+#
+#   Xvfb        screen 0 at $DOUYIN4U_SCREEN (1920x1080x24), no TCP listener
+#   openbox     window manager; its bottom margin makes the work area 40 px shorter than the screen
+#   pulseaudio  one null sink, so the page sees an audio output device
+#   x11vnc      VNC on 127.0.0.1:5900 inside the container only, password from the entrypoint (DOUYIN4U_VNC=on)
+#   websockify  noVNC's web client and WebSocket bridge on port 6080, the only port published (to host loopback)
+set -euo pipefail
+
+log() { echo "douyin4u-session: $*" >&2; }
+
+display=${DISPLAY:-:99}
+screen=${DOUYIN4U_SCREEN:-1920x1080x24}
+socket=/tmp/.X11-unix/X${display#:}
+novnc_port=6080
+vnc_port=5900
+
+[[ "$display" =~ ^:[0-9]+$ ]] || { log "DISPLAY must be :<n>, not '$display'"; exit 1; }
+[[ "$screen" =~ ^[0-9]+x[0-9]+x24$ ]] || { log "DOUYIN4U_SCREEN must be <w>x<h>x24, not '$screen'"; exit 1; }
+[ $# -gt 0 ] || { log "no command to run"; exit 1; }
+
+pids=()
+names=()
+start() {
+  local name=$1
+  shift
+  "$@" &
+  pids+=("$!")
+  names+=("$name")
+  log "started $name (pid $!)"
+}
+
+# Stop in reverse order: the service (and the Chrome it owns) while the display still exists.
+stop_all() {
+  local i
+  for ((i = ${#pids[@]} - 1; i >= 0; i--)); do kill -TERM "${pids[$i]}" 2>/dev/null || true; done
+  wait || true
+}
+trap 'log "stopping"; stop_all; exit 0' TERM INT
+
+# Wait up to 10 s for a socket to appear, or stop everything: a later part must not start against a missing one.
+await_socket() {
+  local path=$1 what=$2
+  for _ in $(seq 100); do [ -S "$path" ] && return 0; sleep 0.1; done
+  log "$what did not open $path within 10 s"
+  stop_all
+  exit 1
+}
+
+start Xvfb Xvfb "$display" -screen 0 "$screen" -nolisten tcp -dpi 96
+await_socket "$socket" Xvfb
+
+start openbox openbox --config-file /etc/douyin4u/openbox-rc.xml
+
+# No realtime scheduling (it asks rtkit on a system bus that does not exist here), no default.pa: one null sink and
+# the local socket Chrome connects to. Chrome looks for it when it starts, so the service waits for it.
+start pulseaudio pulseaudio --daemonize=no --use-pid-file=no --exit-idle-time=-1 --log-target=stderr \
+  --realtime=no --high-priority=no -n --load=module-native-protocol-unix --load=module-null-sink
+await_socket "${XDG_RUNTIME_DIR:?}/pulse/native" pulseaudio
+
+if [ "${DOUYIN4U_VNC:-on}" = "on" ]; then
+  # -localhost: the raw VNC port is reachable from inside the container only; websockify is the way in.
+  start x11vnc x11vnc -display "$display" -localhost -rfbport "$vnc_port" -forever -shared -xkb -quiet \
+    -passwdfile rm:/run/douyin4u/vnc-password
+  # 0.0.0.0 inside the container's own network namespace: Docker forwards the published port to the container's
+  # interface, not to its loopback. Compose publishes it on the host's 127.0.0.1 only (an SSH tunnel's end).
+  start websockify websockify --web /usr/share/novnc "0.0.0.0:$novnc_port" "127.0.0.1:$vnc_port"
+else
+  log "noVNC is off (DOUYIN4U_VNC=off): nobody can see or touch this display"
+fi
+
+start service "$@"
+
+set +e
+wait -n -p exited_pid
+status=$?
+set -e
+for i in "${!pids[@]}"; do
+  if [ "${pids[$i]}" = "${exited_pid:-}" ]; then log "${names[$i]} exited with status $status; stopping the rest"; fi
+done
+stop_all
+# A component that exits 0 still leaves the stack incomplete: report failure so the container is restarted.
+if [ "$status" -eq 0 ]; then exit 1; fi
+exit "$status"

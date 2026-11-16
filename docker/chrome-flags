@@ -1,0 +1,21 @@
+# Chrome flags of this image, one per line ('#' starts a comment line). Whoever launches Chrome reads this file
+# ($DOUYIN4U_CHROME_FLAGS_FILE) and adds only --user-data-dir=$DOUYIN4U_PROFILE_DIR,
+# --remote-debugging-port=$DOUYIN4U_CDP_PORT and the first URL, so tools/fingerprint.py measures the browser the
+# service will run. Of these, only --lang and --ignore-gpu-blocklist change what a page can read.
+#
+# No --enable-automation and no --headless: either one is visible to the page (navigator.webdriver, the UA).
+
+# No first-run dialogs or "make Chrome your default browser" bar on a fresh profile.
+--no-first-run
+--no-default-browser-check
+# No desktop keyring in the container; without this Chrome waits on one that never answers.
+--password-store=basic
+# The UI language; Linux Chrome takes its locale from LANGUAGE/LANG (zh_CN), and a new profile derives
+# Accept-Language and navigator.languages (zh-CN, zh) from it.
+--lang=zh-CN
+# A window that fills the work area, as a person's would.
+--start-maximized
+# WebGL through Mesa's llvmpipe, as on any Linux desktop without a GPU driver (a VM, a remote desktop): Chrome
+# otherwise blocklists software GL and a page finds no WebGL at all, which is rarer still. The alternative,
+# --enable-unsafe-swiftshader, names SwiftShader, the renderer of headless and automated Chrome.
+--ignore-gpu-blocklist
