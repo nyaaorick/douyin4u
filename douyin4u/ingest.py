@@ -254,9 +254,11 @@ def roster_step(row: dict, position: Optional[int], first_start_ms: Optional[int
     opened (``open``) only for what the roster cannot show: a burst -- the
     newest message is more than one past the position, or a fan never
     stored has written since the first start -- or a voice note, whose
-    transcript needs a click on its bubble. Nothing is ever indexed past a
-    gap. A newest message whose ids cannot be read says nothing (``quiet``):
-    a click is not made on a guess.
+    transcript needs a click on its bubble. The roster's newest message is
+    never indexed ahead of the ones before it: only a read of the open panel
+    gives a gap up, after waiting it out (``inbound._gap_waited_out``). A
+    newest message whose ids cannot be read says nothing (``quiet``): a click
+    is not made on a guess.
     """
     message = newest_message(row)
     if message is None:

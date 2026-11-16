@@ -19,12 +19,8 @@ The first two complete reads that show the gap are the ones waited out; the
 third delivers.
 """
 
-import pytest
-
 from douyin4u import Douyin
 from fakes import ClickablePage, FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
-
-RED = pytest.mark.xfail(strict=True, reason="a gap is waited on for good and gap_before does not exist")
 
 FIRST_START = 1_789_000_000_000
 
@@ -34,7 +30,6 @@ def window(first, last, **kw):
     return panel(*[msg_rows(seq, f"第{seq}条", **kw) for seq in range(first, last + 1)])
 
 
-@RED
 def test_a_message_carries_no_gap_unless_it_was_delivered_past_one(client):
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(panel=window(61, 62))
@@ -44,7 +39,6 @@ def test_a_message_carries_no_gap_unless_it_was_delivered_past_one(client):
     assert [m.gap_before for m in out] == [None, None]
 
 
-@RED
 def test_a_gap_that_does_not_close_is_waited_out_for_two_complete_reads_and_then_delivered(client):
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(panel=window(70, 72))
@@ -62,7 +56,6 @@ def test_a_gap_that_does_not_close_is_waited_out_for_two_complete_reads_and_then
     assert drain(client) == ([], True)  # what sat in the gap is not delivered later
 
 
-@RED
 def test_a_gap_that_closes_while_it_is_waited_out_is_delivered_whole_and_the_wait_starts_over(client):
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(panels=[window(70, 72), window(60, 72)])
@@ -118,7 +111,6 @@ def _new(first, last):
     return panel(*[msg_rows(seq, f"第{seq}条", created_at_ms=FIRST_START + seq) for seq in range(first, last + 1)])
 
 
-@RED
 def test_a_new_fan_whose_oldest_shown_message_is_already_new_is_waited_out_and_delivered_with_the_upper_bound():
     """The first-start rule reaches as far as the panel shows: the messages
     before #30 were not checked, and #1..#29 is the most they can be."""
@@ -135,7 +127,6 @@ def test_a_new_fan_whose_oldest_shown_message_is_already_new_is_waited_out_and_d
     assert dy._marks.seq("fan1") == 32
 
 
-@RED
 def test_a_new_fan_whose_whole_conversation_is_on_screen_has_no_gap():
     dy = _first_start_client(panel=_new(1, 3))
 
@@ -145,7 +136,6 @@ def test_a_new_fan_whose_whole_conversation_is_on_screen_has_no_gap():
     assert [m.gap_before for m in out] == [None, None, None]
 
 
-@RED
 def test_a_new_fan_whose_oldest_shown_message_is_history_has_no_gap():
     """Everything before a history message is older still."""
     dy = _first_start_client(panel=panel(
@@ -160,7 +150,6 @@ def test_a_new_fan_whose_oldest_shown_message_is_history_has_no_gap():
 
 
 # ------------------------------------------------------- the scan, end to end
-@RED
 def test_a_burst_longer_than_the_panels_window_is_read_in_the_end_and_clicked_open_once():
     """The contract's reason for the rule: the panel shows #70..#88 of a
     burst that began after #60. Today nothing past the gap is ever indexed and

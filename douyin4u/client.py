@@ -358,8 +358,10 @@ class Douyin(PageLoop, InboundScanMixin):
         # Fans whose "message ids unreadable" warning was already logged, so
         # a page Douyin changed does not flood the log every tick.
         self._ids_unreadable_warned = set()
-        # Fans whose "messages before these are off screen" warning was logged.
-        self._gap_warned = set()
+        # sec_uid -> how many complete reads of its open panel have shown a gap
+        # (messages before the oldest on screen that were never read) since it
+        # last showed none (see inbound._gap_waited_out).
+        self._gap_reads = {}
         # sec_uid -> when its open panel was first seen scrolled away from its
         # newest message this episode (see _note_behind).
         self._behind_since = {}

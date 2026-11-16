@@ -6,7 +6,7 @@ A mixin rather than free functions because every step reads the live page
 through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
-``_reopen_after``, ``_ids_unreadable_warned``, ``_gap_warned``,
+``_reopen_after``, ``_ids_unreadable_warned``, ``_gap_reads``, ``_unflagged``,
 ``_behind_since``, ``_voice_waits``, ``_send_target`` -- and on the client's
 ``_open_conversation``, ``_note_roster`` and ``_guard``.
 
@@ -27,6 +27,10 @@ the order of operations around it:
    directions: the account's own messages are handed out too, flagged
    ``is_self``, because only the host knows which of them it sent and which
    a person typed on the real page or app.
+   A panel that starts more than one past the position (a burst longer than
+   its window) is a gap: two complete reads of it are waited out, then what it
+   shows is handed out and the first message carries ``gap_before``
+   (``_gap_waited_out``).
    An own message handed out that a later read shows flagged ``self_only``
    (Douyin kept it to its sender) is handed out once more with the flag, in a
    call that leaves the position where it is (``_offer_flips``): the open
@@ -43,6 +47,7 @@ What happens to a message after that -- who may be answered, whether it was
 already stored, whether it is too old to answer -- is the host's business.
 """
 
+import dataclasses
 import logging
 import time
 
@@ -54,6 +59,7 @@ from douyin4u.ingest import (
     STEP_OPEN,
     STEP_QUIET,
     first_sight_position,
+    is_history,
     messages_after,
     newest_at_ms,
     newest_seq,
@@ -88,6 +94,11 @@ _BASELINE_RECHECK_MS = 800
 # clicked. Live it took about a second (2026-10-07); past this the note is
 # handed out without text rather than holding up every message behind it.
 _VOICE_TEXT_WAIT_SECONDS = 10.0
+
+# How many complete reads of an open conversation that show a gap before what
+# the panel has are waited out (usually the panel has not loaded yet), before
+# what it shows is delivered and the gap given up (``_gap_waited_out``).
+_GAP_READS_WAITED = 2
 
 # How many handed-out own messages are watched for a later self_only flip, the
 # oldest dropped first: a flip comes within minutes of the send, and only a
@@ -149,11 +160,11 @@ class InboundScanMixin:
         if self._guard():
             return
         sec_uid = candidate["sec_uid"]
-        # Held off first, so a click that raises is backed off too; a good
-        # read lifts it.
+        # Held off first, so a click that raises is backed off too; a read that
+        # brings the conversation up to date lifts it (_drain_open_panel).
         self._reopen_after[sec_uid] = time.time() + _REOPEN_COOLDOWN_SECONDS
-        if self._open_conversation(candidate["index"], sec_uid) and self._drain_open_panel(sec_uid, roster):
-            del self._reopen_after[sec_uid]
+        if self._open_conversation(candidate["index"], sec_uid):
+            self._drain_open_panel(sec_uid, roster)
 
     def _local_minutes(self) -> int:
         """Minutes since local midnight: what the active hours are read against."""
@@ -263,7 +274,9 @@ class InboundScanMixin:
         did not stop early at a row without ids (``complete``), and the panel
         was not scrolled away from the newest message (``behind``) -- whether
         or not anything was new. What was read before such a stop is still
-        handed out; the rest is the next read's.
+        handed out; the rest is the next read's. A read that is up to date
+        holds nothing off: the scan's backoff before it opens this
+        conversation again (``_reopen_after``) is for a read that failed.
 
         Every way a read can be wrong ends in "do nothing this tick", never in
         moving the mark: the read failed; the panel shows another fan; its
@@ -271,6 +284,12 @@ class InboundScanMixin:
         -- which is a conversation still loading, since no roster row exists
         without a message.
         """
+        up_to_date = self._drain(sec_uid, roster)
+        if up_to_date:
+            self._reopen_after.pop(sec_uid, None)
+        return up_to_date
+
+    def _drain(self, sec_uid: str, roster: list) -> bool:
         panel_read = self._chat.read_panel()
         if not panel_read.ok:
             return False
@@ -314,42 +333,65 @@ class InboundScanMixin:
             if position == read.messages[-1].seq:
                 # All of it is history: the fan starts after it.
                 return self._deliver(sec_uid, [], position)
+            # The first-start rule reaches as far as the panel shows: when the
+            # oldest message on it is itself new, the ones before it were not
+            # checked.
+            oldest = read.messages[0]
+            lost = 0 if is_history(oldest, self._first_start_ms) else max(0, oldest.seq - 1)
         else:
             if isinstance(self._sink, QueueSink):
                 self._sink.rebase_if_renumbered(sec_uid, read.messages)
                 position = self._sink.position(sec_uid)
-            if self._gap_before(sec_uid, read.messages, position):
-                return False
+            lost = max(0, read.messages[0].seq - position - 1)
+        if not lost:
+            self._gap_reads.pop(sec_uid, None)
+        elif not self._gap_waited_out(sec_uid, read.messages[0].seq, lost, up_to_date):
+            return False
         new = messages_after(read.messages, position)
         if up_to_date:
             self._forget_voice_notes_gone(sec_uid, new)
         ready, holding = self._hold_for_voice_text(sec_uid, new)
-        if ready and not self._hand_out(sec_uid, row, ready):
-            return False
+        if ready:
+            if not self._hand_out(sec_uid, row, ready, gap_before=lost or None):
+                return False
+            self._gap_reads.pop(sec_uid, None)
         if holding:
             # Not read up to date: the conversation stays "changed" and the
             # next pass reads it again.
             return False
         return up_to_date
 
-    def _gap_before(self, sec_uid: str, messages: list, position: int) -> bool:
-        """Does the panel start past the message after *position*? Then the
-        messages between are not on screen, and nothing after them is
-        handed out: indexing past a gap would lose them for good (Q4). A
-        number missing inside what is on screen is not a gap -- the list
-        renders a contiguous stretch, so nothing it holds is off screen.
-        Warned once per conversation until it closes."""
-        if messages[0].seq <= position + 1:
-            self._gap_warned.discard(sec_uid)
+    def _gap_waited_out(self, sec_uid: str, oldest_seq: int, lost: int, up_to_date: bool) -> bool:
+        """The panel's oldest message, #*oldest_seq*, is *lost* messages past
+        what was read (a position, or at first sight the start of the
+        conversation): True once the gap has been waited out and what the
+        panel shows may be handed out (contract, ``douyin_list_messages``).
+
+        Usually the panel has not loaded yet, so the first
+        ``_GAP_READS_WAITED`` complete reads that show the gap are waited out
+        and the next one gives it up: what sat in the gap is behind the
+        position from then on and is not handed out later. A read that took in
+        less than the panel, or sat scrolled away from its newest message,
+        says nothing about a gap and is not counted. Before this a gap held
+        its conversation for good, and the scan opened it again every 60 s.
+        """
+        if not up_to_date:
             return False
-        if sec_uid not in self._gap_warned:
-            self._gap_warned.add(sec_uid)
+        waited = self._gap_reads.get(sec_uid, 0)
+        if waited >= _GAP_READS_WAITED:
             logger.warning(
-                f"[Douyin4u] {sec_uid}'s messages #{position + 1}..#{messages[0].seq - 1} are not on "
-                "screen; nothing after them is handed out until they are (scroll the conversation "
-                "up to them)"
+                f"[Douyin4u] {sec_uid}: {lost} message(s) before #{oldest_seq} were never on screen after "
+                f"{_GAP_READS_WAITED} complete reads; handing out what the panel shows"
             )
-        return True
+            return True
+        self._gap_reads[sec_uid] = waited + 1
+        if not waited:
+            logger.warning(
+                f"[Douyin4u] {sec_uid}: the oldest message on screen is #{oldest_seq}, {lost} past what was "
+                f"read; nothing is handed out for {_GAP_READS_WAITED} complete reads, in case the panel is "
+                "still loading"
+            )
+        return False
 
     # ----------------------------------------------------------------- voice
     def _hold_for_voice_text(self, sec_uid: str, new: list):
@@ -534,10 +576,14 @@ class InboundScanMixin:
             image=message.image,
         )
 
-    def _hand_out(self, sec_uid: str, row: dict, new: list) -> bool:
+    def _hand_out(self, sec_uid: str, row: dict, new: list, gap_before=None) -> bool:
         """Hand the new messages to the sink, oldest first, and move the
-        fan's position past them; False when the sink refused them."""
-        if not self._deliver(sec_uid, [self._dymsg(sec_uid, row, message) for message in new], new[-1].seq):
+        fan's position past them; False when the sink refused them.
+        ``gap_before`` goes on the first one (see ``DyMsg``)."""
+        messages = [self._dymsg(sec_uid, row, message) for message in new]
+        if gap_before:
+            messages[0] = dataclasses.replace(messages[0], gap_before=gap_before)
+        if not self._deliver(sec_uid, messages, new[-1].seq):
             return False
         for message in new:
             if message.is_me and not message.self_only:

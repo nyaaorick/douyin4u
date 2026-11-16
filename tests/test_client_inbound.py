@@ -607,9 +607,11 @@ def test_a_conversation_read_successfully_is_not_held_off_from_its_next_open(cli
     assert "fan2" not in client._reopen_after
 
 
-def test_nothing_is_indexed_past_messages_the_panel_does_not_show(client):
-    """Never index past a gap: with #61..#69 off screen, handing out #70 and
-    moving the position there would lose them for good."""
+def test_one_read_of_a_gap_hands_nothing_out(client):
+    """With #61..#69 off screen, handing out #70 at once and moving the
+    position there would lose them for good if the panel is only still
+    loading. A gap is waited out for two complete reads (test_gap_tolerance.py)
+    and only then given up."""
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(panel=panel(msg_rows(70), msg_rows(71)))
 
