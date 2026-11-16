@@ -511,6 +511,49 @@ def test_one_ledger_line_claims_one_message(service, channel):
     assert [m["origin"] for m in service.store.messages_after(0, limit=5)] == ["api", "other_device"]
 
 
+@pytest.mark.xfail(strict=True, reason="F-01: the text match is bounded from above only")
+def test_an_old_unmatched_line_never_claims_a_later_message_with_the_same_words(service, channel, clock):
+    # Enter was pressed and the line never showed: it stays on the ledger, unmatched.
+    play_with(channel, lines_outcome(1, ("unconfirmed",)))
+    job = submit(service, "好的")["job"]
+    wait_for(service, job["job_id"], "unknown")
+    clock.offset += 6 * 3_600_000  # six hours later the creator types the same words on the phone
+    service.sink.on_messages(FAN, [own("phone-1", "好的", at=clock())], position=1)
+    row = service.store.messages_after(0, limit=5)[0]
+    assert row["origin"] == "other_device" and row["job_id"] is None  # the agent stands down
+    assert service.store.job(job["job_id"])["state"] == "unknown"
+
+
+@pytest.mark.xfail(strict=True, reason="F-01: lines that reduce to nothing all match each other")
+def test_lines_that_reduce_to_nothing_never_match_by_text(service, channel):
+    play_with(channel, lines_outcome(1, ("unconfirmed",)))
+    job = submit(service, "😊")["job"]
+    wait_for(service, job["job_id"], "unknown")
+    service.sink.on_messages(FAN, [own("phone-2", "👍👍")], position=1)  # another message entirely
+    row = service.store.messages_after(0, limit=5)[0]
+    assert row["origin"] == "other_device" and row["job_id"] is None
+    assert service.store.job(job["job_id"])["state"] == "unknown"
+
+
+@pytest.mark.xfail(strict=True, reason="F-01: a retry's message is credited to the old job's line")
+def test_a_retrys_message_is_its_own_not_the_old_jobs(service, channel, clock):
+    play_with(channel, lines_outcome(1, ("unconfirmed",)))
+    old = submit(service, "收到")["job"]
+    wait_for(service, old["job_id"], "unknown")
+    for _ in range(service.settings.reconcile_max_attempts):
+        service.jobs._reconcile(old["job_id"], count=True)
+    assert service.store.job(old["job_id"])["reconciliation"]["status"] == "inconclusive"
+    clock.offset += 60_000
+    play_with(channel, lines_outcome(1, ("sent",)))
+    new = submit(service, "收到", retry_of=old["job_id"], accept_duplicate_risk=True)["job"]
+    wait_for(service, new["job_id"], "locally_confirmed")
+    service.sink.on_messages(FAN, [own("srv-new", "收到", at=clock())], position=1)
+    row = service.store.messages_after(0, limit=5)[0]
+    assert row["origin"] == "api" and row["job_id"] == new["job_id"]
+    assert service.store.job(old["job_id"])["state"] == "unknown"
+    assert service.store.job(new["job_id"])["result"]["confirmation"]["message_id"] == row["message_id"]
+
+
 def test_send_text_over_mcp(service, channel):
     play_with(channel, lines_outcome(1, ("sent",)))
     app = create_app(service, manage_lifecycle=False)  # the fixture owns the service
