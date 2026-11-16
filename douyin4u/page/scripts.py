@@ -45,6 +45,58 @@ def script_arg(**extra) -> dict:
     whatever that script reads beside it (``serverId`` for JS_CONVERT_VOICE)."""
     return {"sel": SELECTORS, **extra}
 
+
+# What every script starts with: the table, and the helpers more than one of
+# them needs, so a reading of the page's objects is written once.
+_PRELUDE = r"""
+  const S = arg.sel;
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const idText = (v) => (v === null || v === undefined) ? '' : String(v);
+  // A protobuf Long (indexInConversationV2) as decimal text, or ''.
+  const longText = (v) => {
+    if (v === null || v === undefined) return '';
+    if (typeof v !== 'object') return String(v);
+    const s = String(v);
+    if (/^\d+$/.test(s)) return s;
+    // A Long whose toString is not decimal: only a small non-negative value
+    // can be read without guessing at the high word's sign.
+    if (v.high === 0 && typeof v.low === 'number') return String(v.low >>> 0);
+    return '';
+  };
+  // The one fiber walk. `which` names an entry of S.fiber: the object held
+  // under that prop on the element's fiber or one of the next few above it,
+  // and only one that has the entry's required field as a string. null when
+  // there is none -- every caller fails closed on that.
+  const fiberObject = (el, which) => {
+    const spec = S.fiber[which];
+    const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+    let fiber = key ? el[key] : null;
+    for (let i = 0; i < spec.depth && fiber; i++) {
+      const props = fiber.memoizedProps;
+      const value = props && typeof props === 'object' ? props[spec.prop] : null;
+      if (value && typeof value === 'object'
+          && (!spec.requires || typeof value[spec.requires] === 'string')) return value;
+      fiber = fiber.return;
+    }
+    return null;
+  };
+  // A message's own text, from its content JSON; null when it has none.
+  const contentText = (msg) => {
+    try {
+      const parsed = JSON.parse((msg && msg.content) || '{}');
+      return typeof parsed.text === 'string' ? parsed.text : null;
+    } catch (e) {
+      return null;
+    }
+  };
+"""
+
+
+def _script(body: str, is_async: bool = False) -> str:
+    """One script: ``(arg) => {`` the prelude, then *body*, ``}``."""
+    return ("async " if is_async else "") + "(arg) => {" + _PRELUDE + body + "}\n"
+
+
 # Read the visible conversation roster. Each row's conversation object sits
 # one fiber level above its `data-e2e="conversation-item"` element (found by a
 # read-only probe, 2026-09-21; searched over a few levels here so a shallow
@@ -55,34 +107,7 @@ def script_arg(**extra) -> dict:
 # something" from "this fan said the same thing again", which the preview text
 # alone cannot (see inbound.InboundScanMixin._changed). `type` 1 is a one-to-one chat;
 # anything else is treated as a group and never opened (fail closed).
-JS_READ_ROSTER = r"""
-(arg) => {
-  const S = arg.sel;
-  const findFiberKey = (el) => Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
-  const conversationOf = (el) => {
-    const spec = S.fiber.conversation;
-    const key = findFiberKey(el);
-    let fiber = key ? el[key] : null;
-    for (let i = 0; i < spec.depth && fiber; i++) {
-      const props = fiber.memoizedProps;
-      const convo = props && typeof props === 'object' ? props[spec.prop] : null;
-      if (convo && typeof convo === 'object' && typeof convo[spec.requires] === 'string') return convo;
-      fiber = fiber.return;
-    }
-    return null;
-  };
-  const textOf = (message) => {
-    try { return String(JSON.parse(message.content || '{}').text || ''); } catch (e) { return ''; }
-  };
-  // Same reading of a protobuf Long as JS_READ_PANEL's.
-  const longText = (v) => {
-    if (v === null || v === undefined) return '';
-    if (typeof v !== 'object') return String(v);
-    const s = String(v);
-    if (/^\d+$/.test(s)) return s;
-    if (v.high === 0 && typeof v.low === 'number') return String(v.low >>> 0);
-    return '';
-  };
+JS_READ_ROSTER = _script(r"""
   const results = [];
   document.querySelectorAll(S.row).forEach((row, index) => {
     // A row with no layout cannot be clicked. The creator-center page had
@@ -90,7 +115,7 @@ JS_READ_ROSTER = r"""
     // seen here, but a click aimed at one fails the same way, so skip it.
     const rect = row.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const convo = conversationOf(row);
+    const convo = fiberObject(row, 'conversation');
     if (!convo) return; // shape not found -- fail closed, skip this entry
     const last = convo.lastMessage || null;
     const created = last && last.createdAt ? new Date(last.createdAt).getTime() : NaN;
@@ -101,7 +126,7 @@ JS_READ_ROSTER = r"""
       is_group: convo.type !== 1,
       is_stranger: Boolean(convo.isStrangerConversation),
       is_from_me: Boolean(last && last.isFromMe),
-      preview_text: last ? textOf(last) : '',
+      preview_text: last ? contentText(last) || '' : '',
       nickname: title ? String(title.innerText || '').trim() : '',
       is_active: row.classList.contains(S.row_active_token),
       created_time_ms: Number.isFinite(created) ? created : null,
@@ -111,8 +136,7 @@ JS_READ_ROSTER = r"""
     });
   });
   return JSON.stringify(results);
-}
-"""
+""")
 
 # Read the currently-open panel: which conversation it shows and every message
 # on it, oldest first, classified so the channel can tell a text message apart
@@ -139,33 +163,7 @@ JS_READ_ROSTER = r"""
 # show it as sent; the recipient never receives it. Every message sent from
 # the creator-center chat on 2026-09-21 came back like this, while the same
 # account's phone messages in the same thread did not.
-JS_READ_PANEL = r"""
-(arg) => {
-  const S = arg.sel;
-  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const findFiberKey = (el) => Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
-  const idText = (v) => (v === null || v === undefined) ? '' : String(v);
-  const longText = (v) => {
-    if (v === null || v === undefined) return '';
-    if (typeof v !== 'object') return String(v);
-    const s = String(v);
-    if (/^\d+$/.test(s)) return s;
-    // A Long whose toString is not decimal: only a small non-negative value
-    // can be read without guessing at the high word's sign.
-    if (v.high === 0 && typeof v.low === 'number') return String(v.low >>> 0);
-    return '';
-  };
-  const propOf = (el, name, depth) => {
-    const key = findFiberKey(el);
-    let fiber = key ? el[key] : null;
-    for (let i = 0; i < depth && fiber; i++) {
-      const props = fiber.memoizedProps;
-      const value = props && typeof props === 'object' ? props[name] : null;
-      if (value && typeof value === 'object') return value;
-      fiber = fiber.return;
-    }
-    return null;
-  };
+JS_READ_PANEL = _script(r"""
 
   // Which conversation these rows actually belong to, resolved in the *same*
   // evaluate() as the rows themselves, from the message list's own
@@ -174,15 +172,13 @@ JS_READ_PANEL = r"""
   // the roster call) could already be stale by the time these rows are
   // collected, which would file one fan's messages under another fan's id.
   // The roster's highlighted row is only the fallback.
-  const curSpec = S.fiber.cur_conversation;
-  const rowSpec = S.fiber.conversation;
   const listEl = document.querySelector(S.list_wrapper);
-  let current = listEl ? propOf(listEl, curSpec.prop, curSpec.depth) : null;
-  if (!current || typeof current[curSpec.requires] !== 'string') {
+  let current = listEl ? fiberObject(listEl, 'cur_conversation') : null;
+  if (!current) {
     const activeRow = document.querySelector(S.row + '.' + S.row_active_token);
-    current = activeRow ? propOf(activeRow, rowSpec.prop, rowSpec.depth) : null;
+    current = activeRow ? fiberObject(activeRow, 'conversation') : null;
   }
-  const activeSecUid = current && typeof current[rowSpec.requires] === 'string' ? current.toParticipantSecUserId : '';
+  const activeSecUid = current ? current.toParticipantSecUserId : '';
   const activeShortId = current ? idText(current.shortId) : '';
 
   const bubbleText = (contentEl) => {
@@ -197,10 +193,9 @@ JS_READ_PANEL = r"""
     return out;
   };
   const textOf = (msg, el) => {
-    try {
-      const parsed = JSON.parse((msg && msg.content) || '{}');
-      if (typeof parsed.text === 'string') return parsed.text;
-    } catch (e) { /* fall back to what is on screen */ }
+    const own = contentText(msg);
+    if (own !== null) return own;
+    // No text in the message object: fall back to what is on screen.
     const textEl = el.querySelector(S.text_inner);
     return textEl ? bubbleText(textEl) : '';
   };
@@ -217,7 +212,7 @@ JS_READ_PANEL = r"""
     .sort((a, b) => a.top - b.top);
 
   const items = boxes.map(({ el }, index) => {
-    const msg = propOf(el, S.fiber.message.prop, S.fiber.message.depth);
+    const msg = fiberObject(el, 'message');
     const isMe = msg ? Boolean(msg.isFromMe) : el.classList.contains(S.from_me_token);
     let kind = 'unknown';
     if (el.querySelector(S.voice_item)) kind = 'voice';
@@ -257,8 +252,7 @@ JS_READ_PANEL = r"""
     scrolled_px: scrolledPx,
     items,
   });
-}
-"""
+""")
 
 # Scroll the open conversation back to its newest message.
 #
@@ -269,16 +263,13 @@ JS_READ_PANEL = r"""
 # only once someone scrolled it back by hand. Setting scrollTop is a client-side
 # change the server never sees. The scroller is rotated 180deg, so 0 is the
 # newest end (see JS_READ_PANEL's scrolled_px).
-JS_SCROLL_TO_NEWEST = r"""
-(arg) => {
-  const S = arg.sel;
+JS_SCROLL_TO_NEWEST = _script(r"""
   const scroller = document.querySelector(S.list_scroller);
   if (!scroller) return JSON.stringify({ scrolled_back: false, before: null });
   const before = Math.abs(scroller.scrollTop);
   scroller.scrollTop = 0;
   return JSON.stringify({ scrolled_back: true, before: before });
-}
-"""
+""")
 
 # Ask Douyin to transcribe one voice note: the bubble's own 转文字.
 #
@@ -294,24 +285,11 @@ JS_SCROLL_TO_NEWEST = r"""
 # 转文字 is clicked, and only when there is exactly one: 撤回 and 删除 sit in
 # the same menu. Takes the message's serverId (``script_arg(serverId=...)``);
 # resolves once the item was clicked or the menu did not offer it.
-JS_CONVERT_VOICE = r"""
-async (arg) => {
-  const S = arg.sel;
+JS_CONVERT_VOICE = _script(r"""
   const serverId = arg.serverId;
   const done = (status) => JSON.stringify({ voice_convert: status });
-  const messageOf = (el) => {
-    const spec = S.fiber.message;
-    const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
-    let fiber = key ? el[key] : null;
-    for (let i = 0; i < spec.depth && fiber; i++) {
-      const props = fiber.memoizedProps;
-      if (props && props[spec.prop] && typeof props[spec.prop] === 'object') return props[spec.prop];
-      fiber = fiber.return;
-    }
-    return null;
-  };
   const box = Array.from(document.querySelectorAll(S.message_box)).find((el) => {
-    const msg = messageOf(el);
+    const msg = fiberObject(el, 'message');
     return msg && String(msg.serverId) === serverId;
   });
   if (!box) return done('not_on_screen');
@@ -336,8 +314,7 @@ async (arg) => {
   // Leave no menu open over the conversation.
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   return done('no_menu_item');
-}
-"""
+""", is_async=True)
 
 # What the composer holds, and whether it still owns the caret.
 #
@@ -358,9 +335,7 @@ async (arg) => {
 # tolerated too). The window's own focus (document.hasFocus()) is deliberately
 # not read: a browser window that is merely behind another one still types
 # fine, so it must never gate a send.
-JS_COMPOSER_STATE = r"""
-(arg) => {
-  const S = arg.sel;
+JS_COMPOSER_STATE = _script(r"""
   const el = document.querySelector(S.composer);
   if (!el) return JSON.stringify({ text: '', focused: false });
   const active = document.activeElement;
@@ -368,8 +343,7 @@ JS_COMPOSER_STATE = r"""
     text: String(el.innerText || '').replace(/[​-‍﻿]/g, ''),
     focused: Boolean(active && (active === el || el.contains(active))),
   });
-}
-"""
+""")
 
 # Is the attached tab still a usable chat page?
 #
@@ -393,9 +367,7 @@ JS_COMPOSER_STATE = r"""
 # screen has not been seen yet. A logout it does not recognise still stops the
 # channel -- no roster and no composer reads as `chat_not_rendered` -- it is
 # just named less precisely. So is an inbox with no conversations at all.
-JS_DETECT_STATE = r"""
-(arg) => {
-  const S = arg.sel;
+JS_DETECT_STATE = _script(r"""
   const visible = (el) => {
     if (!el) return false;
     const rect = el.getBoundingClientRect();
@@ -421,5 +393,4 @@ JS_DETECT_STATE = r"""
     chat_ready: chatReady,
     ready_state: document.readyState,
   });
-}
-"""
+""")
