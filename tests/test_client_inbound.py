@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+import douyin4u.marks as marks_module
 from douyin4u import Douyin
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
 from douyin4u.marks import InboundMarks
@@ -85,6 +86,31 @@ def test_a_handed_out_message_carries_its_ids_its_fan_and_its_time(client):
 
     assert (msg.id, msg.seq, msg.type, msg.content) == ("sid61", 61, "text", "在吗")
     assert (msg.peer, msg.is_self, msg.created_at_ms) == ("fan1", False, 1789653186726)
+
+
+@pytest.mark.xfail(strict=True, reason="S11: a failed marks save is logged and the position moves anyway")
+def test_a_position_that_cannot_be_saved_stays_and_its_message_is_handed_out_once(client, tmp_path, monkeypatch):
+    """F05: a failed save was logged and ignored, so the position ran ahead of
+    anything durable and a restart replayed the message. Now the position
+    stays until it is saved; meanwhile the message is offered again, and
+    still reaches get_msg once."""
+    path = str(tmp_path / "inbound_marks.json")
+    client._marks.path = path
+    client._marks.advance("fan1", tracked(60))
+    client._page = FakePage(panel=panel(msg_rows(60), msg_rows(61, "新消息")))
+
+    def disk_full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(marks_module.os, "replace", disk_full)
+    drain(client)
+    drain(client)
+
+    assert client._marks.seq("fan1") == 60 and InboundMarks(path).seq("fan1") == 60
+    monkeypatch.undo()
+    drain(client)
+
+    assert client._marks.seq("fan1") == 61 and InboundMarks(path).seq("fan1") == 61
+    assert [m.content for m in drained(client)] == ["新消息"]
 
 
 def test_the_2026_09_17_empty_read_replay_cannot_happen(client):
