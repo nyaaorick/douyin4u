@@ -44,6 +44,9 @@ from douyin4u.service.store import Store
 logger = logging.getLogger(__name__)
 
 ACCOUNT_ID = "default"
+# How long a stop waits for requests still open (a long poll can hold one for
+# 60 s) before the lifespan stops the service: compose gives 30 s in all.
+GRACEFUL_SHUTDOWN_S = 3
 FAKE_PAGE_BANNER = "FAKE PAGE MODE: no real Douyin account is attached."
 READ_ONLY = mcp_types.ToolAnnotations(read_only_hint=True, open_world_hint=False)
 JOB_CREATING = mcp_types.ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
@@ -389,9 +392,13 @@ def create_app(service: Service, extra_routes=(), *, manage_lifecycle: bool = Tr
 
 
 def serve(service: Service) -> None:  # pragma: no cover - runs until stopped
+    """Until SIGTERM or SIGINT: uvicorn stops taking requests, waits
+    ``GRACEFUL_SHUTDOWN_S`` for open ones, then the lifespan stops the
+    service (the executor, then the page side and the Chrome it started)."""
     import uvicorn
 
-    uvicorn.run(create_app(service), host=service.settings.host, port=service.settings.port, log_level="info")
+    uvicorn.run(create_app(service), host=service.settings.host, port=service.settings.port, log_level="info",
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S)
 
 
 __all__ = ["ACCOUNT_ID", "FAKE_PAGE_BANNER", "Service", "create_app", "instructions", "serve"]

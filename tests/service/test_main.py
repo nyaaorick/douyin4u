@@ -254,7 +254,10 @@ def test_sigterm_stops_chrome_and_exits_within_composes_grace(env, tmp_path):
         proc.send_signal(signal.SIGTERM)
         code = proc.wait(30)
 
-        assert code == 0 and time.monotonic() - began < 30
+        # uvicorn ends a stop it was asked by SIGTERM by raising the signal
+        # again once the lifespan is done: a clean exit, or death by that
+        # signal, both after the service stopped.
+        assert code in (0, -signal.SIGTERM) and time.monotonic() - began < 30, code
         assert (profile / "signals").read_text().split() == ["SIGTERM"]
         assert not [name for name in names if "TOKEN" in name.upper()]
     finally:

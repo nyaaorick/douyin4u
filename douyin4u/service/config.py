@@ -8,6 +8,11 @@ never runs without one) and the data directory (it holds every fan's
 position, and a relative or guessed path would lose them on the next start
 from another directory). A send cap that is unset is not an error: it means
 no send is allowed, which the send path reports.
+
+``page_options`` reads the page side's: the image's browser, its flags file,
+the profile and the debug port (docker/Dockerfile), and the creator's active
+hours. None has a default: the library starts no browser it was not named,
+and attaches to no port it was not given.
 """
 
 import os
@@ -15,12 +20,18 @@ from dataclasses import dataclass
 from typing import Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
-from douyin4u.browser import CHAT_URL, valid_chat_url
+from douyin4u.browser import CHAT_URL, flags_problem, profile_lock_problem, resolve_browser_path, valid_chat_url
+from douyin4u.humanize import parse_daily_window
 
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
 DEFAULT_ALLOWED_ORIGINS = ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*")
 # Douyin's real chat page lives on this host; a chat URL on any other is fake-page mode.
 DOUYIN_HOST = "www.douyin.com"
+# Chrome's debug port is bound to loopback, inside the container.
+CDP_HOST = "127.0.0.1"
+# The default debug port: a page can probe for it, and it is where any Chrome
+# started with a debug port listens, a developer's own browser among them.
+REFUSED_CDP_PORTS = (9222,)
 
 
 class ConfigError(ValueError):
@@ -89,6 +100,54 @@ def _int(env: Mapping[str, str], name: str, default=None, minimum: int = 0):
 def _list(env: Mapping[str, str], name: str, default: Tuple[str, ...]) -> Tuple[str, ...]:
     raw = (env.get(name) or "").strip()
     return tuple(p.strip() for p in raw.split(",") if p.strip()) if raw else default
+
+
+def _flags(env: Mapping[str, str]) -> Tuple[str, ...]:
+    """The flags file's flags, one per line; blank lines and ``#`` comments
+    dropped. Unset: no flags."""
+    path = (env.get("DOUYIN4U_CHROME_FLAGS_FILE") or "").strip()
+    if not path:
+        return ()
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = [line.strip() for line in f]
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"DOUYIN4U_CHROME_FLAGS_FILE {path!r} cannot be read: {e}") from None
+    flags = tuple(line for line in lines if line and not line.startswith("#"))
+    problem = flags_problem(flags)
+    if problem:
+        raise ConfigError(f"DOUYIN4U_CHROME_FLAGS_FILE {path!r}: {problem}")
+    return flags
+
+
+def page_options(env: Mapping[str, str] = None) -> dict:
+    """The page side's settings: ``douyin4u.Douyin``'s keyword arguments,
+    ``cdp_url`` included. Refuses what the client would only refuse later,
+    when its browser is launched: an executable that is not one, a flag the
+    launcher forbids, a profile another live Chrome holds."""
+    env = os.environ if env is None else env
+    chrome = (env.get("DOUYIN4U_CHROME") or "").strip()
+    if not resolve_browser_path(chrome):
+        raise ConfigError(f"DOUYIN4U_CHROME must name the browser's executable file, got {chrome!r}")
+    flags = _flags(env)
+    profile = (env.get("DOUYIN4U_PROFILE_DIR") or "").strip()
+    if not profile or not os.path.isabs(profile):
+        raise ConfigError("DOUYIN4U_PROFILE_DIR must be set to an absolute path: the logged-in session lives there")
+    locked = profile_lock_problem(profile)
+    if locked:
+        raise ConfigError(f"DOUYIN4U_PROFILE_DIR: {locked}")
+    port = _int(env, "DOUYIN4U_CDP_PORT", minimum=1)
+    if port is None or port > 65535:
+        raise ConfigError(f"DOUYIN4U_CDP_PORT must be Chrome's debug port, 1-65535, got {env.get('DOUYIN4U_CDP_PORT')!r}")
+    if port in REFUSED_CDP_PORTS:
+        raise ConfigError(f"DOUYIN4U_CDP_PORT must not be {port}: a page can probe the default debug port")
+    hours = (env.get("DOUYIN4U_ACTIVE_HOURS") or "").strip() or None
+    try:
+        parse_daily_window(hours)
+    except ValueError as e:
+        raise ConfigError(f"DOUYIN4U_ACTIVE_HOURS: {e}") from None
+    return {"cdp_url": f"http://{CDP_HOST}:{port}", "launch_browser": True, "browser_path": chrome,
+            "browser_flags": flags, "profile_dir": profile, "active_hours": hours}
 
 
 def load_settings(env: Mapping[str, str] = None) -> Settings:
