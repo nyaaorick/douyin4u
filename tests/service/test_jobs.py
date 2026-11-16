@@ -32,7 +32,7 @@ from douyin4u.service.app import Service, ToolCtx, create_app  # noqa: E402
 from douyin4u.service.clock import now_ms  # noqa: E402
 from douyin4u.service.config import Settings  # noqa: E402
 from douyin4u.service.errors import ServiceError  # noqa: E402
-from douyin4u.service.port import PageMessage, RosterRow, SentLine  # noqa: E402
+from douyin4u.service.port import PageImage, PageMessage, RosterRow, SentLine  # noqa: E402
 from douyin4u.service.tools import (CancelJobInput, GetJobInput, SendTextInput, cancel_job,  # noqa: E402
                                     get_job, send_text)
 from fake_channel import FakeChannel, lines_outcome  # noqa: E402
@@ -595,6 +595,21 @@ def test_origin_api_by_server_id_when_the_send_saw_it(service, channel):
     # Different text on the page (an emoji rendered away): the id still ties it.
     service.sink.on_messages(FAN, [own("srv-9", "收到!!")], position=1)
     assert service.store.messages_after(0, limit=5)[0]["origin"] == "api"
+
+
+def test_an_image_line_reported_with_no_job_handed_over_is_an_image_ledger_line(service):
+    """The page thread reports an image it put on the page as an image, not
+    as text: even with no job of the service's to name it (one it gave up as
+    interrupted, then the page thread went on), the account's own image that
+    comes back is the API's, and a text line reading "image" is not."""
+    service.sink.on_line_sent(SentLine(FAN, 0, "", image=True))
+    service.sink.on_line_sent(SentLine(FAN, 0, "image"))
+    picture = PageMessage(server_id="img-own", seq=1, is_self=True, type="image", raw_type=27,
+                          image=PageImage(skey="00" * 32, urls={}), created_at_ms=now_ms())
+    service.sink.on_messages(FAN, [picture, own("txt-own", "image", seq=2)], position=2)
+    assert [m["origin"] for m in service.store.messages_after(0, limit=5)] == ["api", "api"]
+    lines = sorted(r["norm_text"] for r in service.store._rows("SELECT norm_text FROM sent_lines"))
+    assert lines == ["[image]", "image"]
 
 
 def test_origin_other_device_when_no_line_matches(service):
