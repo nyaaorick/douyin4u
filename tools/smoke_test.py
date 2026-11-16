@@ -46,7 +46,7 @@ from urllib.parse import urlparse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from douyin4u.browser import CHAT_URL, DEFAULT_CDP_URL  # noqa: E402
-from douyin4u.client import _on_chat_page  # noqa: E402
+from douyin4u.browser import on_chat_page as _on_chat_page  # noqa: E402
 from douyin4u.page.chat_page import ChatPage  # noqa: E402
 from douyin4u.page.health import selector_health  # noqa: E402
 from douyin4u.page.scripts import JS_DETECT_STATE, JS_READ_PANEL, JS_READ_ROSTER, script_arg  # noqa: E402

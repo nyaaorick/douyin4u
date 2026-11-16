@@ -9,12 +9,9 @@ that moves breaks them silently; loading each one catches that.
 import importlib.util
 import pathlib
 
-import pytest
-
 TOOLS = pathlib.Path(__file__).resolve().parent.parent / "tools"
 
 
-@pytest.mark.xfail(strict=True, reason="supervisor.py took _on_chat_page out of client.py")
 def test_the_smoke_test_loads():
     spec = importlib.util.spec_from_file_location("douyin4u_smoke_test", TOOLS / "smoke_test.py")
     module = importlib.util.module_from_spec(spec)
