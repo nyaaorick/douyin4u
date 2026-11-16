@@ -365,15 +365,6 @@ class Douyin(InboundScanMixin):
     def is_running(self) -> bool:
         return self._running
 
-    def is_login(self) -> bool:
-        """Not known to be logged out. ``wcferry``'s question, answered from
-        the page: a tab on the wrong page may well still hold a session."""
-        return self._running and self._page_state not in (None, PAGE_LOGGED_OUT)
-
-    def is_ready(self) -> bool:
-        """Is the chat page up, logged in and rendered -- will a send be tried?"""
-        return self._running and self._page_state == PAGE_READY
-
     def get_status(self) -> dict:
         """A live-health snapshot: ``running``, ``page_state``, ``page_detail``.
 
@@ -392,13 +383,6 @@ class Douyin(InboundScanMixin):
     def enable_receiving_msg(self) -> bool:
         self._receiving = True
         return True
-
-    def disable_recv_msg(self) -> int:
-        self._receiving = False
-        return 0
-
-    def is_receiving_msg(self) -> bool:
-        return self._receiving
 
     def get_msg(self, block: bool = True) -> "DyMsg":
         """The next new message. Raises ``queue.Empty`` after a second of

@@ -171,15 +171,6 @@ def test_status_names_the_state_and_where_the_tab_went(client):
 
     assert status["page_state"] == "wrong_page"
     assert "/user/self" in status["page_detail"]
-    assert client.is_ready() is False
-    assert client.is_login() is True  # a wandered tab may well still be logged in
-
-
-def test_a_logged_out_page_is_not_logged_in(client):
-    client._running = True
-    client._note_page_state("logged_out")
-
-    assert client.is_login() is False
 
 
 def test_a_client_pointed_at_another_chat_url_reads_that_page_as_the_chat_page(client):

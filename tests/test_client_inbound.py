@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from douyin4u import Douyin
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
 from douyin4u.tracker import InboundMarks
 from fakes import FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
@@ -419,12 +420,13 @@ def test_every_scan_publishes_the_one_to_one_roster_as_contacts(client):
     assert client.roster_version == before + 1
 
 
-def test_a_client_that_is_not_receiving_never_scans(client):
-    """As with Wcf: nobody reading means no mark may move past a message."""
-    client.disable_recv_msg()
-    client._scan_inbound = lambda: pytest.fail("must not scan while not receiving")
+def test_a_client_that_is_not_receiving_never_scans():
+    """Nobody reading means no mark may move past a message."""
+    dy = Douyin()  # receiving never enabled
+    dy._page = FakePage()
+    dy._scan_inbound = lambda: pytest.fail("must not scan while not receiving")
 
-    client._tick()
+    dy._tick()
 
 
 # --------------------------------------------------------- candidate picking
