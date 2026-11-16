@@ -182,7 +182,7 @@ class FakeSendPage(FakePage):
     def press_key(self, key):
         if key == "Backspace":
             self.composer = ""
-        elif key == "Control+A":
+        elif key == "ControlOrMeta+A":
             pass
         elif key == "Enter":
             if self.enter_behaviour == "keep":

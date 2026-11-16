@@ -484,7 +484,9 @@ def clear_composer(chat):
         # that cannot be read would be blind.
         if not (state.ok and state.value.get("text")):
             return
-        chat.press("Control+A")
+        # Playwright's ControlOrMeta is Meta on macOS and Control elsewhere:
+        # Control+A on macOS only moves the caret to the line's start.
+        chat.press("ControlOrMeta+A")
         chat.press("Backspace")
     except Exception as e:
         logger.warning(f"[Douyin4u] could not clear the composer: {e}")

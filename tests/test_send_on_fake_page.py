@@ -30,7 +30,6 @@ def _composer(page):
     return json.loads(page.evaluate("() => window.__fake.state()"))["composer"]
 
 
-@pytest.mark.xfail(strict=True, reason="red: Control+A is not select-all on macOS")
 def test_clearing_the_composer_empties_it_whatever_the_platform(chat, fake_page):
     """Control+A selects all on Linux and Windows; on macOS it moves the caret
     to the start of the line, and the Backspace after it deletes nothing."""
