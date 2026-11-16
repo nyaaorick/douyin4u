@@ -313,10 +313,10 @@ class Douyin(InboundScanMixin):
         self._wrong_page_since = 0.0
         self._return_blocked_until = 0.0
 
-        # Per-fan progress: the last message handed out (by server-assigned
-        # sequence) and the roster preview it was handed out at -- the whole
-        # dedup mechanism, see ingest.py and marks.py. Memory-only unless the host names a
-        # file, so a client built in a test never touches real data.
+        # Per-fan progress for the default sink: the last message handed out,
+        # by server-assigned sequence -- the whole dedup mechanism, see
+        # ingest.py and marks.py. Memory-only unless the host names a file,
+        # so a client built in a test never touches real data.
         self._marks = InboundMarks(marks_path)
         # sec_uid -> time before which _scan_inbound will not click that
         # conversation open again (see inbound._REOPEN_COOLDOWN_SECONDS).

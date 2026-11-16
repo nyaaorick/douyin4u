@@ -31,12 +31,10 @@ def test_marks_survive_a_restart(tmp_path):
     path = str(tmp_path / "douyin" / "inbound_marks.json")
     marks = InboundMarks(path)
     marks.advance("fan1", _message(79))
-    marks.set_preview("fan1", ("在吗", False))
 
     reloaded = InboundMarks(path)
 
     assert reloaded.seq("fan1") == 79
-    assert reloaded.preview("fan1") == ("在吗", False)
 
 
 def test_memory_only_marks_never_write(tmp_path, monkeypatch):
@@ -89,14 +87,3 @@ def test_a_mark_whose_message_is_not_on_screen_is_left_alone():
 
     assert marks.rebase_if_renumbered("fan1", [_message(80)]) is False
     assert marks.seq("fan1") == 79
-
-
-def test_a_preview_write_that_changes_nothing_does_not_touch_the_disk(tmp_path):
-    path = tmp_path / "inbound_marks.json"
-    marks = InboundMarks(str(path))
-    marks.set_preview("fan1", ("hi", False))
-    before = path.stat().st_mtime_ns
-
-    marks.set_preview("fan1", ("hi", False))
-
-    assert path.stat().st_mtime_ns == before

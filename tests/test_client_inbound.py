@@ -373,14 +373,13 @@ def test_a_panel_at_its_newest_message_is_never_scrolled(client):
 
 
 # --------------------------------------------------------------- inbound scan
-def test_scan_drains_the_open_conversation_and_remembers_its_preview(client):
-    roster = [row("fan1", index=0, is_active=True, preview_text="hi", is_from_me=False)]
+def test_scan_drains_the_open_conversation(client):
+    roster = [row("fan1", index=0, is_active=True, last_seq="60")]
     client._page = FakePage(roster=roster, panel=panel(msg_rows(60, "hi")))
 
     client._scan_inbound()
 
     assert client._marks.seq("fan1") == 60
-    assert client._marks.preview("fan1") == ("hi", False)
 
 
 def test_a_conversation_whose_click_failed_is_not_clicked_again_right_away(client):
@@ -411,8 +410,8 @@ def test_the_scan_never_clicks_a_conversation_open_on_a_page_that_is_not_ready(c
 
 
 def test_a_failed_click_does_not_use_up_the_change(client):
-    """The preview is remembered only after the conversation was actually
-    read. Remembering it before the click meant a failed click consumed the
+    """Only a message handed out moves the position. Remembering where the
+    conversation stood before the click meant a failed click consumed the
     change and the message was never looked at again."""
     roster = [row("fan1", index=0, preview_text="hi", is_from_me=False)]
     client._page = FakePage(roster=roster)
@@ -473,71 +472,53 @@ def test_pick_candidate_returns_a_fan_never_handled(client):
     assert client._pick_candidate(roster, skip_sec_uid=None) is not None
 
 
-def test_pick_candidate_ignores_a_fan_whose_preview_was_already_handled(client):
-    client._marks.set_preview("fan1", ("hi", False))
-    roster = [row("fan1", preview_text="hi", is_from_me=False)]
+def test_pick_candidate_ignores_a_fan_whose_newest_message_is_at_its_position(client):
+    client._marks.advance("fan1", tracked(60))
+    roster = [row("fan1", preview_text="hi", is_from_me=False, last_seq="60")]
 
     assert client._pick_candidate(roster, skip_sec_uid=None) is None
 
 
 def test_the_same_message_twice_is_still_seen_as_a_change(client):
-    """The hole this replaces: identity by preview TEXT. A fan who sends "在"
-    twice, or an operator who types the same reply again, left the preview
-    identical, so the conversation was never opened again and the second
-    message was not late -- it was never read at all."""
-    client._marks.set_preview("fan1", ("在", False), 1_700_000_000_000)
-    roster = [row("fan1", preview_text="在", is_from_me=False, created_time_ms=1_700_000_005_000)]
+    """The hole one cursor closes: identity by preview TEXT. A fan who sends
+    "在" twice, or an operator who types the same reply again, left the
+    preview identical, so the conversation was never opened again and the
+    second message was not late -- it was never read at all. The roster's
+    number for the newest message moves on every one."""
+    client._marks.advance("fan1", tracked(60))
+    roster = [row("fan1", preview_text="在", is_from_me=False, last_seq="61")]
 
     assert client._pick_candidate(roster, skip_sec_uid=None) is not None
 
 
-def test_a_conversation_that_has_not_moved_is_left_alone(client):
-    client._marks.set_preview("fan1", ("在", False), 1_700_000_000_000)
-    roster = [row("fan1", preview_text="在", is_from_me=False, created_time_ms=1_700_000_000_000)]
+def test_a_row_whose_newest_message_number_cannot_be_read_is_not_clicked(client):
+    """A click is not made on a guess; a fan never stored still is read."""
+    client._marks.advance("fan1", tracked(60))
 
-    assert client._pick_candidate(roster, skip_sec_uid=None) is None
-
-
-def test_a_page_that_reports_no_timestamp_falls_back_to_the_preview(client):
-    """A front-end change that drops createdTime must degrade to the old
-    behaviour, never to opening nothing ever again."""
-    client._marks.set_preview("fan1", ("在", False), 1_700_000_000_000)
-
-    unchanged = [row("fan1", preview_text="在", is_from_me=False, created_time_ms=None)]
-    changed = [row("fan1", preview_text="在吗", is_from_me=False, created_time_ms=None)]
-
-    assert client._pick_candidate(unchanged, skip_sec_uid=None) is None
-    assert client._pick_candidate(changed, skip_sec_uid=None) is not None
+    assert client._pick_candidate([row("fan1", last_seq="")], skip_sec_uid=None) is None
+    assert client._pick_candidate([row("fan2", last_seq="")], skip_sec_uid=None) is not None
 
 
-def test_a_mark_written_before_timestamps_existed_still_compares_on_preview(client):
-    """Upgrade path: the marks file on disk has previews but no activity."""
-    client._marks.set_preview("fan1", ("在", False))  # no activity recorded
-
-    same = [row("fan1", preview_text="在", is_from_me=False, created_time_ms=1_700_000_000_000)]
-    assert client._pick_candidate(same, skip_sec_uid=None) is None
-
-
-def test_the_drained_timestamp_is_remembered_so_it_is_not_reopened(client):
+def test_a_drained_conversation_is_not_reopened(client):
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(panel=panel(msg_rows(61, "在")))
-    roster = [row("fan1", index=0, is_active=True, preview_text="在", created_time_ms=1_700_000_005_000)]
+    roster = [row("fan1", index=0, is_active=True, last_seq="61")]
 
-    client._drain_and_remember(roster[0], roster)
+    client._drain_open_panel("fan1", roster)
 
-    assert client._marks.activity("fan1") == 1_700_000_005_000
-
-
-def test_a_restart_does_not_reopen_a_fan_whose_preview_did_not_change(client, tmp_path):
-    """Previews are saved with the marks. Re-opening every fan on every
-    restart was one more chance to replay history each time (two fans were
-    replayed on five restarts in one morning)."""
-    path = str(tmp_path / "inbound_marks.json")
-    InboundMarks(path).set_preview("fan1", ("hi", False))
-    client._marks = InboundMarks(path)
-
-    roster = [row("fan1", preview_text="hi", is_from_me=False)]
     assert client._pick_candidate(roster, skip_sec_uid=None) is None
+
+
+def test_a_restart_does_not_reopen_a_fan_with_nothing_past_its_position(tmp_path):
+    """Positions are saved. Re-opening every fan on every restart was one
+    more chance to replay history each time (two fans were replayed on five
+    restarts in one morning)."""
+    path = str(tmp_path / "inbound_marks.json")
+    InboundMarks(path).advance("fan1", tracked(60))
+    dy = Douyin(marks_path=path)
+
+    roster = [row("fan1", last_seq="60")]
+    assert dy._pick_candidate(roster, skip_sec_uid=None) is None
 
 
 # -------------------------------------------------------- between-tick reads
@@ -547,9 +528,8 @@ def test_the_open_conversation_is_drained_as_soon_as_it_moves(client):
     tick. Measured 2026-09-18: 12s from a message appearing on the page to it
     reaching the console, most of it waiting for the tick."""
     client._marks.advance("fan1", tracked(60))
-    client._marks.set_preview("fan1", ("old", False), 1_700_000_000_000)
     client._page = FakePage(
-        roster=[row("fan1", index=0, is_active=True, preview_text="在吗", created_time_ms=1_700_000_005_000)],
+        roster=[row("fan1", index=0, is_active=True, last_seq="61")],
         panel=panel(msg_rows(61, "在吗")),
     )
 
@@ -563,8 +543,8 @@ def test_a_between_tick_read_never_opens_a_conversation(client):
     client._marks.advance("fan1", tracked(60))
     client._page = FakePage(
         roster=[
-            row("fan1", index=0, is_active=True, created_time_ms=1_700_000_005_000),
-            row("fan2", index=1, is_active=False, created_time_ms=1_700_000_009_000),
+            row("fan1", index=0, is_active=True, last_seq="61"),
+            row("fan2", index=1, is_active=False, last_seq="9"),
         ],
         panel=panel(msg_rows(61, "在吗")),
     )
@@ -574,32 +554,15 @@ def test_a_between_tick_read_never_opens_a_conversation(client):
 
 
 def test_a_quiet_conversation_costs_only_the_roster_read(client):
-    client._marks.advance("fan1", tracked(60))
-    client._marks.set_preview("fan1", ("在吗", False), 1_700_000_005_000)
+    client._marks.advance("fan1", tracked(61))
     client._page = FakePage(
-        roster=[row("fan1", index=0, is_active=True, preview_text="在吗", created_time_ms=1_700_000_005_000)],
+        roster=[row("fan1", index=0, is_active=True, last_seq="61")],
         panel=panel(msg_rows(61, "在吗")),
     )
 
     assert client.catch_up_open_conversation() is False
     # The panel is never serialized when the roster says nothing moved.
     assert not any("header_text" in js for js in client._page.evaluated)
-
-
-def test_a_between_tick_read_does_not_consume_the_tick_s_own_bookkeeping(client):
-    """It records nothing on purpose. A read that stopped early -- at a bubble
-    the server has not acknowledged, which carries no id -- would otherwise
-    mark the conversation as seen and skip that message for good."""
-    client._marks.advance("fan1", tracked(60))
-    client._marks.set_preview("fan1", ("old", False), 1_700_000_000_000)
-    client._page = FakePage(
-        roster=[row("fan1", index=0, is_active=True, created_time_ms=1_700_000_005_000)],
-        panel=panel(msg_rows(61, "在吗")),
-    )
-
-    client.catch_up_open_conversation()
-
-    assert client._marks.activity("fan1") == 1_700_000_000_000
 
 
 # ------------------------------------------------------------------ get_msg

@@ -27,16 +27,15 @@ _MARKS_VERSION = 1
 
 
 class InboundMarks:
-    """Per-fan progress: the last message handled, and the last roster preview.
+    """Per-fan progress: the last message handed out, by its sequence, and
+    that message's server id.
 
-    Owned by the channel's loop thread, like everything else that touches the
+    Owned by the client's page thread, like everything else that touches the
     page, so it takes no lock. ``path=None`` keeps it in memory only, which
-    is what every test (and a channel that has not started) uses -- nothing
-    then ever touches the operator's real file.
-
-    The preview rides along so a restart does not have to open every fan to
-    find out whether anything changed while it was down; only a fan whose
-    roster preview differs from the saved one is opened.
+    is what every test (and a client that has not started) uses -- nothing
+    then ever touches the operator's real file. A restart compares each
+    roster row's newest message number with the saved position, so only a fan
+    with something new is read.
     """
 
     def __init__(self, path: str = None):
@@ -49,17 +48,6 @@ class InboundMarks:
     def seq(self, sec_uid: str) -> Optional[int]:
         entry = self._fans.get(sec_uid)
         return entry["seq"] if entry else None
-
-    def preview(self, sec_uid: str):
-        entry = self._fans.get(sec_uid)
-        return entry.get("preview") if entry else None
-
-    def activity(self, sec_uid: str):
-        """The conversation's newest-message time, in epoch ms, as of the last
-        successful drain. None for a fan never drained, or for a marks file
-        written before this was recorded."""
-        entry = self._fans.get(sec_uid)
-        return entry.get("activity") if entry else None
 
     # ------------------------------------------------------------- writes
     def advance(self, sec_uid: str, message: PanelMessage) -> None:
@@ -104,29 +92,6 @@ class InboundMarks:
         self._save()
         return True
 
-    def set_preview(self, sec_uid: str, preview, activity=None) -> None:
-        """Record where this conversation stood at the last successful drain.
-
-        ``activity`` is its newest message's time in epoch ms, which is what
-        ``InboundScanMixin._changed`` compares on; the preview rides along as
-        the fallback for a page that stops reporting a timestamp.
-        """
-        preview = [str(preview[0] or ""), bool(preview[1])]
-        entry = self._fans.get(sec_uid)
-        if (entry is not None and entry.get("preview") == tuple(preview)
-                and entry.get("activity") == activity):
-            return
-        if entry is None:
-            # A preview alone, before any message has been handled, still
-            # has to be remembered -- without a mark, seq() stays None and
-            # the next open baselines as usual.
-            entry = {"seq": None, "server_id": ""}
-        updated = {**entry, "preview": tuple(preview)}
-        if activity is not None:
-            updated["activity"] = activity
-        self._fans = {**self._fans, sec_uid: updated}
-        self._save()
-
     # -------------------------------------------------------- persistence
     def _load(self) -> None:
         if not os.path.exists(self.path):
@@ -148,24 +113,15 @@ class InboundMarks:
             seq = parse_seq(entry.get("seq")) if entry.get("seq") is not None else None
             if entry.get("seq") is not None and seq is None:
                 continue
-            preview = entry.get("preview")
-            activity = entry.get("activity")
-            fans[sec_uid] = {
-                "seq": seq,
-                "server_id": str(entry.get("server_id") or ""),
-                **({"preview": (str(preview[0]), bool(preview[1]))}
-                   if isinstance(preview, list) and len(preview) == 2 else {}),
-                # Absent in a file written before timestamps were recorded;
-                # the fan is simply compared on its preview until the next
-                # drain writes one.
-                **({"activity": activity} if isinstance(activity, int) else {}),
-            }
+            # A file written before the one cursor also has "preview" and
+            # "activity"; neither is read any more.
+            fans[sec_uid] = {"seq": seq, "server_id": str(entry.get("server_id") or "")}
         self._fans = fans
         logger.info(f"[DouyinInbound] loaded marks for {len(fans)} fans")
 
     def _save(self) -> None:
-        """Best effort, for what only steers reading (a preview, a rebase):
-        a failure is logged. A position goes through ``_write`` itself."""
+        """Best effort, for a rebase, which never observed live: a failure is
+        logged. A position the page thread moves goes through ``_write``."""
         try:
             self._write(self._fans)
         except Exception as e:
@@ -181,13 +137,7 @@ class InboundMarks:
         tmp_path = None
         try:
             os.makedirs(directory, exist_ok=True)
-            payload = {
-                "version": _MARKS_VERSION,
-                "fans": {
-                    sec_uid: {**entry, **({"preview": list(entry["preview"])} if "preview" in entry else {})}
-                    for sec_uid, entry in fans.items()
-                },
-            }
+            payload = {"version": _MARKS_VERSION, "fans": fans}
             fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".inbound_marks-", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)

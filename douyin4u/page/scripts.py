@@ -117,10 +117,11 @@ def _script(body: str, is_async: bool = False) -> str:
 # future refactor does not silently break this). `index` is the row's position
 # among every match, which is what the channel's click targets with nth().
 #
-# `created_time_ms` is the newest message's time -- what tells "this fan said
+# `last_seq` is the newest message's number -- what tells "this fan said
 # something" from "this fan said the same thing again", which the preview text
-# alone cannot (see inbound.InboundScanMixin._changed). `type` 1 is a one-to-one chat;
-# anything else is treated as a group and never opened (fail closed).
+# alone cannot (see inbound.InboundScanMixin._changed); `created_time_ms` is its
+# time. `type` 1 is a one-to-one chat; anything else is treated as a group and
+# never opened (fail closed).
 JS_READ_ROSTER = _script(r"""
   const results = [];
   let found = 0;

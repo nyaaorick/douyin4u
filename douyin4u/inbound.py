@@ -14,10 +14,11 @@ the order of operations around it:
 
 1. The conversation already open is drained every tick, and read again
    between ticks the moment it moves (``catch_up_open_conversation``).
-2. At most one other conversation is opened per tick: one whose last-message
-   time (or, failing that, preview) differs from where it stood when last
-   drained. That is saved with the fan's mark, so a restart does not re-open
-   every fan -- each re-open used to be one more chance to replay history.
+2. At most one other conversation is opened per tick: one whose newest
+   message, by the roster's own number for it, is past the fan's position.
+   That is the one cursor there is: a position kept across a restart, so a
+   restart does not re-open every fan -- each re-open used to be one more
+   chance to replay history.
 3. The messages past the fan's position become ``DyMsg``s, handed to the
    sink in one call that also moves the position (``ingest.Sink``). Both
    directions: the account's own messages are handed out too, flagged
@@ -37,7 +38,7 @@ import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
-from douyin4u.ingest import messages_after, panel_is_behind, read_panel_messages
+from douyin4u.ingest import messages_after, panel_is_behind, parse_seq, read_panel_messages
 from douyin4u.marks import QueueSink
 
 logger = logging.getLogger(__name__)
@@ -64,21 +65,6 @@ _BASELINE_RECHECK_MS = 800
 # clicked. Live it took about a second (2026-10-07); past this the note is
 # handed out without text rather than holding up every message behind it.
 _VOICE_TEXT_WAIT_SECONDS = 10.0
-
-
-def _preview_of(row: dict) -> tuple:
-    return (row.get("preview_text") or "", bool(row.get("is_from_me")))
-
-
-def _activity_of(row: dict):
-    """When this conversation's newest message arrived, in epoch ms, or None.
-
-    Read from the conversation's own ``createdTime`` (see JS_READ_ROSTER).
-    None means the page did not give one, and the caller falls back to
-    comparing preview text rather than treating the conversation as quiet.
-    """
-    value = row.get("created_time_ms")
-    return value if isinstance(value, int) and value > 0 else None
 
 
 def _active_row(roster: list):
@@ -112,7 +98,7 @@ class InboundScanMixin:
 
         active = _active_row(roster)
         if active is not None:
-            self._drain_and_remember(active, roster)
+            self._drain_open_panel(active["sec_uid"], roster)
 
         # At most one other conversation opened per tick -- a real click,
         # kept rare so this behaves like a person checking their inbox rather
@@ -131,17 +117,7 @@ class InboundScanMixin:
             return
         self._reopen_after[candidate["sec_uid"]] = time.time() + _REOPEN_COOLDOWN_SECONDS
         if self._open_conversation(candidate["index"], candidate["sec_uid"]):
-            self._drain_and_remember(candidate, roster)
-
-    def _drain_and_remember(self, row: dict, roster: list):
-        """Drain *row*'s open panel; remember where it stood only once that worked.
-
-        Remembering it any earlier -- before the click, as this once did --
-        let a failed click or an unreadable panel consume the change, and the
-        new message was never looked at again.
-        """
-        if self._drain_open_panel(row["sec_uid"], roster):
-            self._marks.set_preview(row["sec_uid"], _preview_of(row), _activity_of(row))
+            self._drain_open_panel(candidate["sec_uid"], roster)
 
     def _pick_candidate(self, roster: list, skip_sec_uid) -> dict:
         """Which not-currently-open conversation is worth a real click this
@@ -163,28 +139,23 @@ class InboundScanMixin:
         return None
 
     def _changed(self, sec_uid: str, row: dict) -> bool:
-        """Has anything happened here since it was last drained?
+        """Is there a message here past the fan's position?
 
-        The signal is the conversation's own last-message timestamp, not its
-        preview text. Text cannot answer the question: a fan who sends "在"
-        twice, or an operator who types the same reply again, leaves the
-        preview identical, and the conversation was then never opened again --
-        the message was not late, it was never read at all. The timestamp
-        moves on every message (verified live 2026-09-18).
-
-        Falls back to the text comparison when the page gives no timestamp,
-        so a front-end change that drops ``createdTime`` degrades to the
-        previous behaviour instead of to never opening anything.
+        One cursor: the roster's own number for the conversation's newest
+        message (``last_seq``, Douyin's ``indexInConversationV2``) against the
+        position the sink keeps. A number, not the preview text or the
+        message time: a fan who sends "在" twice leaves the preview the same,
+        and the conversation was then never opened again -- the message was
+        not late, it was never read at all. A fan never stored has changed by
+        definition. A row whose number cannot be read is not taken as a
+        change: opening a conversation is a click, and that is not made on a
+        guess (the open one is read every tick regardless).
         """
-        activity = _activity_of(row)
-        if activity is None:
-            return self._marks.preview(sec_uid) != _preview_of(row)
-        last = self._marks.activity(sec_uid)
-        if last is None:
-            # Never drained, or a mark written before timestamps were read:
-            # one open settles it and records the timestamp from then on.
-            return self._marks.preview(sec_uid) != _preview_of(row)
-        return activity > last
+        position = self._sink.position(sec_uid)
+        if position is None:
+            return True
+        newest = parse_seq(row.get("last_seq")) if row.get("last_seq") not in (None, "") else None
+        return newest is not None and newest > position
 
     # ------------------------------------------------------- between ticks
     def catch_up_open_conversation(self) -> bool:
@@ -198,11 +169,10 @@ class InboundScanMixin:
         2026-09-18, a message sat 12s between appearing on the page and
         reaching the host, most of it simply waiting for the next tick.
 
-        Opens nothing, and deliberately records nothing: the tick's own scan
-        owns the per-fan preview/activity bookkeeping. Writing it here would
-        let a read that stopped early -- at a bubble the server has not
-        acknowledged yet, which has no id to dedupe on -- mark the
-        conversation as seen and skip the message for good.
+        Opens nothing and records nothing but the position, which moves only
+        past messages handed out: a read that stopped early -- at a bubble the
+        server has not acknowledged yet -- leaves the conversation changed,
+        and the next read takes up the rest.
         """
         read = self._chat.read_roster()
         if not read.ok or not read.value.rows:
