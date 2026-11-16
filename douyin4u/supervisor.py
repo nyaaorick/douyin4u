@@ -14,6 +14,15 @@ A Chrome this client starts is its child (``browser.ChromeProcess``): it
 knows the pid, keeps the stderr, reads the exit code, and stops it when the
 client is stopped. A browser that already answered on the debug port is
 someone else's: attached to, never started or stopped.
+
+Repair is the owner's rule (Q5, 2026-11-16; contract, douyin_account_status,
+Repair), and no more: when the chat tab or the connection is lost, re-attach
+over CDP and find the chat tab again, or open one. Each attempt is one
+``_repair_step`` on the page thread, the waits between them grow, and once
+they are spent the client reports itself lost and stops, for a person.
+Every action and its outcome reaches the page-state listeners as the state
+``starting`` (the contract's state while the service repairs) with what was
+done in ``detail``; a repair that worked is followed by the tab's own state.
 """
 
 import dataclasses
@@ -24,7 +33,9 @@ from urllib.parse import urlparse
 
 from douyin4u.browser import ChromeProcess, debug_port_answers, on_douyin_site
 from douyin4u.browser import on_chat_page as _on_chat_page
-from douyin4u.status import BrowserStatus
+from douyin4u.loop import _NAVIGATE_TIMEOUT_MS, _SPA_SETTLE_MS
+from douyin4u.page.chat_page import ChatPage
+from douyin4u.status import STATE_STARTING, BrowserStatus
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +45,13 @@ logger = logging.getLogger(__name__)
 # would only delay an honest "no tab is on the chat page".
 _LAUNCHED_TAB_WAIT_SECONDS = 20.0
 _TAB_POLL_SECONDS = 0.5
+
+# The waits after each failed repair step of one loss (and after each repair
+# that did not hold through a pass): about half a minute in all, then six
+# steps are spent and a person is needed. The owner's rule numbers none of
+# this; it only must end.
+_REPAIR_WAITS_MS = (1000, 2000, 4000, 8000, 16000)
+_REPAIR_STEPS = len(_REPAIR_WAITS_MS) + 1
 
 
 def _sync_playwright():
@@ -67,6 +85,11 @@ class BrowserSupervisor:
     def _init_supervision(self) -> None:
         """The supervisor's own fields; called by ``Douyin.__init__``."""
         self._supervision = Supervision()
+        # Repair steps taken since the last pass that held, and when the
+        # next may run (the client's clock).
+        self._repair_steps = 0
+        self._repair_due_ms = 0
+        self._lost_why = ""
         # The Chrome this client started, once it has; None for a browser it
         # found already running.
         self._chrome = None
@@ -191,6 +214,148 @@ class BrowserSupervisor:
         if chrome is not None:
             chrome.stop()
             self._publish_browser(process="stopped")
+
+    # ------------------------------------------------------------ repair
+    def _tab_lost(self) -> str:
+        """Why the tab or the browser is gone, or ``""`` while both are
+        there. Cheap: Playwright's own bookkeeping and a poll of the Chrome
+        this client started; nothing is asked of the page."""
+        chat = self._chat
+        if chat is None:
+            return "no tab is attached"
+        try:
+            if chat.closed:
+                return "the chat tab was closed"
+            browser = self._browser
+            if browser is not None and not browser.is_connected():
+                return "the connection to the browser dropped"
+        except Exception as e:
+            return f"the tab cannot be checked ({e})"
+        chrome = self._chrome
+        if chrome is not None and chrome.exit_code() is not None:
+            return chrome.exit_detail()
+        return ""
+
+    def _check_lost(self) -> bool:
+        """Is the tab or the browser lost (now, or still)? Notes a new loss."""
+        if self._supervision.lost:
+            return True
+        why = self._tab_lost()
+        if why:
+            self._note_lost(why)
+        return bool(why)
+
+    def _note_lost(self, why: str) -> None:
+        """The tab or the browser is gone: report it, and repair from now on."""
+        if self._supervision.lost:
+            return
+        self._open_sec_uid = ""
+        self._lost_why = why
+        self._publish(lost=True, repairing=True)
+        self._note_repair(f"lost: {why}; repairing")
+
+    def _note_repair(self, detail: str) -> None:
+        """A repair action or its outcome, told to the page-state listeners
+        (see the module docstring)."""
+        self._page_detail = detail
+        self._note_page_state(STATE_STARTING, event=True)
+
+    def _pass_held(self) -> None:
+        """A pass of the loop went by with the tab in hand: the last repair
+        held, and the next loss starts the count again."""
+        self._repair_steps = 0
+        self._repair_due_ms = 0
+
+    def _repair_step(self) -> int:
+        """One step of repairing a lost tab or browser. Returns how long to
+        wait before the next step: 0 once it worked or has given up."""
+        now = self._clock()
+        if now < self._repair_due_ms:
+            return self._repair_due_ms - now
+        if self._repair_steps >= _REPAIR_STEPS:
+            # Each step re-attached, and the tab was lost again before a
+            # pass went by: that is no repair either.
+            self._give_up(f"{self._lost_why}, again after each of {_REPAIR_STEPS} repairs")
+            return 0
+        self._repair_steps += 1
+        if not debug_port_answers(self.cdp_url):
+            self._publish_browser(debug_port_answers=False)
+            return self._retry_later(now, f"nothing answers on the debug port at {self.cdp_url}")
+        self._publish_browser(debug_port_answers=True)
+        error = self._reattach()
+        if error:
+            return self._retry_later(now, error)
+        # Held only once a pass goes by (_pass_held); lost again before
+        # that, the next step waits as after a failure.
+        self._repair_due_ms = now + self._repair_wait_ms()
+        self._publish(lost=False, repairing=False)
+        self._publish_browser(**self._process_facts())
+        logger.info("[Douyin4u] re-attached to the chat tab")
+        return 0
+
+    def _repair_wait_ms(self) -> int:
+        return _REPAIR_WAITS_MS[min(self._repair_steps, len(_REPAIR_WAITS_MS)) - 1]
+
+    def _retry_later(self, now: int, why: str) -> int:
+        if self._repair_steps >= _REPAIR_STEPS:
+            self._give_up(f"{why} (repair step {self._repair_steps} of {_REPAIR_STEPS})")
+            return 0
+        wait = self._repair_wait_ms()
+        self._repair_due_ms = now + wait
+        self._note_repair(f"{why}; trying again in {wait / 1000:g} s "
+                          f"(repair step {self._repair_steps} of {_REPAIR_STEPS})")
+        return wait
+
+    def _give_up(self, why: str) -> None:
+        """The repairs the service may make by itself are spent: report it
+        lost, stop, and wait for a person."""
+        self.last_error = f"{why}: the repairs the service may make by itself are spent; a person is needed"
+        logger.error(f"[Douyin4u] {self.last_error}")
+        self._publish(repairing=False)
+        self._note_repair(self.last_error)
+        self._running = False
+
+    def _reattach(self) -> str:
+        """Attach again where needed and find the chat tab, or open one:
+        ``""``, or why not."""
+        browser = self._browser
+        if browser is None or not browser.is_connected():
+            try:
+                if self._playwright is None:
+                    self._playwright = _sync_playwright().start()
+                self._browser = self._playwright.chromium.connect_over_cdp(self.cdp_url)
+            except Exception as e:
+                self._teardown()  # a fresh driver next time
+                return f"could not attach over CDP: {e}"
+            self._publish_browser(version=getattr(self._browser, "version", None))
+        page = self._first_douyin_page()
+        if page is None:
+            try:
+                page = self._open_chat_tab()
+            except Exception as e:
+                return f"could not open the chat page in a new tab: {e}"
+        self._page = page
+        return ""
+
+    def _open_chat_tab(self):
+        """A new tab on the chat page, in the browser's default context:
+        the profile's own, with its login. Never a new context, which would
+        be a fresh one with no cookies at all."""
+        contexts = self._browser.contexts
+        if not contexts:
+            raise RuntimeError("the browser has no default context to open a tab in")
+        page = contexts[0].new_page()
+        tab = ChatPage(page)
+        tab.goto(self.chat_url, _NAVIGATE_TIMEOUT_MS)
+        tab.wait(_SPA_SETTLE_MS)
+        logger.info("[Douyin4u] opened the chat page in a new tab")
+        return page
+
+    def _sleep_ms(self, ms: int) -> None:
+        """A wait with no page to wait on, in slices so a stop cuts it short."""
+        deadline = time.monotonic() + ms / 1000.0
+        while self._running and time.monotonic() < deadline:
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
     def _find_or_open_chat_page(self, settle_seconds: float = 0.0):
         """The tab on the chat page, else any Douyin tab.

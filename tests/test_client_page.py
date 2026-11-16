@@ -532,7 +532,8 @@ def driver(monkeypatch):
 
 
 def _chat_tab_browser():
-    return SimpleNamespace(contexts=[SimpleNamespace(pages=[SimpleNamespace(url=CHAT_URL, is_closed=lambda: False)])])
+    return SimpleNamespace(contexts=[SimpleNamespace(pages=[SimpleNamespace(url=CHAT_URL, is_closed=lambda: False)])],
+                           is_connected=lambda: True)
 
 
 def _attached(**kw):
@@ -616,19 +617,6 @@ def test_the_page_thread_ends_by_tearing_down_and_answering_queued_sends(driver)
     assert ended == ["answered"]
     assert fake.stopped == 1
     assert dy.is_running is False
-
-
-def test_a_tab_that_goes_away_stops_the_client_and_says_why(driver):
-    driver(browser=_chat_tab_browser())
-    dy = Douyin()
-    dy._tick = lambda: None
-    dy._idle = lambda ms: (_ for _ in ()).throw(RuntimeError("Target page, context or browser has been closed"))
-
-    dy.start()
-    dy._thread.join(2)
-
-    assert dy.is_running is False
-    assert "the attached tab is gone" in dy.last_error
 
 
 # --------------------------------------------------------------- port probe

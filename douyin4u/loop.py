@@ -25,6 +25,7 @@ from typing import Optional
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
 from douyin4u.ingest import newest_at_ms, read_panel_messages
+from douyin4u.status import STATE_STARTING
 from douyin4u.outbound import (
     REASON_PAGE_NOT_READY,
     REASON_WRONG_CONVERSATION,
@@ -112,21 +113,28 @@ class PageLoop:
         page is left strictly alone, checked on a slow cadence and nothing
         more: the one thing worse than an idle client is one that keeps
         clicking at a site which has just asked it to prove it is human.
+
+        A tab or browser that is gone is repaired, one bounded step at a time
+        (supervisor.py); a repair that gives up ends the loop.
         """
         while self._running:
+            if self._check_lost():
+                self._sleep_ms(self._repair_step())
+                continue
             try:
                 self._tick()
             except Exception as e:
                 logger.error(f"[Douyin4u] loop iteration failed: {e}")
                 logger.exception(e)
+            if self._check_lost():
+                continue
             try:
                 self._idle(self._next_tick_ms())
             except Exception as e:
-                # Recorded so a host's "not running" says why, instead of
-                # looking like nobody ever started it.
-                self.last_error = f"the attached tab is gone ({e}); reopen the chat page and start again"
-                logger.error(f"[Douyin4u] page unavailable, stopping: {e}")
-                self._running = False
+                # A wait fails only when the page is gone under it.
+                self._note_lost(f"the attached tab is gone ({e})")
+                continue
+            self._pass_held()
         self._fail_pending_sends()
         self._teardown()
 
@@ -433,17 +441,19 @@ class PageLoop:
             return PAGE_CHAT_NOT_RENDERED
         return PAGE_READY
 
-    def _note_page_state(self, state: str):
+    def _note_page_state(self, state: str, event: bool = False):
         """Record a classification of the tab: every one is the heartbeat
         (``status().checked_at_ms``); a change is also logged once, by its
-        name, and told to the page-state listeners.
+        name, and told to the page-state listeners. ``event``: a repair
+        action or its outcome (supervisor.py), told even when the state stays
+        ``starting``.
 
         A logout persists until a human fixes it, so logging it every tick
         would bury everything else in the log within minutes.
         """
         at_ms = self._clock()
         self._reading = (state, self._page_detail, at_ms)
-        if state == self._page_state:
+        if state == self._page_state and not event:
             return
         # Nothing about inbound tracking is reset here. Positions used to be,
         # every time the page left "ready" (even for one unreadable tick),
@@ -476,6 +486,8 @@ class PageLoop:
             )
         elif state == PAGE_LOADING:
             logger.info(f"{prefix} the chat page is still loading")
+        elif state == STATE_STARTING:
+            logger.warning(f"{prefix} {detail}")
         elif state == PAGE_CHAT_NOT_RENDERED:
             logger.warning(
                 f"{prefix} {detail} -- nothing is read or sent until it clears" if detail else

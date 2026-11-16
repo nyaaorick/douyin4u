@@ -19,8 +19,7 @@ that failed never comes back as an empty answer -- an empty roster, an empty
 unfocused composer -- that a caller could take for a fact about the page.
 What a failed read *means* (skip this tick, abort a line) stays with the
 caller; this module only reports it. Connecting over CDP and choosing the tab
-are not page calls and stay with the client until the browser supervisor
-takes them (plan step S20).
+are not page calls: they are the supervisor's (supervisor.py).
 """
 
 import json
@@ -76,6 +75,11 @@ class ChatPage:
     def url(self) -> str:
         """Where the tab is. Raises when the tab cannot be read at all."""
         return self.raw.url or ""
+
+    @property
+    def closed(self) -> bool:
+        """The tab is gone: closed, or its browser with it."""
+        return bool(self.raw.is_closed())
 
     def _run(self, script: str, **extra):
         return json.loads(self.raw.evaluate(script, script_arg(**extra)))

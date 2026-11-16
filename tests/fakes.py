@@ -80,6 +80,9 @@ class FakePage:
     def bring_to_front(self):
         self.brought_to_front += 1
 
+    def is_closed(self):
+        return False
+
     def wait_for_timeout(self, ms):
         self.waits.append(ms)
 

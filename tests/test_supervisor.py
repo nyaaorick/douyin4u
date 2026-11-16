@@ -346,7 +346,6 @@ def test_a_chrome_stopped_with_the_client_reads_stopped(exe, tmp_path, chromes, 
 
 
 # ------------------------------------------- re-attach and reopen (F10)
-@pytest.mark.xfail(strict=True, reason="F10: a closed tab ends the page thread for good")
 def test_a_chat_tab_closed_under_the_client_is_reopened_and_the_thread_goes_on(running):
     dy, fake, heard = running()
     context = fake.browsers[0].contexts[0]
@@ -358,7 +357,6 @@ def test_a_chat_tab_closed_under_the_client_is_reopened_and_the_thread_goes_on(r
     assert ("starting", ) == heard[-2][:1] and heard[-1] == ("ready", None)
 
 
-@pytest.mark.xfail(strict=True, reason="F10: nothing re-attaches after the CDP connection drops")
 def test_a_dropped_connection_to_the_browser_is_re_attached(running):
     first, second = FakeBrowser(Tab()), FakeBrowser(Tab())
     dy, fake, heard = running(first, second)
@@ -368,3 +366,121 @@ def test_a_dropped_connection_to_the_browser_is_re_attached(running):
     _until(lambda: fake.connects == 2 and dy._page is second.contexts[0].pages[0], what="a re-attach")
     _until(lambda: dy.status().state == "ready", what="the re-attached tab read ready")
     assert dy.is_running and second.contexts[0].opened == []  # its chat tab was found, none opened
+
+
+def _attached(monkeypatch, clock, browser=None, answers=lambda: True):
+    """A client mid-life on the test's thread: attached to *browser* (one
+    chat tab by default) through a FakeDriver, its loop not running."""
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: answers())
+    browser = browser or FakeBrowser(Tab())
+    dy = Douyin(CDP_URL, clock=clock)
+    dy._running = True
+    dy._playwright = FakeDriver(browser)
+    dy._browser = browser
+    dy._page = browser.contexts[0].pages[0]
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event))
+    return dy, heard
+
+
+def _repair(dy, clock):
+    """Step the repair until it worked or gave up; the waits it asked for."""
+    waits = []
+    while dy._supervision.lost and dy._running:
+        wait = dy._repair_step()
+        waits.append(wait)
+        clock.advance(wait)
+    return waits
+
+
+def test_while_the_tab_is_lost_the_status_reads_lost_repairing_and_starting(monkeypatch):
+    """The contract's row: the browser or the chat tab lost is `starting`
+    while the service repairs it."""
+    clock = Clock()
+    dy, heard = _attached(monkeypatch, clock)
+    dy._chat.raw.close()
+
+    assert dy._check_lost() is True
+
+    status = dy.status()
+    assert (status.lost, status.repairing, status.state) == (True, True, "starting")
+    assert "the chat tab was closed" in status.detail
+    assert heard == [("starting", status.detail, clock.ms)]
+
+
+def test_a_reopened_tab_is_opened_in_the_profiles_own_context(monkeypatch):
+    """A new context has none of the profile's cookies: it would be logged out."""
+    clock = Clock()
+    browser = FakeBrowser(Tab())
+    browser.new_context = lambda **kw: pytest.fail("a new context has no login")
+    dy, _ = _attached(monkeypatch, clock, browser)
+    dy._chat.raw.close()
+    dy._check_lost()
+
+    assert _repair(dy, clock) == [0]
+
+    reopened = browser.contexts[0].opened[0]
+    assert dy._page is reopened and reopened.url == CHAT_URL
+    assert (dy.status().lost, dy.status().repairing) == (False, False)
+
+
+def test_a_browser_that_never_answers_again_is_given_up_after_the_bounded_steps(monkeypatch):
+    """Once the repairs are spent the client stops and says a person is
+    needed: lost, and no longer repairing (the contract's `failed`)."""
+    clock = Clock()
+    dy, heard = _attached(monkeypatch, clock, answers=lambda: False)
+    dy._browser.connected = False
+    dy._check_lost()
+
+    waits = _repair(dy, clock)
+
+    assert waits == [1000, 2000, 4000, 8000, 16000, 0]
+    assert dy.is_running is False
+    status = dy.status()
+    assert (status.lost, status.repairing, status.browser.debug_port_answers) == (True, False, False)
+    assert "a person is needed" in dy.last_error and "a person is needed" in status.detail
+    # The loss, each failed step and the giving up: every one was told.
+    assert [state for state, _, _ in heard] == ["starting"] * 7
+    assert "trying again in 1 s" in heard[1][1] and "debug port" in heard[1][1]
+
+
+def test_a_repair_that_does_not_hold_through_a_pass_counts_against_the_bound(monkeypatch):
+    """A tab that is lost again right after each re-attach is not repaired
+    forever in a tight loop: the next step waits, and the steps run out."""
+    clock = Clock()
+    dy, _ = _attached(monkeypatch, clock)
+    waits = []
+    while dy._running:
+        dy._chat.raw.close()   # lost again before a pass went by
+        dy._check_lost()
+        waits.extend(_repair(dy, clock))
+
+    assert dy.is_running is False
+    assert sum(waits) >= 1000 + 2000 + 4000 + 8000 + 16000
+
+
+def test_a_pass_that_held_starts_the_count_again(monkeypatch):
+    clock = Clock()
+    dy, _ = _attached(monkeypatch, clock)
+    for _ in range(10):
+        dy._chat.raw.close()
+        dy._check_lost()
+        assert _repair(dy, clock) == [0]
+        dy._pass_held()
+
+    assert dy.is_running is True
+
+
+def test_a_failed_attach_over_cdp_is_retried_on_a_fresh_driver(monkeypatch):
+    clock = Clock()
+    good = FakeBrowser(Tab())
+    dy, heard = _attached(monkeypatch, clock)
+    dy._browser.connected = False
+    stale = dy._playwright
+    stale.browsers = [RuntimeError("connect ECONNREFUSED"), good]
+    monkeypatch.setattr(supervisor_module, "_sync_playwright", lambda: FakeDriver(good))
+    dy._check_lost()
+
+    assert _repair(dy, clock) == [1000, 0]
+    assert stale.stopped == 1 and dy._browser is good
+    assert "could not attach over CDP: connect ECONNREFUSED" in heard[1][1]
