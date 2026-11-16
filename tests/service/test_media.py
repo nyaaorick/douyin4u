@@ -165,9 +165,11 @@ def test_a_404_is_media_expired(service, cdn, image_message):
 
 
 class _Origin(http.server.BaseHTTPRequestHandler):
-    """A loopback stand-in for the CDN: 404, a redirect, an oversized body."""
+    """A loopback stand-in for the CDN, or for the fake page serving its own
+    test images: an image, 404, a redirect, an oversized or dripping body."""
 
     hits = []
+    image = b""
 
     def do_GET(self):
         _Origin.hits.append(self.path)
@@ -175,11 +177,19 @@ class _Origin(http.server.BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/elsewhere")
             self.end_headers()
+        elif self.path == "/image":
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(_Origin.image)))
+            self.end_headers()
+            self.wfile.write(_Origin.image)
         elif self.path == "/big":
             self.send_response(200)
             self.end_headers()  # no Content-Length: only the read can stop it
-            for _ in range(9):
-                self.wfile.write(b"\0" * (1 << 20))
+            try:
+                for _ in range(9):
+                    self.wfile.write(b"\0" * (1 << 20))
+            except OSError:
+                pass  # the client stopped reading at its cap
         elif self.path == "/drip":
             self.send_response(200)
             self.end_headers()
@@ -203,16 +213,22 @@ class _Origin(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def origin(monkeypatch):
-    """The real http_fetch against a loopback server, its source rule widened to reach it."""
+def loopback():
+    """A loopback server; its base URL."""
     _Origin.hits = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Origin)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(media_module, "allowed_source", lambda url: url.startswith("http://127.0.0.1:"),
-                        raising=False)
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
     server.server_close()
+
+
+@pytest.fixture
+def origin(loopback, monkeypatch):
+    """The real http_fetch against the loopback server, its source rule widened to reach it."""
+    monkeypatch.setattr(media_module, "allowed_source", lambda url: url.startswith("http://127.0.0.1:"),
+                        raising=False)
+    return loopback
 
 
 def test_the_real_fetch_reports_an_http_404(origin):
@@ -426,4 +442,41 @@ def test_a_timed_out_fetch_holds_its_worker_and_a_call_past_the_pool_is_refused(
         assert asyncio.run(calls_of(1)) == [("RUNTIME_UNAVAILABLE", "network_error")]
     finally:
         release.set()
+        svc.store.close()
+
+
+# ------------------------------------------- fake-page mode: the page's own images
+def fake_page_service(tmp_path, channel, chat_url):
+    """A service in fake-page mode (the chat URL is not Douyin's), with the real fetch."""
+    settings = Settings(token="t", data_dir=str(tmp_path / "fake"), chat_url=chat_url, media_timeout_s=3.0)
+    assert settings.fake_page_mode
+    return Service(settings, channel)
+
+
+def image_at(svc, url, key):
+    image = PageImage(skey=key.hex(), urls={"large": url})
+    (row,) = svc.store.on_messages(FAN, [PageMessage(server_id=url, seq=1, is_self=False, type="image",
+                                                     image=image)], 1)
+    return row["media_id"]
+
+
+@pytest.mark.xfail(strict=True, reason="F-04 addendum: the fake page cannot serve its own test images")
+def test_in_fake_page_mode_the_pages_own_origin_serves_images_over_http(tmp_path, channel, loopback):
+    key = os.urandom(32)
+    _Origin.image = seal(picture("WEBP"), key)
+    svc = fake_page_service(tmp_path, channel, f"{loopback}/chat?isPopup=1")
+    try:
+        out = fetch(svc, media_id=image_at(svc, f"{loopback}/image", key), inline="never")
+        assert out.data["image"]["mime_type"] == "image/webp"
+    finally:
+        svc.store.close()
+
+
+@pytest.mark.xfail(strict=True, reason="F-04 addendum: the fake page cannot serve its own test images")
+def test_in_fake_page_mode_the_cap_still_holds(tmp_path, channel, loopback):
+    svc = fake_page_service(tmp_path, channel, f"{loopback}/chat")
+    try:
+        error = fetch_error(svc, media_id=image_at(svc, f"{loopback}/big", os.urandom(32)))
+        assert error.code == "MEDIA_VERIFICATION_FAILED" and error.details == {"check": "size"}
+    finally:
         svc.store.close()
