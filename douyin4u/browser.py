@@ -123,6 +123,15 @@ def on_douyin_site(url: str, chat_url: str = CHAT_URL) -> bool:
     return bool(site) and (host == site or host.endswith("." + site))
 
 
+def _written_port(parsed):
+    """The port written in a parsed URL, or None when there is none or it is
+    not a port (out of range, not a number): ``.port`` raises for those."""
+    try:
+        return parsed.port
+    except ValueError:
+        return None
+
+
 def _port_of(parsed):
     """The port a parsed URL dials, the scheme's default when none is
     written; None when the written one is not a port at all."""
@@ -148,11 +157,12 @@ def focus_chat_tab(cdp_url: str):
     Never raises: ``detail`` says what to do when nothing could be raised.
     """
     parsed = urlparse(cdp_url or "")
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port:
+    port = _written_port(parsed)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or not port:
         return False, f"the CDP URL ({cdp_url!r}) is not an http://host:port address"
     if not cdp_port_open(cdp_url):
         return False, f"no browser is listening at {cdp_url}; nothing to bring to the front"
-    base = f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"
+    base = f"{parsed.scheme}://{parsed.hostname}:{port}"
     try:
         with urllib.request.urlopen(f"{base}/json/list", timeout=_DEVTOOLS_HTTP_TIMEOUT_SECONDS) as resp:
             targets = json.loads(resp.read().decode("utf-8"))
@@ -189,9 +199,9 @@ def cdp_port_open(cdp_url: str) -> bool:
     """
     try:
         parsed = urlparse(cdp_url)
-        host, port = parsed.hostname, parsed.port
     except ValueError:
         return False
+    host, port = parsed.hostname, _written_port(parsed)
     if not host or not port:
         return False
     try:
@@ -240,7 +250,7 @@ def launch_debug_browser(cdp_url: str, browser_path: str = "", profile_dir: str 
     Never raises: a client that cannot start its browser still has to leave
     the host application running.
     """
-    port = urlparse(cdp_url).port
+    port = _written_port(urlparse(cdp_url or ""))
     if not port:
         return False, f"the CDP URL ({cdp_url!r}) names no port to start a browser on"
 

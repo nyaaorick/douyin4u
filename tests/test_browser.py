@@ -331,7 +331,6 @@ def test_the_browser_is_started_on_the_configured_chat_url(launched, monkeypatch
 
 
 # ------------------------------------------- a CDP URL whose port is not one
-@pytest.mark.xfail(strict=True, reason="red: urlparse(...).port raises ValueError")
 @pytest.mark.parametrize("cdp_url", ["http://127.0.0.1:99999", "http://127.0.0.1:notaport"])
 def test_launching_on_a_cdp_url_whose_port_is_not_one_is_refused_not_raised(launched, cdp_url):
     """It "never raises": a host keeps running, and last_error names the fix
@@ -343,7 +342,6 @@ def test_launching_on_a_cdp_url_whose_port_is_not_one_is_refused_not_raised(laun
     assert launched == []
 
 
-@pytest.mark.xfail(strict=True, reason="red: urlparse(...).port raises ValueError")
 @pytest.mark.parametrize("cdp_url", ["http://127.0.0.1:99999", "http://127.0.0.1:notaport"])
 def test_focusing_on_a_cdp_url_whose_port_is_not_one_is_refused_not_raised(monkeypatch, cdp_url):
     monkeypatch.setattr(browser.urllib.request, "urlopen", lambda *a, **k: pytest.fail("dialled"))
