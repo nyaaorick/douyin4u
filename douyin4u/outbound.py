@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 _SEND_CONFIRM_RETRY_MS = 1200
 # How long Douyin is given to clear the composer and paint the new bubble.
 _POST_ENTER_SETTLE_MS = 1500
+# confirm_sent's answer for a panel that could not be read. Truthy, so it
+# ends the wait at once.
+_UNREADABLE = "unreadable"
 
 
 def reply_lines(text: str) -> list:
@@ -257,19 +260,20 @@ def confirm_sent(chat, expected: str, baseline) -> bool:
         # Nothing the panel's own text extraction can match on (an
         # emoji-only line), or no baseline to compare against.
         return True
-    for attempt in range(2):
-        if attempt:
-            chat.wait(_SEND_CONFIRM_RETRY_MS)
+
+    def bubble_appeared():
         count = own_bubble_count(chat, expected)
-        if count is None:
-            logger.warning(
-                "[Douyin4u] could not read the panel back to confirm the line was sent; "
-                "treating it as sent"
-            )
-            return True
-        if count > baseline:
-            return True
-    return False
+        return _UNREADABLE if count is None else count > baseline
+
+    # Looked at once now and once more after the retry wait.
+    answer = chat.wait_until(bubble_appeared, _SEND_CONFIRM_RETRY_MS, _SEND_CONFIRM_RETRY_MS)
+    if answer is _UNREADABLE:
+        logger.warning(
+            "[Douyin4u] could not read the panel back to confirm the line was sent; "
+            "treating it as sent"
+        )
+        return True
+    return answer
 
 
 def type_like_a_person(chat, text: str):

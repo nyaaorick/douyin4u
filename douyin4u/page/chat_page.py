@@ -154,9 +154,28 @@ class ChatPage:
         self.raw.keyboard.press(key)
 
     def wait(self, ms: int) -> None:
-        """Playwright's own wait, not ``time.sleep``, so its event pump keeps
-        running. Raises when the page is gone."""
+        """Every wait on the page thread comes here: Playwright's own wait,
+        not ``time.sleep``, so its event pump keeps running. Raises when the
+        page is gone."""
         self.raw.wait_for_timeout(ms)
+
+    def wait_until(self, check, budget_ms: int, interval_ms: int):
+        """Ask ``check()`` now, then after every ``interval_ms`` of waiting,
+        until it answers something truthy or ``budget_ms`` of waiting is
+        spent. Returns its last answer.
+
+        The budget counts the waits, not the wall clock: a check costs a
+        millisecond or two against the page, and a clock that a stand-in
+        page's instant waits never advance would spin a test forever.
+        """
+        waited = 0
+        while True:
+            answer = check()
+            if answer or waited >= budget_ms:
+                return answer
+            step = min(interval_ms, budget_ms - waited)
+            self.wait(step)
+            waited += step
 
     def goto(self, url: str, timeout_ms: int) -> None:
         """Waited on ``"load"``: the IM widget's open WebSocket means
