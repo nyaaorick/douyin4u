@@ -378,7 +378,7 @@ class PageLoop:
     def _send_with(self, send, sec_uid: str, what: str, before_enter, **steps) -> SendReport:
         """Run *send* (``send_reply`` or ``send_image``) on this thread.
         *sec_uid*'s conversation is read in the send's waits (_send_pause)."""
-        self._send_target, self._send_waited = sec_uid, 0
+        self._send_target, self._send_beat_at = sec_uid, self._chat.waited_ms
         try:
             return send(
                 self._chat, sec_uid, what,
@@ -400,8 +400,10 @@ class PageLoop:
         """A wait inside a send: the heartbeat goes on, and the conversation
         being sent to is read in it.
 
-        Once per ``_FAST_READ_MS`` of the send's own waiting the tab is
-        classified, as every tick classifies it, so ``status().checked_at_ms``
+        Once per ``_FAST_READ_MS`` of waiting on the page during the send --
+        its pauses, a key's dwell, a pointer's path (ChatPage.waited_ms) --
+        the tab is classified, as every tick classifies it, so
+        ``status().checked_at_ms``
         keeps moving while a long line is typed (review finding F-10: one
         700-character line took 94 s between its two guards, and the service
         counts a page thread 90 s without a check as hung). And a fan who
@@ -428,17 +430,19 @@ class PageLoop:
         remaining = int(ms)
         while remaining > 0:
             sending = self._send_target is not None
-            if sending and self._send_waited >= _FAST_READ_MS:
-                self._send_waited = 0
+            # Every wait on the page counts, the send's pauses and the page's
+            # own -- a key held down, a pointer on its way (ChatPage.waited_ms).
+            waited = self._chat.waited_ms - self._send_beat_at
+            if sending and waited >= _FAST_READ_MS:
+                self._send_beat_at = self._chat.waited_ms
                 started = time.monotonic()
                 stop = self._beat_while_sending(self._send_target)
                 if stop:
                     raise SendStopped(stop)
                 remaining -= int((time.monotonic() - started) * 1000)
                 continue
-            step = min(remaining, _FAST_READ_MS - self._send_waited) if sending else remaining
+            step = min(remaining, _FAST_READ_MS - waited) if sending else remaining
             self._chat.wait(step)
-            self._send_waited += step
             remaining -= step
 
     def _beat_while_sending(self, sec_uid: str) -> str:

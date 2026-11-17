@@ -191,8 +191,14 @@ also in the header of `compose.yaml`.
   position on screen. A message is stored before its conversation's position
   moves, so a failed write loses nothing. What the page could not show is
   counted on the next message (`gap_before`), not passed over in silence.
-- **Timing is humanized.** Keystrokes, pauses and the scan tick are sampled
-  from distributions, and a hard send cap backs the agent's own pacing.
+- **Input is a hand's.** Every key and click is the browser's own input,
+  never a script's event. Chinese is typed the way a pinyin IME delivers it
+  (each character's pinyin as key presses, a composition per word, committed
+  with Space); keys and mouse buttons are held down for a moment; the pointer
+  travels a curved path to a point inside what it clicks; 转文字 on a fan's
+  voice note is a right click and a click, a moment after the note shows, and
+  never on the account's own notes. Pauses and the scan tick are sampled from
+  distributions, and a hard send cap backs the agent's own pacing.
 - **It keeps to itself.** One bearer token, loopback ports only unless you add
   the tunnel, Chrome inside its own sandbox, and the token kept out of
   Chrome's environment.
@@ -204,9 +210,9 @@ also in the header of `compose.yaml`.
   tells it who sent each outbound message (`origin`), so it can stand down
   where the creator answered from their phone.
 - **Make the automation undetectable.** It removes the tells there is evidence
-  for, and no more. Typed Chinese still reaches the page as text insertion
-  without key or composition events. Driving the site this way is outside
-  Douyin's terms of service.
+  for, and no more. The IME is emulated through CDP, not run: its pinyin comes
+  from a fixed table with one reading per character, and an emoji is inserted
+  with no key. Driving the site this way is outside Douyin's terms of service.
 - **More than one-to-one text and images.** It reads text, voice notes (as
   Douyin's own transcript) and images, and sends text and images. No group
   chats, no video, no files.
@@ -260,7 +266,7 @@ service would see, without clicking, typing or sending.
 | Path | Is |
 |---|---|
 | `douyin4u/page/` | Everything that knows what Douyin's page looks like: the selector table, the scripts run in the page, the one module that calls Playwright, the selector check |
-| `douyin4u/` (the other modules) | The page side: one thread that owns the tab (`client.py`, `loop.py`), Chrome and its repair (`browser.py`, `supervisor.py`), reading (`inbound.py`, `ingest.py`), sending (`outbound.py`), timing (`humanize.py`) |
+| `douyin4u/` (the other modules) | The page side: one thread that owns the tab (`client.py`, `loop.py`), Chrome and its repair (`browser.py`, `supervisor.py`), reading (`inbound.py`, `ingest.py`), sending (`outbound.py`), the keys a line is typed with (`ime.py`, its pinyin in `pinyin_table.py`), timing (`humanize.py`) |
 | `douyin4u/service/` | The MCP service, `python -m douyin4u.service`: configuration, the SQLite index, jobs, media, the screenshot, the HTTP app, and `adapter.py`, which joins it to the page side through `port.py` |
 | `docker/`, `compose*.yaml` | The image and how it runs: the version lock, the entrypoint and session scripts, Chrome's flags, the seccomp profile, and the fake-page and tunnel overrides |
 | `tests/` | The suite; `tests/fake_douyin/` is the fake chat page, `tests/container/` the container tests |

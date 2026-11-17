@@ -99,7 +99,7 @@ def test_no_read_comes_between_a_lines_enter_and_the_host_hearing_it_was_sent():
             assert events.index(("heard", line)) < events.index(("indexed", line))
 
 
-def test_a_voice_note_that_arrives_during_a_reply_waits_unclicked_for_the_reply_to_end():
+def test_a_voice_note_that_arrives_during_a_reply_waits_unclicked_for_the_reply_to_end(no_voice_delay):
     """Owner, 2026-11-16: 转文字 is never clicked mid-send; the note waits,
     nothing behind it goes first, and its 10 s clock starts when reading
     resumes."""
@@ -113,6 +113,23 @@ def test_a_voice_note_that_arrives_during_a_reply_waits_unclicked_for_the_reply_
     dy._drain_open_panel("fan1", [row("fan1")])
     assert page.voice_converts == ["sid61"]
     assert time.time() - dy._voice_waits["sid61"][1] < 1
+
+
+def test_the_beat_inside_a_send_counts_every_wait_on_the_page_a_keys_dwell_and_a_pointers_path_included():
+    """A key held down and a pointer on its way are waits on the page like the send's pauses; the conversation is
+    read once per second of all of them (contract, Latency: the same fast read during a send)."""
+    dy, page, clock, sink = _replying()
+    beats = []
+    detect = dy._detect_page_state
+    dy._detect_page_state = lambda: (beats.append(clock.ms), detect())[1]
+
+    def send(chat, sec_uid, what, *, pause, **_steps):
+        chat.wait(900)  # a pointer's path and a key's dwell: the page's own waits, inside a send
+        pause(300)
+
+    dy._send_with(send, "fan1", "一", None)
+
+    assert beats == [1000]
 
 
 def test_outside_a_send_a_wait_is_one_plain_wait():
@@ -129,23 +146,23 @@ LINE = "一二三四五六七八九十" * 4
 
 
 def _keys(page) -> list:
-    """Every key the page is sent, typed text and Backspace alike, in order."""
+    """Every key the page is sent, as it goes down: a pinyin letter, a commit, typed text and Backspace alike."""
     keys = []
-    press = page.press_key
-    page.press_key = lambda key: (keys.append(key), press(key))
+    page.on_input = lambda: keys.append("key")
     return keys
 
 
 def test_a_challenge_the_beat_sees_inside_a_line_stops_its_typing_at_the_next_key():
     """G-08, the owner's rule: no keystroke during a challenge. It appears
-    1.2 s into a 40-character line; the beat inside the send's waits sees
-    it, and not one more key reaches the page: the line is not sent, its
+    5 s into a 40-character line (the click into the composer and the beat
+    after it take the first second or two); the beat inside the send's waits
+    sees it, and not one more key reaches the page: the line is not sent, its
     Enter never pressed, and nothing typed is cleared on that page either."""
     dy, page, clock, sink = _replying()
     keys = _keys(page)
     seen = {}
     dy.add_page_state_listener(lambda state, detail, at: seen.setdefault(state, len(keys)))
-    clock.at[1200] = lambda: page.state.update(challenge=True)
+    clock.at[5000] = lambda: page.state.update(challenge=True)
 
     report = dy._send_now("fan1", LINE)
 
@@ -167,7 +184,7 @@ def test_a_conversation_switched_inside_a_line_stops_its_typing_at_the_next_key(
             seen.setdefault("typed", len(keys))
         return state
     dy._detect_page_state = noting
-    clock.at[1200] = lambda: setattr(page, "active_sec_uid", "fan2")
+    clock.at[5000] = lambda: setattr(page, "active_sec_uid", "fan2")
 
     report = dy._send_now("fan1", LINE)
 

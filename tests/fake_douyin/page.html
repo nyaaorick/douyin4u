@@ -419,6 +419,45 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     document.body.appendChild(menu);
   });
 
+  // ------------------------------------------------------ input read-back
+  // Every input event the page sees, from its first load, the way a page's
+  // own telemetry could collect them: a test reads back what reached the page
+  // (key and composition events, pointer paths, dwell) rather than what the
+  // client meant to send. Listened for on window in the capture phase, so the
+  // page's own handlers cannot hide one.
+  const INPUT_EVENTS = ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'compositionstart',
+    'compositionupdate', 'compositionend', 'mousemove', 'mousedown', 'mouseup', 'click', 'contextmenu',
+    'auxclick', 'pointerdown', 'pointerup'];
+  // What an event landed on, by this page's own shapes.
+  const landedOn = (el) => {
+    if (!el || !el.closest) return '';
+    if (el.closest('[data-e2e="conversation-item"]')) return 'row';
+    if (el.closest('[data-e2e="msg-input"]')) return 'composer';
+    if (el.closest('.MessageItemAudioaudioBox')) return 'voice';
+    if (el.closest('.MessageOperatePopBodybuttonItem')) return 'menu:' + el.closest('.MessageOperatePopBodybuttonItem').textContent;
+    if (el.closest('.messageMessageBoxmessageBox')) return 'bubble';
+    return el.tagName ? el.tagName.toLowerCase() : '';
+  };
+  const inputLog = [];
+  for (const type of INPUT_EVENTS) {
+    window.addEventListener(type, (e) => {
+      const box = e.target && e.target.closest && e.target.closest('.messageMessageBoxmessageBox');
+      const fiber = box && box[FIBER_KEY];
+      const msg = fiber && fiber.return && fiber.return.return && fiber.return.return.memoizedProps[config.messageProp];
+      inputLog.push({
+        type: e.type, trusted: e.isTrusted, t: e.timeStamp, on: landedOn(e.target),
+        server_id: msg ? msg._d.serverId : null,
+        key: e.key === undefined ? null : e.key, code: e.code === undefined ? null : e.code,
+        key_code: e.keyCode === undefined ? null : e.keyCode,
+        shift: e.shiftKey === undefined ? null : e.shiftKey,
+        composing: e.isComposing === undefined ? null : e.isComposing,
+        data: e.data === undefined ? null : e.data, input_type: e.inputType === undefined ? null : e.inputType,
+        x: e.clientX === undefined ? null : e.clientX, y: e.clientY === undefined ? null : e.clientY,
+        button: e.button === undefined ? null : e.button,
+      });
+    }, true);
+  }
+
   // -------------------------------------------------------- the test API
   let cover = null;
   const api = {
@@ -455,6 +494,9 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
       document.body.appendChild(cover);
     },
     uncover() { if (cover) { cover.remove(); cover = null; } },
+    // The input events read back so far (see "input read-back"), as JSON.
+    inputEvents() { return JSON.stringify(inputLog); },
+    clearInputEvents() { inputLog.length = 0; },
     // What the fake server holds, for assertions.
     state() {
       return JSON.stringify({

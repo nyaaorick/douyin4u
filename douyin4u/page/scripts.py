@@ -42,7 +42,7 @@ from douyin4u.page.selectors import SELECTORS
 
 def script_arg(**extra) -> dict:
     """The one argument every script here takes: the selector table, plus
-    whatever that script reads beside it (``serverId`` for JS_CONVERT_VOICE)."""
+    whatever that script reads beside it (``serverId`` for JS_VOICE_NOTE)."""
     return {"sel": SELECTORS, **extra}
 
 
@@ -210,7 +210,7 @@ JS_READ_PANEL = _script(r"""
   const activeShortId = current ? idText(current.shortId) : '';
 
   // A voice note's transcript exists only on screen, once 转文字 has been
-  // clicked (JS_CONVERT_VOICE): the message's own `ai_audio_text` stays empty
+  // clicked (JS_TRANSCRIBE_ITEM): the message's own `ai_audio_text` stays empty
   // either way (checked live 2026-10-07). '' on every other bubble.
   const transcriptOf = (el) => {
     const textEl = el.querySelector(S.voice_text);
@@ -269,50 +269,88 @@ JS_SCROLL_TO_NEWEST = _script(r"""
   return JSON.stringify({ scrolled_back: true, before: before });
 """)
 
-# Ask Douyin to transcribe one voice note: the bubble's own 转文字.
+# One voice note's bubble, by its message's serverId (``arg.serverId``), as
+# the right click that asks for its transcript needs it: `status` is 'ok',
+# or why there is nothing to click -- 'not_on_screen', 'own' (the account's
+# own note: never transcribed), 'already' (its transcript is on screen),
+# 'not_voice' -- and with 'ok' the `rect` of the part of the audio box the
+# message list shows. With `arg.x` and `arg.y`, also whether that point is
+# on the audio box (`hit`): asked once the pointer is there and before the
+# button goes down, so the click never lands on what lies over it.
 #
-# The web page has no button for it; it is an item of the menu a right click
-# on the bubble opens (点赞 / 回复 / 转文字 / 撤回 / 删除). Clicking it posts
-# /aweme/v1/web/im/message/audio/recognition/ and the transcript appears under
-# the bubble about a second later, where JS_READ_PANEL reads it. That request
-# is signed by the page; calling it directly would mean forging the signature,
-# so this does what a person does instead (verified live 2026-10-07).
-#
-# Synthetic events: no real mouse moves and focus stays in the composer, so a
-# reply being typed is not interrupted. Only an item whose text is exactly
-# 转文字 is clicked, and only when there is exactly one: 撤回 and 删除 sit in
-# the same menu. Takes the message's serverId (``script_arg(serverId=...)``);
-# resolves once the item was clicked or the menu did not offer it.
-JS_CONVERT_VOICE = _script(r"""
-  const serverId = arg.serverId;
-  const done = (status) => JSON.stringify({ voice_convert: status });
+# The web page has no button for a transcript; 转文字 is an item of the menu
+# a right click on the bubble opens (点赞 / 回复 / 转文字 / 撤回 / 删除).
+# Clicking it posts /aweme/v1/web/im/message/audio/recognition/ and the
+# transcript appears under the bubble about a second later, where
+# JS_READ_PANEL reads it. That request is signed by the page; calling it
+# directly would mean forging the signature, so the client does what a person
+# does instead, with the browser's own input (verified live 2026-10-07 with
+# scripted events, which carry isTrusted: false; review 2026-11-16, M2).
+JS_VOICE_NOTE = _script(r"""
+  const done = (answer) => JSON.stringify(answer);
   const box = Array.from(document.querySelectorAll(S.message_box)).find((el) => {
     const msg = fiberObject(el, 'message');
-    return msg && String(msg.serverId) === serverId;
+    return msg && String(msg.serverId) === arg.serverId;
   });
-  if (!box) return done('not_on_screen');
-  if (box.querySelector(S.voice_text)) return done('already');
+  if (!box) return done({ status: 'not_on_screen' });
+  if (fiberObject(box, 'message').isFromMe) return done({ status: 'own' });
+  if (box.querySelector(S.voice_text)) return done({ status: 'already' });
   const target = box.querySelector(S.voice_box);
-  if (!target) return done('not_voice');
-  const r = target.getBoundingClientRect();
-  target.dispatchEvent(new MouseEvent('contextmenu', {
-    bubbles: true, cancelable: true, button: 2, clientX: r.x + 10, clientY: r.y + 10,
-  }));
-  for (let waited = 0; waited <= 1500; waited += 100) {
-    const items = Array.from(document.querySelectorAll(S.menu_label))
-      .filter((n) => n.textContent.trim() === S.menu_transcribe_text);
-    if (items.length === 1) {
-      const button = items[0].closest(S.menu_item) || items[0];
-      button.click();
-      return done('clicked');
-    }
-    if (items.length > 1) break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  if (!target) return done({ status: 'not_voice' });
+  // Only the part the list shows: a bubble half scrolled away is clicked on
+  // its visible half, and one scrolled out of the list not at all.
+  let { left, top, right, bottom } = target.getBoundingClientRect();
+  const list = document.querySelector(S.list_scroller);
+  const clip = list ? list.getBoundingClientRect()
+    : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  left = Math.max(left, clip.left, 0);
+  top = Math.max(top, clip.top, 0);
+  right = Math.min(right, clip.right, window.innerWidth);
+  bottom = Math.min(bottom, clip.bottom, window.innerHeight);
+  if (right - left < 4 || bottom - top < 4) return done({ status: 'not_on_screen' });
+  let hit = null;
+  if (typeof arg.x === 'number') {
+    const at = document.elementFromPoint(arg.x, arg.y);
+    hit = Boolean(at) && (at === target || target.contains(at));
   }
-  // Leave no menu open over the conversation.
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  return done('no_menu_item');
-""", is_async=True)
+  return done({ status: 'ok', rect: { x: left, y: top, width: right - left, height: bottom - top }, hit });
+""")
+
+# The open menu's 转文字 item: `count` is how many items read exactly
+# 转文字 -- only one is ever clicked, as 撤回 and 删除 sit in the same menu --
+# and with one its `rect`. With `arg.x` and `arg.y`, also whether that point
+# is on the item (`hit`), as JS_VOICE_NOTE's.
+JS_TRANSCRIBE_ITEM = _script(r"""
+  const items = Array.from(document.querySelectorAll(S.menu_label))
+    .filter((n) => n.textContent.trim() === S.menu_transcribe_text);
+  if (items.length !== 1) return JSON.stringify({ count: items.length });
+  const item = items[0].closest(S.menu_item) || items[0];
+  const r = item.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return JSON.stringify({ count: 0 });
+  let hit = null;
+  if (typeof arg.x === 'number') {
+    const at = document.elementFromPoint(arg.x, arg.y);
+    hit = Boolean(at) && (at === item || item.contains(at));
+  }
+  return JSON.stringify({ count: 1, rect: { x: r.x, y: r.y, width: r.width, height: r.height }, hit });
+""")
+
+# Is the point (arg.x, arg.y) on the element this runs on? Run through
+# Locator.evaluate, so the element comes first. What elementFromPoint finds
+# there must be the element or inside it: asked once the pointer has arrived
+# and before the button goes down, so a click never lands on whatever lies
+# over the element (a dialog, a menu), the check Playwright's own click made.
+JS_HITS = r"""(el, arg) => {
+  const hit = document.elementFromPoint(arg.x, arg.y);
+  return JSON.stringify(Boolean(hit) && (hit === el || el.contains(hit)));
+}
+"""
+
+# The viewport's size: where a pointer whose position is not known yet is
+# taken to be (ChatPage).
+JS_VIEWPORT = _script(r"""
+  return JSON.stringify({ width: window.innerWidth, height: window.innerHeight });
+""")
 
 # What the composer holds, and whether it still owns the caret.
 #

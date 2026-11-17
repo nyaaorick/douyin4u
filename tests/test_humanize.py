@@ -34,19 +34,39 @@ _DAY = 86400
 
 # ------------------------------------------------------------- send estimate
 def _sampled_send_ms(lines, opens, rng):
-    """One send's sampled parts, the way outbound.py waits them out."""
-    total = sample_reading_ms(len("\n".join(lines)), rng) if opens else 0
+    """One send's sampled parts, the way outbound.py and the page wait them out: a click into the composer (and
+    on the row, when the conversation is opened) and the pause before the first key, each line's planned keys as
+    timed, the beat before Enter and Enter held."""
+    from douyin4u import ime
+    from douyin4u.humanize import (
+        plan_pointer_path,
+        sample_click_dwell_ms,
+        sample_click_to_type_ms,
+        sample_key_dwell_ms,
+        sample_settle_ms,
+        time_keys,
+    )
+
+    def click():
+        path = plan_pointer_path((0, 0), (500, 0), 40, rng)
+        return sum(wait for wait, _x, _y in path) + sample_settle_ms(rng) + sample_click_dwell_ms(rng)
+
+    total = click() + sample_click_to_type_ms(rng)
+    if opens:
+        total += click() + sample_reading_ms(len("\n".join(lines)), rng)
+    mode = ime.MODE_ZH
     for position, line in enumerate(lines):
         if position:
             total += sample_inter_line_ms(len(line), rng)
-        for char in line:
-            total += sample_keystroke_ms(rng) + sample_thinking_pause_ms(char, rng)
-        total += sample_pre_enter_ms(rng)
+        keys, mode = ime.plan_line(line, mode, rng)
+        total += sum(k.lead + k.dwell + k.lag + k.after for k in time_keys(keys, rng))
+        total += sample_pre_enter_ms(rng) + sample_key_dwell_ms(rng)
     return total
 
 
 @pytest.mark.parametrize("lines, opens", [
     (["你好呀，在的呢"], False),
+    (["OK呀，3点见 bye", "哈哈😊好的"], False),
     (["你好呀，在的呢"], True),
     (["今天下午三点到，记得带上东西。"] * 3, False),
     (["今天下午三点到，记得带上东西。"] * 10, True),
@@ -116,6 +136,81 @@ def test_pre_enter_delay_stays_inside_its_clamp():
     rng = random.Random(13)
     samples = [sample_pre_enter_ms(rng) for _ in range(2000)]
     assert all(150 <= value <= 1200 for value in samples)
+
+
+# ------------------------------------------------------ dwell, points, paths (S27)
+
+
+def test_a_key_or_a_button_is_held_down_for_a_sampled_dwell():
+    from douyin4u.humanize import sample_click_dwell_ms, sample_key_dwell_ms
+
+    rng = random.Random(17)
+    keys = [sample_key_dwell_ms(rng) for _ in range(2000)]
+    buttons = [sample_click_dwell_ms(rng) for _ in range(2000)]
+
+    assert all(40 <= ms <= 200 for ms in keys) and len(set(keys)) > 50
+    assert all(50 <= ms <= 250 for ms in buttons) and len(set(buttons)) > 50
+
+
+def test_a_click_point_lies_inside_its_box_in_whole_pixels_and_spreads_around_the_centre():
+    from douyin4u.humanize import sample_point_in
+
+    rng = random.Random(19)
+    box = {"x": 100.5, "y": 200.25, "width": 240, "height": 40}
+    points = [sample_point_in(box, rng) for _ in range(2000)]
+
+    assert all(isinstance(x, int) and isinstance(y, int) for x, y in points)
+    assert all(101 <= x <= 340 and 201 <= y <= 240 for x, y in points)
+    assert len(set(points)) > 500
+    assert abs(sum(x for x, _ in points) / len(points) - 220.5) < 5
+
+
+def test_a_pointer_path_reaches_its_target_in_curved_whole_pixel_steps_at_a_hands_speed():
+    import math
+
+    from douyin4u.humanize import plan_pointer_path
+
+    rng = random.Random(23)
+    for _ in range(200):
+        path = plan_pointer_path((40, 60), (700, 420), 40, rng)
+        points = [(x, y) for _wait, x, y in path]
+        total = sum(wait for wait, _x, _y in path)
+
+        assert len(path) >= 4 and points[-1] == (700, 420)
+        assert all(isinstance(x, int) and isinstance(y, int) for x, y in points)
+        assert 150 <= total <= 1500
+        chord = math.dist((40, 60), (700, 420))
+        off = max(abs(660 * (60 - y) - (40 - x) * 360) / chord for x, y in points)
+        assert off >= 2
+
+
+def test_a_short_pointer_move_takes_less_time_than_a_long_one():
+    from douyin4u.humanize import plan_pointer_path
+
+    rng = random.Random(29)
+    short = sum(sum(w for w, _x, _y in plan_pointer_path((500, 500), (530, 510), 40, rng)) for _ in range(300))
+    long = sum(sum(w for w, _x, _y in plan_pointer_path((0, 0), (1200, 700), 40, rng)) for _ in range(300))
+
+    assert long > short * 1.5
+
+
+def test_planned_keys_are_timed_a_letter_before_its_commit_with_a_look_at_the_candidates():
+    from douyin4u import ime
+    from douyin4u.humanize import time_keys
+
+    rng = random.Random(31)
+    keys = time_keys(ime.plan_line("你好呀，OK", "zh", rng)[0], rng)
+
+    for key, nxt in zip(keys, keys[1:] + [None]):
+        if key.kind == ime.INSERT:
+            assert key.dwell == 0
+            continue
+        assert 40 <= key.dwell <= 200
+        if key.kind == ime.LETTER and nxt is not None and nxt.kind == ime.COMMIT:
+            assert key.after >= 120  # the candidates are read before the commit
+        elif key.kind == ime.LETTER:
+            assert 45 <= key.after <= 320
+        assert (key.lead > 0 and key.lag > 0) == key.shift
 
 
 # --------------------------------------------------------- length-scaled gaps

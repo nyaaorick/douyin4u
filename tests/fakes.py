@@ -12,11 +12,13 @@ import time
 from douyin4u.outbound import LINE_NOT_SENT, LINE_SENT, LineOutcome, SendReport, reply_lines
 from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
-    JS_CONVERT_VOICE,
     JS_DETECT_STATE,
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
+    JS_TRANSCRIBE_ITEM,
+    JS_VIEWPORT,
+    JS_VOICE_NOTE,
 )
 from douyin4u.ingest import PanelMessage
 
@@ -78,8 +80,54 @@ class FakePage:
         # Every wait asked for, in order -- how the idle wait's own shape (one
         # long sleep vs. sliced) is asserted.
         self.waits = []
-        # serverIds JS_CONVERT_VOICE was run on.
+        # serverIds whose 转文字 was clicked: a right click on the note opened
+        # its menu (``menu_for``), and the menu's item was clicked.
         self.voice_converts = []
+        self.menu_for = None
+        self.mouse = _FakeMouse(self)
+        self.keyboard = _FakeKeyboard(self)
+        # The click a hit test armed, landing when the mouse button comes up.
+        self.armed = None
+
+    def on_menu(self):
+        """Called when a right click opens a voice note's menu: a test's hook."""
+
+    def on_input(self):
+        """Called on every key the keyboard is handed, before it acts: a test's hook."""
+
+    def press_key(self, key):
+        if key == "Escape":
+            self.menu_for = None
+
+    def _voice_note(self, arg):
+        """JS_VOICE_NOTE on the panel as it stands (a sequence of panels is not moved on by it)."""
+        current = self.panels[0] if self.panels else self.panel
+        item = next((i for i in current.get("items") or [] if i.get("server_id") == arg["serverId"]), None)
+        if item is None:
+            return {"status": "not_on_screen"}
+        if item.get("is_me"):
+            return {"status": "own"}
+        if item.get("transcript"):
+            return {"status": "already"}
+        if item.get("raw_type") != 17:
+            return {"status": "not_voice"}
+        if "x" in arg:
+            self.armed = lambda button: button == "right" and self._open_menu(arg["serverId"])
+        return {"status": "ok", "rect": {"x": 300.0, "y": 300.0, "width": 80.0, "height": 30.0}, "hit": True}
+
+    def _open_menu(self, server_id):
+        self.menu_for = server_id
+        self.on_menu()
+
+    def _transcribe_item(self, arg):
+        if self.menu_for is None:
+            return {"count": 0}
+        if "x" in arg:
+            def pick(button, server_id=self.menu_for):
+                self.menu_for = None
+                self.voice_converts.append(server_id)
+            self.armed = pick
+        return {"count": 1, "rect": {"x": 310.0, "y": 340.0, "width": 60.0, "height": 24.0}, "hit": True}
 
     def bring_to_front(self):
         self.brought_to_front += 1
@@ -98,9 +146,12 @@ class FakePage:
 
     def evaluate(self, js, *args, **kwargs):
         self.evaluated.append(js)
-        if js is JS_CONVERT_VOICE:
-            self.voice_converts.append(args[0]["serverId"])
-            return json.dumps({"voice_convert": "clicked"})
+        if js is JS_VOICE_NOTE:
+            return json.dumps(self._voice_note(args[0]))
+        if js is JS_TRANSCRIBE_ITEM:
+            return json.dumps(self._transcribe_item(args[0]))
+        if js is JS_VIEWPORT:
+            return json.dumps({"width": 1280, "height": 800})
         if js is JS_SCROLL_TO_NEWEST:
             self.scrolled_back += 1
             return json.dumps({"scrolled_back": True, "before": 1400})
@@ -139,27 +190,17 @@ class ClickablePage(FakePage):
         super().__init__(*args, **kwargs)
         self.switch_after_ms = switch_after_ms
         self.clicked = []
+        self.waits_at_click = None
         self._switching = None  # [sec_uid, ms waited since its click]
 
     def locator(self, selector):
-        page = self
-
-        class _Row:
-            def __init__(self, index):
-                self.index = index
-
-            def click(self, timeout=None):
-                page.click_row(self.index)
-
-        class _Rows:
-            def nth(self, index):
-                return _Row(index)
-
-        return _Rows()
+        return _FakeRows(self)
 
     def click_row(self, index):
         target = next(r for r in self.roster if r.get("index") == index)
         self.clicked.append(target["sec_uid"])
+        # Where the waits stood when the click landed: the pointer's own come before it.
+        self.waits_at_click = len(self.waits)
         self._switching = [target["sec_uid"], 0]
         self._switch_if_due()
 
@@ -182,30 +223,127 @@ class ClickablePage(FakePage):
         return super().evaluate(js, *args, **kwargs)
 
 
+_MODIFIERS = ("Shift", "Control", "Meta", "Alt", "ControlOrMeta")
+
+
 class _FakeKeyboard:
+    """Playwright's keyboard, as far as the send path uses it. A key acts when it comes up, so the dwell between is
+    the page's wait before it; one pressed with a modifier other than Shift is a chord (select-all) and types
+    nothing."""
+
+    def __init__(self, page):
+        self._page = page
+        self._held = set()
+
+    def down(self, key):
+        self._page.on_input()
+        if key in _MODIFIERS:
+            self._held.add(key)
+
+    def up(self, key):
+        if key in _MODIFIERS:
+            self._held.discard(key)
+        elif not self._held - {"Shift"}:
+            self._page.press_key(key)
+
+    def insert_text(self, text):
+        self._page.on_input()
+        self._page._type_char(text)
+
+
+class _FakeInputSession:
+    """The CDP session the IME's keys go through: a composition shows in the composer that holds the caret until
+    a commit puts its text there for good."""
+
     def __init__(self, page):
         self._page = page
 
-    def type(self, char):
-        self._page.press_key(char)
+    def send(self, method, params=None):
+        params = params or {}
+        if method == "Input.dispatchKeyEvent" and params.get("type") == "rawKeyDown":
+            self._page.on_input()
+        elif method == "Input.imeSetComposition":
+            self._page.preedit = params["text"] if self._page.focused else ""
+        elif method == "Input.insertText":
+            self._page.preedit = ""
+            self._page._type_char(params["text"])
 
-    def press(self, key):
-        self._page.press_key(key)
+
+class _FakeContext:
+    def __init__(self, page):
+        self._page = page
+
+    def new_cdp_session(self, page):
+        return _FakeInputSession(self._page)
 
 
 class _FakeLocator:
-    """Every locator the send path builds resolves to the same page-level
-    click -- which element it was is irrelevant here, only whether the click
-    landed and where the caret ended up."""
+    """A locator the send path clicks: a box to aim at, and a hit test that passes and arms the click, which
+    lands (``on_click()``) when the mouse button comes up. Which element it was is irrelevant here, only whether
+    the click landed and where the caret ended up."""
 
-    def __init__(self, page):
+    BOX = {"x": 100.0, "y": 100.0, "width": 200.0, "height": 40.0}
+
+    def __init__(self, page, on_click):
         self._page = page
+        self._on_click = on_click
 
     def nth(self, index):
         return self
 
-    def click(self, timeout=None):
-        self._page.click_element()
+    @property
+    def first(self):
+        return self
+
+    def locator(self, selector):
+        return self
+
+    def filter(self, **kwargs):
+        return self
+
+    def wait_for(self, state=None, timeout=None):
+        pass
+
+    def scroll_into_view_if_needed(self, timeout=None):
+        pass
+
+    def bounding_box(self, timeout=None):
+        return dict(self.BOX)
+
+    def evaluate(self, js, arg=None):
+        self._page.armed = lambda button: self._on_click()
+        return "true"
+
+
+class _FakeRows(_FakeLocator):
+    """The roster's rows: row *index* opens its conversation when clicked (ClickablePage.click_row)."""
+
+    def __init__(self, page):
+        super().__init__(page, on_click=None)
+
+    def nth(self, index):
+        return _FakeLocator(self._page, on_click=lambda: self._page.click_row(index))
+
+
+class _FakeMouse:
+    """Playwright's mouse: where it moved, and each button that went down; a click lands on the locator whose hit
+    test armed it as the button comes up."""
+
+    def __init__(self, page):
+        self._page = page
+        self.moves = []
+        self.presses = []
+
+    def move(self, x, y):
+        self.moves.append((x, y))
+
+    def down(self, button="left"):
+        self.presses.append(button)
+
+    def up(self, button="left"):
+        target, self._page.armed = self._page.armed, None
+        if target is not None:
+            target(button)
 
 
 class FakeSendPage(FakePage):
@@ -241,19 +379,22 @@ class FakeSendPage(FakePage):
         self.ack = ack
         self.typed = []
         self.delivered = []
+        # A composition not committed yet: shown in the composer, not typed.
+        self.preedit = ""
         self.keyboard = _FakeKeyboard(self)
+        self.context = _FakeContext(self)
 
     def locator(self, selector):
-        return _FakeLocator(self)
+        return _FakeLocator(self, on_click=lambda: self.click_element())
 
     def click_element(self):
         self.focused = self.focus_after_click
 
     def press_key(self, key):
-        if key == "Backspace":
+        if key == "Escape":
+            super().press_key(key)
+        elif key == "Backspace":
             self.composer = ""
-        elif key == "ControlOrMeta+A":
-            pass
         elif key == "Enter":
             if self.enter_behaviour == "keep":
                 return
@@ -264,13 +405,13 @@ class FakeSendPage(FakePage):
             self._type_char(key)
 
     def _type_char(self, char):
-        # Keystrokes go wherever the caret is; a composer that does not have
-        # it simply never sees them.
+        """Text a key typed or an IME committed (a whole chunk at once). Keystrokes go wherever the caret is; a
+        composer that does not have it simply never sees them."""
         if not self.focused:
             return
         self.composer += char
         self.typed.append(char)
-        if self.steal_focus_after is not None and len(self.typed) >= self.steal_focus_after:
+        if self.steal_focus_after is not None and len("".join(self.typed)) >= self.steal_focus_after:
             self.focused = False
 
     def deliver(self, text):
@@ -292,7 +433,7 @@ class FakeSendPage(FakePage):
     def evaluate(self, js, *args, **kwargs):
         if js is JS_COMPOSER_STATE:
             self.evaluated.append(js)
-            return json.dumps({"text": self.composer, "focused": self.focused})
+            return json.dumps({"text": self.composer + self.preedit, "focused": self.focused})
         return super().evaluate(js, *args, **kwargs)
 
 

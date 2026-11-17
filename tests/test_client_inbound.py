@@ -330,7 +330,7 @@ def test_a_voice_note_with_its_transcript_is_handed_out_as_voice_with_the_text(c
     assert trusted is True and client._page.voice_converts == []
 
 
-def test_a_voice_note_without_text_is_held_and_its_transcript_asked_for_once(client):
+def test_a_voice_note_without_text_is_held_and_its_transcript_asked_for_once(client, no_voice_delay):
     """Nothing behind it goes out first, the mark stays before it, and a
     second read inside the wait does not click 转文字 again."""
     client._marks.advance("fan1", tracked(0))
@@ -360,7 +360,7 @@ def test_a_held_voice_note_goes_out_with_its_text_once_the_transcript_appears(cl
     assert client._voice_waits == {}
 
 
-def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(client, caplog):
+def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(client, caplog, no_voice_delay):
     """No transcript is not an empty one: the contract's text is null."""
     client._marks.advance("fan1", tracked(0))
     client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
@@ -375,7 +375,7 @@ def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(cl
     assert any("no transcript" in r.getMessage() for r in caplog.records)
 
 
-def test_a_held_voice_note_that_was_recalled_is_forgotten(client):
+def test_a_held_voice_note_that_was_recalled_is_forgotten(client, no_voice_delay):
     """Addendum bug 3: an entry left only when its note came back, so a note
     recalled while held stayed in _voice_waits for the client's life."""
     client._marks.advance("fan1", tracked(1))
@@ -392,22 +392,65 @@ def test_a_held_voice_note_that_was_recalled_is_forgotten(client):
     assert client._voice_waits == {}
 
 
-def test_the_accounts_own_voice_note_is_transcribed_too(client):
-    """So the console mirrors what was said, not a bare "voice note"."""
+def _clocked(monkeypatch, delay_ms):
+    """The inbound side's clock, moved by hand, and the human delay before a voice note's right click."""
+    from types import SimpleNamespace
+
+    import douyin4u.inbound as inbound
+
+    now = [1000.0]
+    monkeypatch.setattr(inbound, "time", SimpleNamespace(time=lambda: now[0], localtime=time.localtime))
+    monkeypatch.setattr(inbound, "sample_voice_delay_ms", lambda rng=None: delay_ms, raising=False)
+    return now
+
+
+def test_a_fans_voice_note_is_right_clicked_only_after_a_sampled_human_delay(client, monkeypatch):
+    """A person sees the note arrive, then reaches for it: never within the read that first showed it."""
+    now = _clocked(monkeypatch, 1500)
     client._marks.advance("fan1", tracked(0))
-    client._page = FakePage(panels=[
-        panel(msg_rows(1, "", kind="voice", is_me=True)),
-        panel(msg_rows(1, "语音2。", kind="voice", is_me=True)),
-    ])
+    client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
 
     held, _ = drain(client)
-    (msg,), _ = drain(client)
+    assert (held, client._page.voice_converts) == ([], [])
+    now[0] += 1.4
+    drain(client)
+    assert client._page.voice_converts == []
 
-    assert held == [] and client._page.voice_converts == ["sid1"]
-    assert (msg.is_self, msg.content) == (True, "语音2。")
+    now[0] += 0.2
+    drain(client)
+    assert client._page.voice_converts == ["sid1"]
 
 
-def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(client):
+def test_the_accounts_own_voice_note_is_never_clicked_and_goes_out_at_once_without_text(client):
+    """Transcribing one's own note is no person's habit, and it costs a recognition request the server sees."""
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice", is_me=True), msg_rows(2, "在吗")))
+
+    out, trusted = drain(client)
+
+    assert [(m.type, m.content, m.is_self) for m in out] == [("voice", None, True), ("text", "在吗", False)]
+    assert trusted is True and client._page.voice_converts == []
+
+
+@pytest.mark.parametrize("change", [
+    lambda page: page.state.update(challenge=True),
+    lambda page: setattr(page, "active_sec_uid", "fan2"),
+], ids=["a challenge", "another conversation"])
+def test_the_menu_item_is_not_clicked_when_the_page_changed_after_the_right_click(client, monkeypatch, change):
+    """The guard is asked before each of the two clicks: a challenge, or the operator opening another fan, between
+    them leaves 转文字 unclicked and the page alone."""
+    _clocked(monkeypatch, 0)
+    client._marks.advance("fan1", tracked(0))
+    page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
+    page.on_menu = lambda: change(page)
+    client._page = page
+
+    drain(client)
+
+    assert page.voice_converts == []
+
+
+def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(client, no_voice_delay):
     client._marks.advance("fan1", tracked(0))
     client._marks.advance("fan2", tracked(10))
     client._page = FakePage(

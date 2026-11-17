@@ -17,14 +17,16 @@ from douyin4u import Douyin
 from fake_douyin import fake_image
 from fakes import CDP_URL
 from douyin4u.ingest import read_panel_messages
+from douyin4u.page.chat_page import ChatPage
 from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
-    JS_CONVERT_VOICE,
     JS_DETECT_STATE,
     JS_READ_FILE_MODAL,
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
+    JS_TRANSCRIBE_ITEM,
+    JS_VOICE_NOTE,
     script_arg,
 )
 
@@ -170,25 +172,29 @@ def test_a_message_kept_to_its_sender_is_flagged(fake_page):
 
 
 # ------------------------------------------------------------------- voice
-def test_convert_voice_clicks_only_its_menu_item_and_the_transcript_is_read(fake_page):
+def test_a_voice_note_is_transcribed_through_its_menu_and_nothing_else_in_it_is_clicked(fake_page):
     load(fake_page)
     voice = run(fake_page, JS_READ_PANEL)["items"][2]
+    chat = ChatPage(fake_page)
 
-    assert run(fake_page, JS_CONVERT_VOICE, serverId=voice["server_id"]) == {"voice_convert": "clicked"}
+    assert run(fake_page, JS_TRANSCRIBE_ITEM) == {"count": 0}
+    assert chat.open_voice_menu(voice["server_id"]) == "menu"
+    assert chat.click_transcribe() == "clicked"
     fake_page.wait_for_function("() => document.querySelector('.MessageItemAudiovoiceText')")
 
     assert run(fake_page, JS_READ_PANEL)["items"][2]["transcript"] == "语音内容"
-    assert run(fake_page, JS_CONVERT_VOICE, serverId=voice["server_id"]) == {"voice_convert": "already"}
+    assert run(fake_page, JS_VOICE_NOTE, serverId=voice["server_id"]) == {"status": "already"}
     # 撤回 and 删除 share the menu; neither was ever clicked.
     assert fake_page.evaluate("() => window.__fake.log") == []
 
 
-def test_convert_voice_says_why_when_there_is_nothing_to_convert(fake_page):
+def test_the_voice_note_script_says_why_there_is_nothing_to_click(fake_page):
     load(fake_page)
-    text = run(fake_page, JS_READ_PANEL)["items"][0]
+    text, own = run(fake_page, JS_READ_PANEL)["items"][:2]
 
-    assert run(fake_page, JS_CONVERT_VOICE, serverId="no-such-id") == {"voice_convert": "not_on_screen"}
-    assert run(fake_page, JS_CONVERT_VOICE, serverId=text["server_id"]) == {"voice_convert": "not_voice"}
+    assert run(fake_page, JS_VOICE_NOTE, serverId="no-such-id") == {"status": "not_on_screen"}
+    assert run(fake_page, JS_VOICE_NOTE, serverId=text["server_id"]) == {"status": "not_voice"}
+    assert run(fake_page, JS_VOICE_NOTE, serverId=own["server_id"]) == {"status": "own"}
 
 
 # ------------------------------------------------------------------ scroll

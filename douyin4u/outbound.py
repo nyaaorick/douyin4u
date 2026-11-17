@@ -26,12 +26,13 @@ from typing import NamedTuple
 
 from douyin4u.dymsg import TYPE_IMAGE
 from douyin4u.humanize import (
+    sample_click_to_type_ms,
     sample_inter_line_ms,
-    sample_keystroke_ms,
     sample_pre_enter_ms,
     sample_reading_ms,
-    sample_thinking_pause_ms,
+    time_keys,
 )
+from douyin4u.ime import plan_line
 from douyin4u.page.selectors import MESSAGE_KINDS
 
 logger = logging.getLogger(__name__)
@@ -402,13 +403,20 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
     # either one leaves the click below failing on an invisible element.
     chat.bring_to_front()
 
-    try:
-        chat.click_composer(timeout_ms=8000)
-        clear_composer(chat)
-    except Exception as e:
-        logger.error(f"[Douyin4u] could not focus the composer: {e}")
-        clear_composer(chat)
-        return not_sent(REASON_COMPOSER_CLICK_FAILED)
+    # A caret already in the composer -- the line before left it there, Enter
+    # does not move it -- is typed on without a click, as a person does: a
+    # click before every line would be a pattern of its own (review
+    # 2026-11-16, M1). Otherwise the click, and the beat before the first key.
+    state = chat.composer_state()
+    if not (state.ok and state.value.get("focused")):
+        try:
+            chat.click_composer(timeout_ms=8000)
+        except Exception as e:
+            logger.error(f"[Douyin4u] could not focus the composer: {e}")
+            clear_composer(chat)
+            return not_sent(REASON_COMPOSER_CLICK_FAILED)
+        pause(sample_click_to_type_ms())
+    clear_composer(chat)
 
     # Typing goes wherever the caret is. A composer that does not hold it
     # scatters the reply across the page instead of sending it, so this
@@ -546,27 +554,28 @@ def confirm_sent(chat, text: str, expected: str, baseline) -> LineOutcome:
 
 
 def type_like_a_person(chat, text: str, pause=None):
-    """Type *text* one character at a time, with sampled gaps.
+    """Type *text* key by key: the presses ime.plan_line plans from the IME's
+    mode (pinyin compositions for Han characters, the US keyboard for the
+    rest), held and spaced as humanize.time_keys samples them.
 
-    Playwright's own ``delay=`` applies one fixed interval to the entire
-    string, and a fixed 25ms interval is exactly the signature that
-    preceded the 2026-09-15 logout: perfectly even keystrokes, which the
-    page's own input telemetry reports server-side. Driving the loop from
-    here is what makes a per-character distribution -- and the occasional
-    longer pause once a clause closes -- possible at all.
+    Typing one character at a time with sampled gaps replaced a fixed 25ms
+    interval, exactly the signature that preceded the 2026-09-15 logout:
+    perfectly even keystrokes, which the page's own input telemetry reports
+    server-side. The keys replaced bare text insertions for every Han
+    character (review 2026-11-16, F15): a shape no keyboard produces.
 
     The cost is real: a long reply takes seconds to type, and this is the
     same thread that scans for inbound messages, so the client reads nothing
     else while it types, except for what ``pause`` reads in its waits (the
-    client's reads the conversation being typed into).
+    client's reads the conversation being typed into). A key's own dwell is
+    the page's wait; the gap after it is ``pause``'s, so a stop comes between
+    two keys.
     """
     pause = pause or chat.wait
-    for char in text:
-        chat.type(char)
-        pause(sample_keystroke_ms())
-        thinking = sample_thinking_pause_ms(char)
-        if thinking:
-            pause(thinking)
+    keys, _mode = plan_line(text, chat.ime_mode)
+    for key in time_keys(keys):
+        chat.press_key(key)
+        pause(key.after)
 
 
 def clear_composer(chat):
@@ -587,7 +596,7 @@ def clear_composer(chat):
             return
         # Playwright's ControlOrMeta is Meta on macOS and Control elsewhere:
         # Control+A on macOS only moves the caret to the line's start.
-        chat.press("ControlOrMeta+A")
+        chat.press("ControlOrMeta+KeyA")
         chat.press("Backspace")
     except Exception as e:
         logger.warning(f"[Douyin4u] could not clear the composer: {e}")
