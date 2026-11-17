@@ -155,10 +155,9 @@ def _composition(chars: str, rng) -> list:
 
 
 def _needs(char: str):
-    """The mode *char* is typed in, or None when either will do."""
-    if char in _ASCII:
-        return None if char == " " or char.isdigit() else MODE_EN
-    return MODE_ZH
+    """The mode an ASCII *char* is typed in: English, which a Chinese-mode IME would turn its letters and
+    punctuation away from; None for a digit or a space, which either mode passes through."""
+    return None if char == " " or char.isdigit() else MODE_EN
 
 
 def _units(text: str):
