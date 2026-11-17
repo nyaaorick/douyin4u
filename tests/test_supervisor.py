@@ -530,7 +530,6 @@ def test_a_failed_attach_over_cdp_is_retried_on_a_fresh_driver(monkeypatch):
 
 
 # ------------------------------------------- what Playwright is told about this Chrome (review 7, G-11)
-@pytest.mark.xfail(strict=True, reason="G-11: the driver treats Chrome as remote and applies its default overrides")
 def test_every_attach_tells_the_driver_chrome_is_local_and_keeps_its_own_defaults(monkeypatch):
     """Without ``is_local`` a file is not handed to Chrome as a path: the driver reads it, builds a ``File`` in the page
     and dispatches scripted events (``isTrusted: false``), and refuses a file over 50 MB. Without ``no_defaults`` it
@@ -550,6 +549,16 @@ def test_every_attach_tells_the_driver_chrome_is_local_and_keeps_its_own_default
 
     expected = {"is_local": True, "no_defaults": True}
     assert stale.connect_options == [expected] and fresh.connect_options == [expected]
+
+
+def test_a_debug_port_on_another_machine_is_not_called_local():
+    """A path on this machine means nothing to a Chrome elsewhere: the driver must send it the file's bytes."""
+    dy = Douyin("http://192.0.2.7:9333")
+    dy._playwright = FakeDriver(FakeBrowser(Tab()))
+
+    dy._connect()
+
+    assert dy._playwright.connect_options == [{"is_local": False, "no_defaults": True}]
 
 
 # ---------------------------------------- restart Chrome only when it is dead

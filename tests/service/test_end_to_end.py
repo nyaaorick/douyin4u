@@ -354,7 +354,6 @@ def test_a_send_media_job_walks_the_dialog_to_locally_confirmed(agent):
     assert (own["direction"], own["origin"]) == ("outbound", "api")
 
 
-@pytest.mark.xfail(strict=True, reason="G-11: the driver is not told Chrome is local, so it builds the file in the page")
 def test_an_image_file_reaches_chrome_by_its_path_not_through_scripted_events(agent):
     """With ``is_local`` the driver hands Chrome the file's path (``DOM.setFileInputFiles``), and the page's
     ``change`` event is the browser's own. Without it the driver reads the file, builds a ``File`` in the page and

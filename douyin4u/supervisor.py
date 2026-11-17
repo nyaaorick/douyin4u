@@ -108,6 +108,9 @@ def first_douyin_tab(browser, chat_url: str = CHAT_URL):
     return douyin_tab
 
 
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 def _debug_port(cdp_url: str):
     """The port written in *cdp_url*, or None when there is none."""
     try:
@@ -199,7 +202,7 @@ class BrowserSupervisor:
         logger.info(f"[Douyin4u] connecting to the browser at {self.cdp_url}...")
         try:
             self._playwright = _sync_playwright().start()
-            self._browser = self._playwright.chromium.connect_over_cdp(self.cdp_url)
+            self._browser = self._connect()
         except Exception as e:
             self.last_error = str(e)
             logger.warning(f"[Douyin4u] could not attach to a browser at {self.cdp_url}: {e}")
@@ -520,7 +523,7 @@ class BrowserSupervisor:
             try:
                 if self._playwright is None:
                     self._playwright = _sync_playwright().start()
-                self._browser = self._playwright.chromium.connect_over_cdp(self.cdp_url)
+                self._browser = self._connect()
             except Exception as e:
                 self._teardown()  # a fresh driver next time
                 return f"could not attach over CDP: {e}"
@@ -574,6 +577,18 @@ class BrowserSupervisor:
                 return page
             time.sleep(_TAB_POLL_SECONDS)
 
+
+    def _connect(self):
+        """Attach the driver to the browser at ``cdp_url``.
+
+        ``is_local`` (a debug port on this machine: always, in the container): the driver and Chrome share a
+        filesystem, so a file is handed to Chrome as a path (``DOM.setFileInputFiles``, the browser's own events).
+        Without it the driver reads the file, builds a ``File`` in the page and dispatches ``input`` and ``change``
+        itself (``isTrusted: false``), and refuses one over 50 MB. ``no_defaults``: the driver leaves the real
+        profile's browser context as it is, with no focus emulation, no emulated media and no download interception.
+        """
+        local = (urlparse(self.cdp_url or "").hostname or "") in _LOOPBACK_HOSTS
+        return self._playwright.chromium.connect_over_cdp(self.cdp_url, is_local=local, no_defaults=True)
 
     def _teardown(self):
         """Close this process's Playwright connection, on the page thread."""
