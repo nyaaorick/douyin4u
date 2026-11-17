@@ -11,16 +11,12 @@ from collections import Counter
 
 import pytest
 
-F15 = "S27/F15: a line is not planned as IME-shaped key presses (no douyin4u.ime)"
-
-
 def _plan(text, mode="zh", seed=1):
     from douyin4u import ime
 
     return ime.plan_line(text, mode, random.Random(seed))
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 @pytest.mark.parametrize("text", ["你好呀", "在的，明天下午见", "OK呀，3点见 bye", "哈哈😊好的", "“真的？”她说……", "abc DEF 123"])
 def test_a_planned_line_commits_exactly_its_text(text):
     keys, _mode = _plan(text)
@@ -28,7 +24,6 @@ def test_a_planned_line_commits_exactly_its_text(text):
     assert "".join(k.commit for k in keys) == text
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_han_characters_are_typed_as_their_pinyin_and_committed_in_chunks_of_one_to_four():
     from douyin4u import ime
 
@@ -43,7 +38,6 @@ def test_han_characters_are_typed_as_their_pinyin_and_committed_in_chunks_of_one
     assert {k.code for k in commits} <= {"Space", "Digit2", "Digit3"}
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_the_composition_grows_a_letter_at_a_time_with_its_syllables_marked():
     from douyin4u import ime
 
@@ -54,7 +48,6 @@ def test_the_composition_grows_a_letter_at_a_time_with_its_syllables_marked():
     assert chunked in (["n", "ni", "ni'h", "ni'ha", "ni'hao"], ["n", "ni", "h", "ha", "hao"])
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_chunks_lean_to_two_characters():
     from douyin4u import ime
 
@@ -65,7 +58,6 @@ def test_chunks_lean_to_two_characters():
     assert sizes.most_common(1)[0][0] == 2 and set(sizes) == {1, 2, 3, 4}
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_chinese_punctuation_is_one_ime_key_that_commits_it_without_a_composition():
     from douyin4u import ime
 
@@ -78,7 +70,6 @@ def test_chinese_punctuation_is_one_ime_key_that_commits_it_without_a_compositio
     assert (question.code, question.shift, question.commit) == ("Slash", True, "？")
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_ascii_letters_switch_the_ime_to_english_with_a_shift_tap_and_han_switches_it_back():
     from douyin4u import ime
 
@@ -92,7 +83,6 @@ def test_ascii_letters_switch_the_ime_to_english_with_a_shift_tap_and_han_switch
     assert mode == "zh"
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_the_mode_a_line_ends_in_is_where_the_next_one_starts():
     from douyin4u import ime
 
@@ -102,7 +92,6 @@ def test_the_mode_a_line_ends_in_is_where_the_next_one_starts():
     assert mode == "en" and keys[0].kind == ime.KEY
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_an_emoji_is_inserted_with_no_key():
     from douyin4u import ime
 
@@ -111,7 +100,6 @@ def test_an_emoji_is_inserted_with_no_key():
     assert (key.kind, key.code, key.commit) == (ime.INSERT, "", "😊")
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_a_han_character_outside_the_table_is_still_typed_as_a_real_syllable_and_always_the_same_one():
     from douyin4u import ime
 

@@ -182,17 +182,58 @@ class ClickablePage(FakePage):
         return super().evaluate(js, *args, **kwargs)
 
 
+_MODIFIERS = ("Shift", "Control", "Meta", "Alt", "ControlOrMeta")
+
+
 class _FakeKeyboard:
+    """Playwright's keyboard, as far as the send path uses it. A key acts when it comes up, so the dwell between is
+    the page's wait before it; one pressed with a modifier other than Shift is a chord (select-all) and types
+    nothing."""
+
+    def __init__(self, page):
+        self._page = page
+        self._held = set()
+
+    def down(self, key):
+        self._page.on_input()
+        if key in _MODIFIERS:
+            self._held.add(key)
+
+    def up(self, key):
+        if key in _MODIFIERS:
+            self._held.discard(key)
+        elif not self._held - {"Shift"}:
+            self._page.press_key(key)
+
+    def insert_text(self, text):
+        self._page.on_input()
+        self._page._type_char(text)
+
+
+class _FakeInputSession:
+    """The CDP session the IME's keys go through: a composition shows in the composer that holds the caret until
+    a commit puts its text there for good."""
+
     def __init__(self, page):
         self._page = page
 
-    def type(self, char):
-        self._page.on_input()
-        self._page.press_key(char)
+    def send(self, method, params=None):
+        params = params or {}
+        if method == "Input.dispatchKeyEvent" and params.get("type") == "rawKeyDown":
+            self._page.on_input()
+        elif method == "Input.imeSetComposition":
+            self._page.preedit = params["text"] if self._page.focused else ""
+        elif method == "Input.insertText":
+            self._page.preedit = ""
+            self._page._type_char(params["text"])
 
-    def press(self, key):
-        self._page.on_input()
-        self._page.press_key(key)
+
+class _FakeContext:
+    def __init__(self, page):
+        self._page = page
+
+    def new_cdp_session(self, page):
+        return _FakeInputSession(self._page)
 
 
 class _FakeLocator:
@@ -243,7 +284,10 @@ class FakeSendPage(FakePage):
         self.ack = ack
         self.typed = []
         self.delivered = []
+        # A composition not committed yet: shown in the composer, not typed.
+        self.preedit = ""
         self.keyboard = _FakeKeyboard(self)
+        self.context = _FakeContext(self)
 
     def locator(self, selector):
         return _FakeLocator(self)
@@ -257,8 +301,6 @@ class FakeSendPage(FakePage):
     def press_key(self, key):
         if key == "Backspace":
             self.composer = ""
-        elif key == "ControlOrMeta+A":
-            pass
         elif key == "Enter":
             if self.enter_behaviour == "keep":
                 return
@@ -269,13 +311,13 @@ class FakeSendPage(FakePage):
             self._type_char(key)
 
     def _type_char(self, char):
-        # Keystrokes go wherever the caret is; a composer that does not have
-        # it simply never sees them.
+        """Text a key typed or an IME committed (a whole chunk at once). Keystrokes go wherever the caret is; a
+        composer that does not have it simply never sees them."""
         if not self.focused:
             return
         self.composer += char
         self.typed.append(char)
-        if self.steal_focus_after is not None and len(self.typed) >= self.steal_focus_after:
+        if self.steal_focus_after is not None and len("".join(self.typed)) >= self.steal_focus_after:
             self.focused = False
 
     def deliver(self, text):
@@ -297,7 +339,7 @@ class FakeSendPage(FakePage):
     def evaluate(self, js, *args, **kwargs):
         if js is JS_COMPOSER_STATE:
             self.evaluated.append(js)
-            return json.dumps({"text": self.composer, "focused": self.focused})
+            return json.dumps({"text": self.composer + self.preedit, "focused": self.focused})
         return super().evaluate(js, *args, **kwargs)
 
 

@@ -34,19 +34,25 @@ _DAY = 86400
 
 # ------------------------------------------------------------- send estimate
 def _sampled_send_ms(lines, opens, rng):
-    """One send's sampled parts, the way outbound.py waits them out."""
+    """One send's sampled parts, the way outbound.py and the page wait them out: each line's planned keys as
+    timed, the beat before Enter and Enter held."""
+    from douyin4u import ime
+    from douyin4u.humanize import sample_key_dwell_ms, time_keys
+
     total = sample_reading_ms(len("\n".join(lines)), rng) if opens else 0
+    mode = ime.MODE_ZH
     for position, line in enumerate(lines):
         if position:
             total += sample_inter_line_ms(len(line), rng)
-        for char in line:
-            total += sample_keystroke_ms(rng) + sample_thinking_pause_ms(char, rng)
-        total += sample_pre_enter_ms(rng)
+        keys, mode = ime.plan_line(line, mode, rng)
+        total += sum(k.lead + k.dwell + k.lag + k.after for k in time_keys(keys, rng))
+        total += sample_pre_enter_ms(rng) + sample_key_dwell_ms(rng)
     return total
 
 
 @pytest.mark.parametrize("lines, opens", [
     (["你好呀，在的呢"], False),
+    (["OK呀，3点见 bye", "哈哈😊好的"], False),
     (["你好呀，在的呢"], True),
     (["今天下午三点到，记得带上东西。"] * 3, False),
     (["今天下午三点到，记得带上东西。"] * 10, True),
@@ -119,11 +125,9 @@ def test_pre_enter_delay_stays_inside_its_clamp():
 
 
 # ------------------------------------------------------ dwell, points, paths (S27)
-F15 = "S27/F15: keys are not timed as IME key presses (no humanize.time_keys)"
 F32 = "S27/F32: no dwell for keys or buttons, no click point, no pointer path"
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_a_key_or_a_button_is_held_down_for_a_sampled_dwell():
     from douyin4u.humanize import sample_click_dwell_ms, sample_key_dwell_ms
 
@@ -180,7 +184,6 @@ def test_a_short_pointer_move_takes_less_time_than_a_long_one():
     assert long > short * 1.5
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_planned_keys_are_timed_a_letter_before_its_commit_with_a_look_at_the_candidates():
     from douyin4u import ime
     from douyin4u.humanize import time_keys

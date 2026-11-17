@@ -31,7 +31,6 @@ SCENARIO = {
     "active": OTHER,
 }
 
-F15 = "S27/F15: Han text reaches the page as bare text insertions, with no key or composition events"
 F32 = "S27/F32: keys and buttons have no dwell, and a click lands on an element's exact centre with no pointer path"
 
 
@@ -128,7 +127,6 @@ def test_every_input_event_is_trusted_but_the_compositionend_chrome_dispatches_i
     assert [e for e in events if not e["trusted"] and e["type"] != "compositionend"] == []
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_each_han_character_arrives_with_pinyin_key_presses_and_a_composition(sent):
     """A pinyin IME: keydowns the page reads as "Process" (keyCode 229) for the letters and the key that commits,
     keyups with the letter itself, and compositionstart / compositionupdate / compositionend around 1-4
@@ -152,7 +150,6 @@ def test_each_han_character_arrives_with_pinyin_key_presses_and_a_composition(se
     assert len(_of(events, "compositionstart", "compositionupdate", "compositionend")) / han >= 1.5
 
 
-@pytest.mark.xfail(strict=True, reason=F15)
 def test_ascii_arrives_as_real_keys_and_a_capital_with_shift_held(sent):
     _report, events, _boxes, _messages = sent
     downs = [e for e in _of(events, "keydown") if e["key"] in ("O", "K", "b", "y", "e", "3", " ")]
@@ -161,7 +158,6 @@ def test_ascii_arrives_as_real_keys_and_a_capital_with_shift_held(sent):
     assert all(e["shift"] for e in downs if e["key"] in "OK") and not any(e["shift"] for e in downs if e["key"] in "bye")
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_every_key_is_held_down_for_a_sampled_dwell(sent):
     _report, events, _boxes, _messages = sent
     held, pending = [], {}

@@ -39,13 +39,17 @@ import random
 from collections import deque
 from typing import Optional, Tuple
 
+from douyin4u import ime
+
 _MINUTES_PER_DAY = 24 * 60
 _SECONDS_PER_HOUR = 3600
 _SECONDS_PER_DAY = 86400
 
-# Inter-keystroke interval. Mean sits in the 80-150ms band typical of an
-# unhurried touch typist; the floor is deliberately well above the old fixed
-# 25ms, which is faster than a human sustains.
+# The gap from one key's release to the next key's press. With a key's own
+# dwell (below) a press follows the last one by about 205 ms on average, a
+# typist of about 60 words a minute (keystroke studies put the mean near
+# 240 ms); the floor is deliberately well above the old fixed 25ms, which is
+# faster than a human sustains.
 _KEYSTROKE_MEAN_MS = 110.0
 _KEYSTROKE_STDDEV_MS = 35.0
 _KEYSTROKE_MIN_MS = 45
@@ -89,8 +93,43 @@ _INTER_LINE_MIN_MS = 700
 _INTER_LINE_MAX_MS = 5000
 
 
+# How long a key is held down, and a mouse button (S27; review 2026-11-16, M1): a key press and its release in the
+# same millisecond is no hand's. People hold a key for about a tenth of a second (keystroke studies put the mean
+# near 115 ms); a click is held a little longer.
+_KEY_DWELL_MEAN_MS = 95.0
+_KEY_DWELL_STDDEV_MS = 25.0
+_KEY_DWELL_MIN_MS = 40
+_KEY_DWELL_MAX_MS = 200
+_CLICK_DWELL_MEAN_MS = 105.0
+_CLICK_DWELL_STDDEV_MS = 30.0
+_CLICK_DWELL_MIN_MS = 50
+_CLICK_DWELL_MAX_MS = 250
+
+# Shift goes down a beat before the key it modifies and comes up a beat after it.
+_MODIFIER_MEAN_MS = 65.0
+_MODIFIER_STDDEV_MS = 25.0
+_MODIFIER_MIN_MS = 25
+_MODIFIER_MAX_MS = 180
+
+# After the last pinyin letter of a chunk, before the key that commits it: reading the IME's candidates.
+_CANDIDATES_MEAN_MS = 330.0
+_CANDIDATES_STDDEV_MS = 120.0
+_CANDIDATES_MIN_MS = 120
+_CANDIDATES_MAX_MS = 900
+
+# From the click into the composer to the first key: nobody types the instant the click lands.
+_CLICK_TO_TYPE_MEAN_MS = 450.0
+_CLICK_TO_TYPE_STDDEV_MS = 150.0
+_CLICK_TO_TYPE_MIN_MS = 200
+_CLICK_TO_TYPE_MAX_MS = 1000
+
+
 def _clamp(value: float, low: int, high: int) -> int:
     return int(max(low, min(high, value)))
+
+
+def _gauss(rng, mean: float, stddev: float, low: int, high: int) -> int:
+    return _clamp(_rng(rng).gauss(mean, stddev), low, high)
 
 
 def _rng(rng):
@@ -116,12 +155,7 @@ def sample_thinking_pause_ms(prev_char: str, rng=None) -> int:
     free to skip the wait entirely.
     """
     r = _rng(rng)
-    chance = (
-        _PAUSE_AFTER_PUNCTUATION_CHANCE
-        if prev_char and prev_char in _PUNCTUATION
-        else _PAUSE_MID_TEXT_CHANCE
-    )
-    if r.random() >= chance:
+    if r.random() >= _pause_chance(prev_char):
         return 0
     return _clamp(
         r.gauss(_PAUSE_MEAN_MS, _PAUSE_STDDEV_MS), _PAUSE_MIN_MS, _PAUSE_MAX_MS
@@ -136,6 +170,56 @@ def sample_pre_enter_ms(rng=None) -> int:
         _PRE_ENTER_MIN_MS,
         _PRE_ENTER_MAX_MS,
     )
+
+
+def sample_key_dwell_ms(rng=None) -> int:
+    """How long a key is held down."""
+    return _gauss(rng, _KEY_DWELL_MEAN_MS, _KEY_DWELL_STDDEV_MS, _KEY_DWELL_MIN_MS, _KEY_DWELL_MAX_MS)
+
+
+def sample_click_dwell_ms(rng=None) -> int:
+    """How long a mouse button is held down for a click."""
+    return _gauss(rng, _CLICK_DWELL_MEAN_MS, _CLICK_DWELL_STDDEV_MS, _CLICK_DWELL_MIN_MS, _CLICK_DWELL_MAX_MS)
+
+
+def sample_modifier_ms(rng=None) -> int:
+    """The beat between a modifier going down and its key, or between the key coming up and the modifier."""
+    return _gauss(rng, _MODIFIER_MEAN_MS, _MODIFIER_STDDEV_MS, _MODIFIER_MIN_MS, _MODIFIER_MAX_MS)
+
+
+def sample_candidates_ms(rng=None) -> int:
+    """The look at the IME's candidates before the key that commits them."""
+    return _gauss(rng, _CANDIDATES_MEAN_MS, _CANDIDATES_STDDEV_MS, _CANDIDATES_MIN_MS, _CANDIDATES_MAX_MS)
+
+
+def sample_click_to_type_ms(rng=None) -> int:
+    """From a click into the composer to the first key typed there."""
+    return _gauss(rng, _CLICK_TO_TYPE_MEAN_MS, _CLICK_TO_TYPE_STDDEV_MS, _CLICK_TO_TYPE_MIN_MS,
+                  _CLICK_TO_TYPE_MAX_MS)
+
+
+def time_keys(keys, rng=None) -> list:
+    """*keys* (ime.plan_line's) with their waits filled in (``ime.Key``): every key a dwell, a shifted one Shift's
+    lead and lag, and after each the gap before the next -- a keystroke gap, which after a committed character or a
+    typed one may grow by a thinking pause (``sample_thinking_pause_ms``), and before the key that commits a
+    composition the look at its candidates. An insert has no key to hold."""
+    keys = list(keys)
+    out = []
+    for position, key in enumerate(keys):
+        following = keys[position + 1] if position + 1 < len(keys) else None
+        if key.kind == ime.LETTER and following is not None and following.kind == ime.COMMIT:
+            after = sample_candidates_ms(rng)
+        else:
+            after = sample_keystroke_ms(rng)
+            if key.commit:
+                after += sample_thinking_pause_ms(key.commit[-1], rng)
+        out.append(key._replace(
+            dwell=0 if key.kind == ime.INSERT else sample_key_dwell_ms(rng),
+            lead=sample_modifier_ms(rng) if key.shift else 0,
+            lag=sample_modifier_ms(rng) if key.shift else 0,
+            after=after,
+        ))
+    return out
 
 
 def _scaled_with_jitter(base_ms: int, per_char_ms: int, length: int,
@@ -182,11 +266,17 @@ def _scaled_mean(base_ms: int, per_char_ms: int, length: int, low: int, high: in
     return float(max(low, min(high, base_ms + per_char_ms * max(0, length))))
 
 
+def _pause_chance(char: str) -> float:
+    return _PAUSE_AFTER_PUNCTUATION_CHANCE if char and char in _PUNCTUATION else _PAUSE_MID_TEXT_CHANCE
+
+
 def estimate_send_ms(lines, opens: bool = False) -> int:
     """How long a send of *lines* takes on average, in ms, from the samplers
-    it waits out: keystrokes and thinking pauses per character, the beat
-    before each Enter, the gaps between lines, and the reading pause when the
-    conversation has to be opened first (*opens*).
+    it waits out: each line's planned keys (ime.plan_line) as time_keys
+    times them -- their dwell, Shift's lead and lag, the gaps and thinking
+    pauses after them and the look at the candidates before each commit --,
+    the beat before each Enter and Enter held, the gaps between lines, and
+    the reading pause when the conversation has to be opened first (*opens*).
 
     What a host plans a deadline (a job's ``ttl_seconds``) and a rhythm with;
     computed here, beside the samplers, so the two cannot drift apart. Not
@@ -197,23 +287,36 @@ def estimate_send_ms(lines, opens: bool = False) -> int:
     lines = list(lines)
     if not lines:
         return 0
-    keystroke = _clamped_normal_mean(_KEYSTROKE_MEAN_MS, _KEYSTROKE_STDDEV_MS,
-                                     _KEYSTROKE_MIN_MS, _KEYSTROKE_MAX_MS)
-    pause = _clamped_normal_mean(_PAUSE_MEAN_MS, _PAUSE_STDDEV_MS, _PAUSE_MIN_MS, _PAUSE_MAX_MS)
-    pre_enter = _clamped_normal_mean(_PRE_ENTER_MEAN_MS, _PRE_ENTER_STDDEV_MS,
-                                     _PRE_ENTER_MIN_MS, _PRE_ENTER_MAX_MS)
+
+    def mean(m, sd, low, high):
+        return _clamped_normal_mean(m, sd, low, high)
+
+    keystroke = mean(_KEYSTROKE_MEAN_MS, _KEYSTROKE_STDDEV_MS, _KEYSTROKE_MIN_MS, _KEYSTROKE_MAX_MS)
+    pause = mean(_PAUSE_MEAN_MS, _PAUSE_STDDEV_MS, _PAUSE_MIN_MS, _PAUSE_MAX_MS)
+    pre_enter = mean(_PRE_ENTER_MEAN_MS, _PRE_ENTER_STDDEV_MS, _PRE_ENTER_MIN_MS, _PRE_ENTER_MAX_MS)
+    dwell = mean(_KEY_DWELL_MEAN_MS, _KEY_DWELL_STDDEV_MS, _KEY_DWELL_MIN_MS, _KEY_DWELL_MAX_MS)
+    modifier = mean(_MODIFIER_MEAN_MS, _MODIFIER_STDDEV_MS, _MODIFIER_MIN_MS, _MODIFIER_MAX_MS)
+    candidates = mean(_CANDIDATES_MEAN_MS, _CANDIDATES_STDDEV_MS, _CANDIDATES_MIN_MS, _CANDIDATES_MAX_MS)
     total = 0.0
     if opens:
         total += _scaled_mean(_READING_BASE_MS, _READING_PER_CHAR_MS, len("\n".join(lines)),
                               _READING_MIN_MS, _READING_MAX_MS)
+    mode = ime.MODE_ZH
     for position, line in enumerate(lines):
         if position:
             total += _scaled_mean(_INTER_LINE_BASE_MS, _INTER_LINE_PER_CHAR_MS, len(line),
                                   _INTER_LINE_MIN_MS, _INTER_LINE_MAX_MS)
-        for char in line:
-            chance = _PAUSE_AFTER_PUNCTUATION_CHANCE if char in _PUNCTUATION else _PAUSE_MID_TEXT_CHANCE
-            total += keystroke + chance * pause
-        total += pre_enter
+        shape, mode = ime.line_shape(line, mode)
+        # Every pinyin letter is held; the last of each chunk is followed by the look at the candidates, the rest
+        # by a keystroke gap. Each chunk's commit is a key like any other, after a Han character.
+        total += shape.letters * dwell + (shape.letters - shape.chunks) * keystroke + shape.chunks * candidates
+        total += shape.chunks * (dwell + keystroke + _PAUSE_MID_TEXT_CHANCE * pause)
+        for char, shift in shape.keys:
+            total += dwell + keystroke + _pause_chance(char) * pause + (2 * modifier if shift else 0)
+        total += shape.toggles * (dwell + keystroke)
+        for text in shape.inserts:
+            total += keystroke + _pause_chance(text[-1]) * pause
+        total += pre_enter + dwell
     return int(round(total))
 
 

@@ -26,6 +26,8 @@ import json
 import logging
 from typing import Any, NamedTuple
 
+from douyin4u import ime
+from douyin4u.humanize import sample_key_dwell_ms, sample_modifier_ms
 from douyin4u.page.scripts import (
     JS_CHECK_SELECTORS,
     JS_COMPOSER_STATE,
@@ -71,6 +73,10 @@ class ChatPage:
 
     def __init__(self, page):
         self.raw = page
+        # The IME's mode as the keys pressed here left it (ime.plan_line plans each line from it).
+        self.ime_mode = ime.MODE_ZH
+        # The CDP session the IME's keys go through, opened on the first one.
+        self._input = None
 
     # ------------------------------------------------------------- reads
     @property
@@ -185,11 +191,75 @@ class ChatPage:
         buttons = self.raw.locator(SELECTORS["file_modal"]).locator(SELECTORS["file_modal_button"])
         buttons.filter(has_text=text).first.click(timeout=timeout_ms)
 
-    def type(self, text: str) -> None:
-        self.raw.keyboard.type(text)
+    def press(self, keys: str) -> None:
+        """Press *keys* -- "Enter", or a chord such as "ControlOrMeta+KeyA" -- as a hand does: each modifier down
+        a beat before the key, the key held for a sampled dwell, the modifiers up a beat after it. Playwright's
+        own press releases a key the moment it is down (review 2026-11-16, M1)."""
+        *modifiers, key = keys.split("+")
+        keyboard = self.raw.keyboard
+        for modifier in modifiers:
+            keyboard.down(modifier)
+            self.wait(sample_modifier_ms())
+        keyboard.down(key)
+        self.wait(sample_key_dwell_ms())
+        keyboard.up(key)
+        for modifier in reversed(modifiers):
+            self.wait(sample_modifier_ms())
+            keyboard.up(modifier)
 
-    def press(self, key: str) -> None:
-        self.raw.keyboard.press(key)
+    def press_key(self, key: "ime.Key") -> None:
+        """Press one planned key (ime.Key) with the waits humanize.time_keys gave it, all but ``after``, which is
+        the caller's (the send's pause). Every event is the browser's own input, never a script's.
+
+        A key the IME takes goes through CDP: a raw keydown the page reads as "Process" (keyCode 229) with the
+        physical key's code, the composition it grows (``Input.imeSetComposition``) or the text it commits
+        (``Input.insertText``, the call a real IME's commit reaches too), and after the dwell a keyup naming the
+        key. Any other key is Playwright's, which names it on both. Read back on the fake page in Chrome 156:
+        compositionstart at the first letter, compositionupdate, beforeinput and input (insertCompositionText)
+        at each, and at the commit compositionend with the committed text. That one is untrusted: Chrome
+        dispatches it from its scoped event queue, and ``Input.insertText`` commits through the same
+        ImeCommitText a real IME's commit reaches (tests/test_input_shape.py).
+        """
+        keyboard = self.raw.keyboard
+        if key.kind == ime.INSERT:
+            keyboard.insert_text(key.commit)
+            return
+        if key.shift:
+            keyboard.down("Shift")
+            self.wait(key.lead)
+        if key.ime:
+            self._ime_key(key)
+        else:
+            name = "Shift" if key.kind == ime.TOGGLE else key.commit
+            keyboard.down(name)
+            self.wait(key.dwell)
+            keyboard.up(name)
+        if key.shift:
+            self.wait(key.lag)
+            keyboard.up("Shift")
+        if key.kind == ime.TOGGLE:
+            self.ime_mode = ime.MODE_EN if self.ime_mode == ime.MODE_ZH else ime.MODE_ZH
+
+    def _ime_key(self, key) -> None:
+        if self._input is None:
+            self._input = self.raw.context.new_cdp_session(self.raw)
+        name, shifted, key_code = ime.US_KEYS[key.code]
+        modifiers = 8 if key.shift else 0  # CDP's Shift bit; Playwright holds the key itself
+        self._input.send("Input.dispatchKeyEvent", {
+            "type": "rawKeyDown", "key": "Process", "code": key.code, "windowsVirtualKeyCode": 229,
+            "modifiers": modifiers,
+        })
+        if key.preedit is not None:
+            end = len(key.preedit)
+            self._input.send("Input.imeSetComposition", {"text": key.preedit, "selectionStart": end,
+                                                          "selectionEnd": end})
+        if key.commit:
+            self._input.send("Input.insertText", {"text": key.commit})
+        self.wait(key.dwell)
+        self._input.send("Input.dispatchKeyEvent", {
+            "type": "keyUp", "key": shifted if key.shift else name, "code": key.code,
+            "windowsVirtualKeyCode": key_code, "modifiers": modifiers,
+        })
 
     def wait(self, ms: int) -> None:
         """Every wait on the page thread comes here: Playwright's own wait,
