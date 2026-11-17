@@ -29,7 +29,7 @@ def test_an_image_is_queued_and_the_page_thread_sends_it_as_an_image_not_as_text
     assert (handle.started, handle.done, handle.total) == (False, False, 1)
     client._run_sends()
     assert calls == [("image", "fan1", "/data/pic.jpg", hook)]
-    assert handle.done and handle.wait(0).status == STATUS_OK
+    assert handle.done and handle.result.status == STATUS_OK
 
 
 def test_an_image_send_can_be_withdrawn_before_it_starts(client):

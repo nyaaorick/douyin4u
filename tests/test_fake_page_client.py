@@ -121,7 +121,9 @@ def test_a_reply_is_typed_into_the_fake_page_and_confirmed(attached):
     dy, page = attached
     _until(lambda: dy.status().state == "ready", what="page_state ready")
 
-    result = dy.submit_text("收到", FAN).wait(30)
+    handle = dy.submit_text("收到", FAN)
+    _until(lambda: handle.done, seconds=30, what="the send's end")
+    result = handle.result
 
     assert result.status == STATUS_OK and (result.sent, result.total) == (1, 1)
     sent = [m["text"] for m in _fake_state(page)["conversations"][0]["messages"] if m["fromMe"]]

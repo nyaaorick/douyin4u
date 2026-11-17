@@ -116,8 +116,7 @@ class SendHandle:
 
     What a caller holds after ``submit_text``: ``started`` once the page
     thread has taken it (keys may already be pressed), ``done`` once it has
-    a ``result``, ``wait(timeout)`` to block for that, and ``cancel()`` to
-    withdraw it before it starts.
+    a ``result``, and ``cancel()`` to withdraw it before it starts.
 
     ``pending`` -> ``started`` is claimed by the page thread and ``pending``
     -> ``cancelled`` by the caller; the lock makes those two exclusive. That
@@ -164,11 +163,6 @@ class SendHandle:
     @property
     def done(self) -> bool:
         return self._done.is_set()
-
-    def wait(self, timeout: Optional[float] = None) -> Optional[SendResult]:
-        """The result, once there is one within *timeout* seconds; else None."""
-        self._done.wait(timeout)
-        return self.result
 
     def cancel(self) -> bool:
         """Withdraw it if it has not started: True, and ``result`` is
