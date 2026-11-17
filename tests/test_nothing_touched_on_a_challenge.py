@@ -38,7 +38,7 @@ def test_a_tick_whose_send_found_a_challenge_does_not_scan_and_click_a_voice_not
     dy._sink.positions["fan1"] = 60
     dy._page = page
     dy._running = True
-    dy._commands.put(SendHandle("fan1", "你好", 1))
+    dy._commands.put(SendHandle("fan1", "你好"))
 
     dy._tick()
 

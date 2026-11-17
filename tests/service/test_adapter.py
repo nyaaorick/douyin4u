@@ -32,9 +32,8 @@ pytest.importorskip("mcp")
 
 from douyin4u.client import SendHandle as LibraryHandle  # noqa: E402
 from douyin4u.dymsg import DyImage, DyMsg  # noqa: E402
-from douyin4u.outbound import (LINE_NOT_SENT, LINE_SENT, LINE_UNCONFIRMED, STATUS_CANCELLED,  # noqa: E402
-                               STATUS_FAILED, STATUS_NOT_RUNNING, STATUS_OK, ImageLine, LineOutcome,
-                               SendResult, reply_lines)
+from douyin4u.outbound import (LINE_NOT_SENT, LINE_SENT, LINE_UNCONFIRMED, REASON_CANCELLED,  # noqa: E402
+                               ImageLine, LineOutcome, SendResult, reply_lines)
 from douyin4u.service import adapter  # noqa: E402
 from douyin4u.service.adapter import DouyinChannel, LibrarySink, line_result, send_outcome  # noqa: E402
 from douyin4u.service.app import Service, ToolCtx  # noqa: E402
@@ -79,10 +78,10 @@ class FakeDouyin:
         return Status(state=self.state, checked_at_ms=now_ms(), thread_running=self.start_answer)
 
     def submit_text(self, msg, receiver, *, before_enter=None, on_change=None):
-        return self._queued(LibraryHandle(receiver, msg, len(reply_lines(msg)), on_change=on_change))
+        return self._queued(LibraryHandle(receiver, msg, on_change=on_change))
 
     def submit_image(self, receiver, path, *, before_enter=None, on_change=None):
-        return self._queued(LibraryHandle(receiver, "", 1, image=path, on_change=on_change))
+        return self._queued(LibraryHandle(receiver, "", image=path, on_change=on_change))
 
     def _queued(self, handle):
         self.handles.append(handle)
@@ -198,21 +197,20 @@ def test_each_library_line_outcome_maps_to_one_port_outcome(library, outcome, re
 
 # A send that stopped before its first line: SendResult.reason -> line 0's.
 SEND_ROWS = [
-    ("row_not_on_screen", STATUS_FAILED, "target_unverifiable", None),
-    ("open_failed", STATUS_FAILED, "target_mismatch", None),
-    ("roster_unreadable", STATUS_FAILED, "ui_step", None),
-    ("raised", STATUS_FAILED, "ui_step", "raised"),
-    ("", STATUS_FAILED, "ui_step", None),
+    ("row_not_on_screen", "target_unverifiable", None),
+    ("open_failed", "target_mismatch", None),
+    ("roster_unreadable", "ui_step", None),
+    ("raised", "ui_step", "raised"),
+    ("", "ui_step", None),
     # The page thread ended with the send still queued: nothing was typed, so
     # it goes back in the queue like a logout before the first key.
-    ("", STATUS_NOT_RUNNING, "suspended", None),
+    ("not_running", "suspended", None),
 ]
 
 
-@pytest.mark.parametrize("reason, status, port_reason, raised", SEND_ROWS,
-                         ids=[f"{r or 'none'}-{s}" for r, s, _, _ in SEND_ROWS])
-def test_a_send_that_stopped_before_its_first_line_reports_line_zero(reason, status, port_reason, raised):
-    out = send_outcome(SendResult(status, 0, 2, (), reason), 2)
+@pytest.mark.parametrize("reason, port_reason, raised", SEND_ROWS, ids=[r or "none" for r, _, _ in SEND_ROWS])
+def test_a_send_that_stopped_before_its_first_line_reports_line_zero(reason, port_reason, raised):
+    out = send_outcome(SendResult((), reason), 2)
     assert out.lines == (LineResult(0, "not_sent", port_reason),) and out.lines_total == 2
     assert out.raised == raised
 
@@ -222,7 +220,7 @@ def test_a_send_that_lost_the_lines_it_entered_claims_none_of_them():
     though the page thread had reported a line entered. Line 0 is not made
     up as "not sent": the outcome lists nothing, and the service counts the
     ledger's line as unconfirmed."""
-    out = send_outcome(SendResult(STATUS_FAILED, 0, 2, (), ""), 2, entered=1)
+    out = send_outcome(SendResult(), 2, entered=1)
     assert out.lines == ()
 
 
@@ -234,13 +232,13 @@ def test_a_send_that_lost_the_lines_it_entered_claims_none_of_them():
 def test_a_send_that_raised_after_an_enter_says_so(stopped, raised):
     """The job's cause: adapter_error_after_commit when the send raised,
     confirm_timeout when the page simply showed no bubble."""
-    result = SendResult(2, 1, 2, (LineOutcome("一", LINE_SENT, "", True), stopped), stopped.reason)
+    result = SendResult((LineOutcome("一", LINE_SENT, "", True), stopped), stopped.reason)
     out = send_outcome(result, 2)
     assert [line.outcome for line in out.lines] == ["sent", "unconfirmed"] and out.raised == raised
 
 
 def test_a_raise_between_lines_keeps_the_lines_already_sent():
-    result = SendResult(1, 1, 3, (LineOutcome("一", LINE_SENT, "", True),), "raised")
+    result = SendResult((LineOutcome("一", LINE_SENT, "", True),), "raised")
     out = send_outcome(result, 3)
     assert out.lines == (LineResult(0, "sent"),) and out.raised == "raised" and out.lines_total == 3
 
@@ -420,7 +418,7 @@ def test_stop_withdraws_what_has_not_started_and_stops_the_client_within_a_bound
 
     channel.stop()
 
-    assert client.handles[0].result.status == STATUS_CANCELLED and waiting.done.is_set()
+    assert client.handles[0].result.reason == REASON_CANCELLED and waiting.done.is_set()
     assert not running.done.is_set()
     assert client.cleaned == [adapter.STOP_WAIT_SECONDS]
 
@@ -436,7 +434,7 @@ def test_the_library_sends_exactly_the_lines_the_service_split(started, text):
     handle = channel.submit_text(FAN, lines)
 
     sent = client.handles[-1]
-    assert reply_lines(sent.text) == lines and sent.total == len(lines) and sent.receiver == FAN
+    assert reply_lines(sent.text) == lines and sent.receiver == FAN
     assert handle.started.is_set() is False and handle.done.is_set() is False
 
 
@@ -457,8 +455,7 @@ def test_a_send_is_started_and_done_as_the_page_thread_moves_it(started):
     assert handle.started.is_set() and not handle.done.is_set()
     client.enter(library, "一")
     client.enter(library, "二")
-    library._finish(SendResult(STATUS_OK, 2, 2, (LineOutcome("一", LINE_SENT, "", True),
-                                                 LineOutcome("二", LINE_SENT, "", True))))
+    library._finish(SendResult((LineOutcome("一", LINE_SENT, "", True), LineOutcome("二", LINE_SENT, "", True))))
 
     assert handle.done.is_set()
     assert handle.outcome.lines == (LineResult(0, "sent"), LineResult(1, "sent"))
@@ -484,7 +481,7 @@ def test_lines_are_counted_per_send(started):
     first, second = client.handles
     first._claim()
     client.enter(first, "一")
-    first._finish(SendResult(2, 0, 2, (LineOutcome("一", LINE_UNCONFIRMED, "confirm_timeout", True),)))
+    first._finish(SendResult((LineOutcome("一", LINE_UNCONFIRMED, "confirm_timeout", True),)))
     second._claim()
     client.enter(second, "三")
     assert [c[1].line_index for c in ingest.calls if c[0] == "line"] == [0, 0]
@@ -517,7 +514,7 @@ def test_a_send_given_back_unstarted_is_withdrawn_and_reported_suspended(started
 
     assert handle.done.is_set()
     assert handle.outcome.lines == (LineResult(0, "not_sent", "suspended"),)
-    assert library.result.status == STATUS_CANCELLED and library._claim() is False
+    assert library.result.reason == REASON_CANCELLED and library._claim() is False
 
 
 # ============================================== with the service's job queue
@@ -557,7 +554,7 @@ def test_a_requeue_reaches_the_job_queue_and_the_send_goes_out_once_handed_over_
 
     job = _until(lambda: _job(svc, job_id)["state"] == "queued" and _job(svc, job_id), what="queued again")
     assert (job["attempt"], job["commit_attempted"]) == (0, 0) and job["blocked_reason"]["code"]
-    assert first.result.status == STATUS_CANCELLED  # withdrawn: the library will never run it
+    assert first.result.reason == REASON_CANCELLED  # withdrawn: the library will never run it
 
     client.state = "ready"
     time.sleep(0.01)
@@ -568,7 +565,7 @@ def test_a_requeue_reaches_the_job_queue_and_the_send_goes_out_once_handed_over_
     second = _until(lambda: len(client.handles) > 1 and client.handles[1], seconds=8, what="the second hand-over")
     second._claim()
     client.enter(second, "你好")
-    second._finish(SendResult(STATUS_OK, 1, 1, (LineOutcome("你好", LINE_SENT, "", True),)))
+    second._finish(SendResult((LineOutcome("你好", LINE_SENT, "", True),)))
 
     job = _until(lambda: _job(svc, job_id)["state"] == "locally_confirmed" and _job(svc, job_id), what="confirmed")
     assert job["attempt"] == 1 and len(client.handles) == 2
@@ -587,7 +584,7 @@ def test_a_line_left_out_of_the_outcome_is_unknown_never_failed(service):
     library = _until(lambda: client.handles and client.handles[0], what="the hand-over")
     library._claim()
     client.enter(library, "一")
-    library._finish(SendResult(STATUS_FAILED, 0, 2, (), ""))
+    library._finish(SendResult())
 
     job = _until(lambda: _job(svc, out["job"]["job_id"])["state"] == "unknown" and _job(svc, out["job"]["job_id"]),
                  what="unknown")

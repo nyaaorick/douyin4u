@@ -13,7 +13,7 @@ a new fan's history is and when a conversation may be opened, and queues sends:
     if dy.start():                           # the debug port is always yours
         handle = dy.submit_text("收到", sec_uid, on_change=on_send_change)
         # on_change(handle) hears it taken and ended; once handle.done:
-        result = handle.result               # SendResult: status, sent, total, lines, reason
+        result = handle.result               # SendResult: lines, reason
 
 Nothing is re-exported here: a name is imported from the module that defines
 it. See client.py for what the client does and why.

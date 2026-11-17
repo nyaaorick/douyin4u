@@ -83,9 +83,9 @@ from douyin4u.inbound import InboundScanMixin
 from douyin4u.ingest import Sink
 from douyin4u.loop import PageLoop
 from douyin4u.outbound import (
-    STATUS_CANCELLED,
-    STATUS_EMPTY,
-    STATUS_NOT_RUNNING,
+    REASON_CANCELLED,
+    REASON_EMPTY,
+    REASON_NOT_RUNNING,
     SendResult,
     reply_lines,
 )
@@ -140,11 +140,10 @@ class SendHandle:
     raises is logged and changes nothing.
     """
 
-    def __init__(self, receiver: str, text: str, total: int, before_enter=None, image: Optional[str] = None,
+    def __init__(self, receiver: str, text: str, before_enter=None, image: Optional[str] = None,
                  on_change: Optional[Callable[["SendHandle"], None]] = None):
         self.receiver = receiver
         self.text = text
-        self.total = total
         self.before_enter = before_enter
         self._on_change = on_change
         # The image file's path for an image send (``text`` is empty then).
@@ -165,18 +164,18 @@ class SendHandle:
         return self._done.is_set()
 
     def cancel(self) -> bool:
-        """Withdraw it if it has not started: True, and ``result`` is
-        ``STATUS_CANCELLED``. False once the page thread has it."""
-        return self._withdraw(STATUS_CANCELLED)
+        """Withdraw it if it has not started: True, and ``result.reason`` is
+        ``cancelled``. False once the page thread has it."""
+        return self._withdraw(REASON_CANCELLED)
 
     # Below: the client's side.
-    def _withdraw(self, status: int) -> bool:
+    def _withdraw(self, reason: str) -> bool:
         with self._lock:
             if self._state != "pending":
                 return False
             self._state = "cancelled"
-        # The status says it all: nothing was pressed, and nothing will be.
-        self._finish(SendResult(status, 0, self.total))
+        # The reason says it all: nothing was pressed, and nothing will be.
+        self._finish(SendResult(reason=reason))
         return True
 
     def _claim(self) -> bool:
@@ -514,9 +513,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         quiet-hours rule is applied here -- which sends are autonomous is the
         host's knowledge, not this client's.
 
-        An empty message or receiver (``STATUS_EMPTY``) and a client that is
-        not running (``STATUS_NOT_RUNNING``) come back as a handle that is
-        already done.
+        An empty message or receiver (reason ``empty``) and a client that is
+        not running (``not_running``) come back as a handle that is already
+        done.
 
         ``before_enter(receiver, index, line)`` runs on the page thread right
         before each line's Enter: the last moment a caller can record that
@@ -530,9 +529,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         this returns, and its host reads that from the handle.
         """
         receiver = (receiver or "").strip()
-        total = len(reply_lines(msg))
-        return self._queue(SendHandle(receiver, msg, total, before_enter, on_change=on_change),
-                           bool(receiver and total))
+        return self._queue(SendHandle(receiver, msg, before_enter, on_change=on_change),
+                           bool(receiver and reply_lines(msg)))
 
     def submit_image(self, receiver: str, path: str, *,
                      before_enter: Optional[Callable[[str, int, str], None]] = None,
@@ -553,16 +551,16 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         """
         receiver = (receiver or "").strip()
         path = path or ""
-        return self._queue(SendHandle(receiver, "", 1, before_enter, image=path, on_change=on_change),
+        return self._queue(SendHandle(receiver, "", before_enter, image=path, on_change=on_change),
                            bool(receiver and path.strip()))
 
     def _queue(self, handle: SendHandle, valid: bool) -> SendHandle:
         """Hand *handle* to the page thread, or answer it at once when it is
         empty or the client is not running."""
         if not valid:
-            handle._withdraw(STATUS_EMPTY)
+            handle._withdraw(REASON_EMPTY)
         elif not self._running:
-            handle._withdraw(STATUS_NOT_RUNNING)
+            handle._withdraw(REASON_NOT_RUNNING)
         else:
             self._commands.put(handle)
         return handle

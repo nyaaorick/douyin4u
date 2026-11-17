@@ -522,6 +522,11 @@ def reported(text, sent):
     return report
 
 
+def outcomes(result) -> list:
+    """Each attempted line's outcome in a send's result, in order."""
+    return [line.outcome for line in result.lines]
+
+
 def drained(client) -> list:
     """Every message the client has handed its sink since the last call, oldest first."""
     out, client._sink.delivered = client._sink.delivered, []

@@ -35,21 +35,6 @@ from douyin4u.page.selectors import MESSAGE_KINDS
 
 logger = logging.getLogger(__name__)
 
-# A send's status: 0 is delivered in full; every negative value means nothing
-# went out. The page thread answers OK, PARTIAL, UNCONFIRMED or FAILED; the
-# client answers the rest without touching the page.
-STATUS_OK = 0
-# Some lines sent, then one that certainly was not: the rest never went.
-STATUS_PARTIAL = 1
-# A line's Enter was pressed and nothing confirmed or refuted it: it may be on
-# the fan's screen, so this is neither "nothing went out" nor a clean stop.
-STATUS_UNCONFIRMED = 2
-STATUS_FAILED = -1
-STATUS_NOT_RUNNING = -2
-STATUS_EMPTY = -4
-# Cancelled by its caller before it started: no key was pressed and none will be.
-STATUS_CANCELLED = -5
-
 # After Enter, the panel is polled for the line's own new bubble this often,
 # and for this long at most. The line is confirmed the moment the bubble
 # shows, so the wait is the time until it does, not a fixed one (the same
@@ -141,6 +126,10 @@ REASON_REFUSED = "refused"                          # Enter, and the composer ke
 REASON_CONFIRM_TIMEOUT = "confirm_timeout"          # Enter, and no new bubble
 REASON_PANEL_UNREADABLE = "panel_unreadable"        # no panel to count bubbles on
 REASON_UNCONFIRMABLE = "unconfirmable"              # nothing in the line a bubble can match
+# A send the client answered without the page thread: no key was pressed, and none will be.
+REASON_NOT_RUNNING = "not_running"                  # the page thread is not running, or ended with it queued
+REASON_EMPTY = "empty"                              # no line to send, or nobody to send it to
+REASON_CANCELLED = "cancelled"                      # withdrawn by its caller before it started
 
 
 class SendStopped(Exception):
@@ -168,21 +157,17 @@ class LineOutcome(NamedTuple):
 
 
 class SendResult(NamedTuple):
-    """What one send achieved.
+    """What one send came to.
 
-    ``status`` is the one number: 0 delivered in full; every negative value
-    means nothing went out. ``sent`` of ``total`` lines went out, because a
-    Douyin reply is sent one line per message and can stop partway.
-    ``lines`` holds each attempted line's ``LineOutcome`` in order, and
-    ``reason`` says why the send stopped short (empty when it did not).
-
-    ``STATUS_CANCELLED`` promises more than "no answer": the send was withdrawn
-    before a single key was pressed, so it will never go out later.
+    ``lines`` holds each attempted line's ``LineOutcome`` in order: a Douyin
+    reply is sent one line per message and can stop partway. ``reason`` says
+    why the send stopped short (empty when it did not). A send the client
+    answered without the page thread has no lines, and its reason says which:
+    ``not_running``, ``empty`` or ``cancelled``. The last promises more than
+    "no answer": the send was withdrawn before a single key was pressed, so it
+    will never go out later.
     """
 
-    status: int
-    sent: int
-    total: int
     lines: tuple = ()
     reason: str = ""
 
@@ -231,15 +216,8 @@ class SendReport:
         return sum(1 for o in self.outcomes if o.outcome == LINE_SENT)
 
     def result(self) -> SendResult:
-        total, sent = len(self.lines), self.sent
-        if sent >= total:
-            status = STATUS_OK
-        elif any(o.outcome == LINE_UNCONFIRMED for o in self.outcomes):
-            status = STATUS_UNCONFIRMED
-        else:
-            status = STATUS_PARTIAL if sent else STATUS_FAILED
         stopped = next((o.reason for o in self.outcomes if o.outcome != LINE_SENT), "")
-        return SendResult(status, sent, total, tuple(self.outcomes), self.reason or stopped)
+        return SendResult(tuple(self.outcomes), self.reason or stopped)
 
 
 def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,

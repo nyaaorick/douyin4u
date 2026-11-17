@@ -18,10 +18,10 @@ import douyin4u.supervisor as supervisor_module
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.client import Douyin, SendHandle
 from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS, PAGE_STATES
-from douyin4u.outbound import STATUS_OK
+from douyin4u.outbound import LINE_SENT
 from douyin4u.page.scripts import JS_DETECT_STATE
-from fakes import (CDP_URL, CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, RecordingSink, reported,
-                   row)
+from fakes import (CDP_URL, CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, RecordingSink, outcomes,
+                   reported, row)
 
 
 def _state(**kw):
@@ -31,7 +31,7 @@ def _state(**kw):
 
 
 def _queue_send(client):
-    command = SendHandle("fan1", "你好", 1)
+    command = SendHandle("fan1", "你好")
     client._commands.put(command)
     return command
 
@@ -335,7 +335,7 @@ def test_a_queued_send_does_not_wait_out_the_whole_tick(client):
 
     client._idle(60)
 
-    assert command.result.status == STATUS_OK
+    assert outcomes(command.result) == [LINE_SENT]
 
 
 def test_a_challenge_after_one_queued_send_keeps_the_next_one_queued(client):
@@ -351,7 +351,7 @@ def test_a_challenge_after_one_queued_send_keeps_the_next_one_queued(client):
 
     client._run_sends()
 
-    assert first.result.status == STATUS_OK
+    assert outcomes(first.result) == [LINE_SENT]
     assert second.result is None and not client._commands.empty()
     assert second.cancel() is True  # never claimed: still withdrawable
 
@@ -386,7 +386,7 @@ def test_a_send_a_challenge_stops_before_its_first_key_stays_queued(client):
     assert command.blocked_reason == "page_not_ready"
     page.state = dict(page.state, challenge=False)
     client._run_sends()
-    assert command.result.status == STATUS_OK and page.delivered == ["你好"]
+    assert outcomes(command.result) == [LINE_SENT] and page.delivered == ["你好"]
 
 
 def test_a_host_hears_every_change_of_its_handle_as_it_happens(client):
@@ -408,7 +408,7 @@ def test_a_host_hears_every_change_of_its_handle_as_it_happens(client):
 
     assert heard == [(True, False, "", True), (False, False, "page_not_ready", True),
                      (True, False, "", True), (True, True, "", True)]
-    assert handle.result.status == STATUS_OK
+    assert outcomes(handle.result) == [LINE_SENT]
 
 
 def test_a_host_hears_its_cancel_and_a_listener_that_raises_breaks_nothing(client, caplog):
@@ -422,7 +422,7 @@ def test_a_host_hears_its_cancel_and_a_listener_that_raises_breaks_nothing(clien
     client._run_sends()
 
     assert heard == [(False, True)]
-    assert noisy.done and noisy.result.status == STATUS_OK
+    assert noisy.done and outcomes(noisy.result) == [LINE_SENT]
     assert any("on_change" in r.getMessage() for r in caplog.records)
 
 

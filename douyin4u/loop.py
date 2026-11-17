@@ -28,10 +28,9 @@ from douyin4u.ingest import newest_at_ms, newest_seq, read_panel_messages
 from douyin4u.status import STATE_STARTING
 from douyin4u.outbound import (
     LINE_NOT_SENT,
+    REASON_NOT_RUNNING,
     REASON_PAGE_NOT_READY,
     REASON_WRONG_CONVERSATION,
-    STATUS_FAILED,
-    STATUS_NOT_RUNNING,
     LineOutcome,
     SendReport,
     SendResult,
@@ -337,7 +336,7 @@ class PageLoop:
                 return True
             if not command._claim():
                 continue  # withdrawn by a caller that stopped waiting
-            result = SendResult(STATUS_FAILED, 0, command.total)
+            result = SendResult()
             blocked = ""
             try:
                 try:
@@ -499,7 +498,7 @@ class PageLoop:
             except queue.Empty:
                 return
             if command._claim():
-                command._finish(SendResult(STATUS_NOT_RUNNING, 0, command.total))
+                command._finish(SendResult(reason=REASON_NOT_RUNNING))
 
     def _notify_sent(self, sec_uid: str, line: str):
         for callback in list(self._sent_listeners):

@@ -49,6 +49,7 @@ from douyin4u.outbound import (
     LINE_SENT,
     REASON_ENTER_FAILED,
     REASON_ERROR_AFTER_ENTER,
+    REASON_NOT_RUNNING,
     REASON_OPEN_FAILED,
     REASON_PAGE_NOT_READY,
     REASON_RAISED,
@@ -56,7 +57,6 @@ from douyin4u.outbound import (
     REASON_REFUSED,
     REASON_ROW_NOT_ON_SCREEN,
     REASON_WRONG_CONVERSATION,
-    STATUS_NOT_RUNNING,
     ImageLine,
     LineOutcome,
     SendResult,
@@ -87,6 +87,7 @@ STOP_WAIT_SECONDS = 5.0
 # Why a line never reached its Enter, in the library's words -> the port's.
 NOT_SENT_REASONS = {
     REASON_PAGE_NOT_READY: "suspended",            # a logout, a challenge, the tab gone
+    REASON_NOT_RUNNING: "suspended",               # the page thread ended with it still waiting: nothing was typed
     REASON_WRONG_CONVERSATION: "target_mismatch",  # the open conversation (or the dialog) is someone else's
     REASON_OPEN_FAILED: "target_mismatch",         # the clicked row's panel never showed the target
     REASON_ROW_NOT_ON_SCREEN: "target_unverifiable",
@@ -131,9 +132,6 @@ def send_outcome(result: SendResult, total: int, entered: int = 0) -> SendOutcom
     reports none, and the ledger's lines then count as unconfirmed."""
     lines = tuple(line_result(index, line) for index, line in enumerate(result.lines))
     if not lines and not entered:
-        if result.status == STATUS_NOT_RUNNING:
-            # The page thread ended with it still waiting: nothing was typed.
-            return _given_back(total)
         lines = (LineResult(0, "not_sent", NOT_SENT_REASONS.get(result.reason, NOT_SENT_OTHERWISE)),)
     reasons = [result.reason] + [line.reason for line in result.lines]
     raised = next((reason for reason in reasons if reason in RAISED_REASONS), None)

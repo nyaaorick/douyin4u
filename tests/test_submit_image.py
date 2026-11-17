@@ -8,8 +8,8 @@ itself is test_send_image.py's, on the fake page.
 """
 
 from douyin4u.client import SendHandle
-from douyin4u.outbound import STATUS_EMPTY, STATUS_NOT_RUNNING, STATUS_OK
-from fakes import reported
+from douyin4u.outbound import LINE_SENT, REASON_EMPTY, REASON_NOT_RUNNING
+from fakes import outcomes, reported
 
 
 def test_an_image_is_queued_and_the_page_thread_sends_it_as_an_image_not_as_text(client):
@@ -26,10 +26,10 @@ def test_an_image_is_queued_and_the_page_thread_sends_it_as_an_image_not_as_text
     handle = client.submit_image("fan1", "/data/pic.jpg", before_enter=hook)
 
     assert isinstance(handle, SendHandle)
-    assert (handle.started, handle.done, handle.total) == (False, False, 1)
+    assert (handle.started, handle.done) == (False, False)
     client._run_sends()
     assert calls == [("image", "fan1", "/data/pic.jpg", hook)]
-    assert handle.done and handle.result.status == STATUS_OK
+    assert handle.done and outcomes(handle.result) == [LINE_SENT]
 
 
 def test_an_image_send_can_be_withdrawn_before_it_starts(client):
@@ -43,7 +43,7 @@ def test_an_image_send_can_be_withdrawn_before_it_starts(client):
 
 
 def test_an_empty_receiver_or_path_or_a_stopped_client_answers_a_handle_that_is_already_done(client):
-    assert client.submit_image("", "/data/pic.jpg").result.status == STATUS_EMPTY
-    assert client.submit_image("fan1", "  ").result.status == STATUS_EMPTY
-    assert client.submit_image("fan1", "/data/pic.jpg").result.status == STATUS_NOT_RUNNING  # not running
+    assert client.submit_image("", "/data/pic.jpg").result.reason == REASON_EMPTY
+    assert client.submit_image("fan1", "  ").result.reason == REASON_EMPTY
+    assert client.submit_image("fan1", "/data/pic.jpg").result.reason == REASON_NOT_RUNNING  # not running
     assert client._commands.empty()

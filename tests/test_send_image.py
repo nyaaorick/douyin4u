@@ -27,12 +27,9 @@ from douyin4u.outbound import (
     REASON_PAGE_NOT_READY,
     REASON_REFUSED,
     REASON_WRONG_CONVERSATION,
-    STATUS_FAILED,
-    STATUS_OK,
-    STATUS_UNCONFIRMED,
     ImageLine,
 )
-from fakes import CDP_URL, RecordingSink
+from fakes import CDP_URL, RecordingSink, outcomes
 
 FAN, FAN2 = "MS4wfan1", "MS4wfan2"
 SCENARIO = {
@@ -94,7 +91,7 @@ def dy(fake_page, fake_site, monkeypatch):
 def test_an_image_goes_through_the_dialog_and_is_confirmed_by_its_ids(dy, fake_page, picture):
     result = dy._send_image_now(FAN, picture).result()
 
-    assert (result.status, result.sent, result.total) == (STATUS_OK, 1, 1)
+    assert outcomes(result) == [LINE_SENT]
     (line,) = result.lines
     assert (line.outcome, line.entered, line.reason) == (LINE_SENT, True, "")
     (image,) = _images(fake_page)
@@ -122,7 +119,7 @@ def test_an_image_for_a_conversation_that_is_not_open_opens_it_first(dy, fake_pa
 
     result = dy._send_image_now(FAN, picture).result()
 
-    assert result.status == STATUS_OK
+    assert outcomes(result) == [LINE_SENT]
     assert (len(_images(fake_page, FAN)), len(_images(fake_page, FAN2))) == (1, 0)
 
 
@@ -146,7 +143,7 @@ def test_a_title_compares_on_letters_and_digits_only(dy, fake_page, picture):
                            "messages": [{"text": "在吗"}]}], "active": FAN})
     _configure(fake_page, modalNick="小明2")
 
-    assert dy._send_image_now(FAN, picture).result().status == STATUS_OK
+    assert outcomes(dy._send_image_now(FAN, picture).result()) == [LINE_SENT]
 
 
 def test_a_conversation_that_changes_under_the_dialog_cancels_it_before_the_click(dy, fake_page, picture):
@@ -184,14 +181,14 @@ def test_the_dialog_a_challenge_left_up_is_closed_once_the_page_reads_ready_befo
     assert _state(fake_page)["modal"] is not None
     _configure(fake_page, afterModalOpen=None)
     fake_page.evaluate("() => window.__fake.uncover()")      # a person cleared it
-    handle = SendHandle(FAN, "收到", 1)
+    handle = SendHandle(FAN, "收到")
     dy._commands.put(handle)
     dy._running = True
 
     dy._tick()
 
     assert _state(fake_page)["modal"] is None
-    assert handle.result.status == STATUS_OK and [m["text"] for m in _messages(fake_page)][-1] == "收到"
+    assert outcomes(handle.result) == [LINE_SENT] and [m["text"] for m in _messages(fake_page)][-1] == "收到"
 
 
 def test_a_page_that_is_not_ready_is_not_handed_the_file_at_all(dy, fake_page, picture):
@@ -234,7 +231,6 @@ def test_an_image_the_page_marks_as_failed_is_refused(dy, fake_page, picture):
 
     result = dy._send_image_now(FAN, picture).result()
 
-    assert (result.status, result.sent) == (STATUS_FAILED, 0)
     (line,) = result.lines
     assert (line.outcome, line.reason, line.entered) == (LINE_NOT_SENT, REASON_REFUSED, True)
     assert dy.heard == [(FAN, picture)]  # it was clicked: the bubble is on the fan's side of the page
@@ -247,7 +243,6 @@ def test_an_image_that_has_no_ids_within_the_budget_is_unconfirmed_never_sent(dy
 
     result = dy._send_image_now(FAN, picture).result()
 
-    assert (result.status, result.sent) == (STATUS_UNCONFIRMED, 0)
     (line,) = result.lines
     assert (line.outcome, line.reason, line.entered) == (LINE_UNCONFIRMED, REASON_CONFIRM_TIMEOUT, True)
     assert dy.heard == [(FAN, picture)]
@@ -263,4 +258,4 @@ def test_an_old_image_is_not_taken_for_the_new_one(dy, fake_page, picture):
             {"type": 27, "fromMe": True}]}], "active": FAN})
     _configure(fake_page, imageSend="hang")
 
-    assert dy._send_image_now(FAN, picture).result().status == STATUS_UNCONFIRMED
+    assert outcomes(dy._send_image_now(FAN, picture).result()) == [LINE_UNCONFIRMED]

@@ -9,8 +9,8 @@ thread can end it is test_client_outbound's queued-sends section.)
 """
 
 from douyin4u.client import SendHandle
-from douyin4u.outbound import STATUS_CANCELLED, STATUS_EMPTY, STATUS_NOT_RUNNING, STATUS_OK
-from fakes import reported
+from douyin4u.outbound import LINE_SENT, REASON_CANCELLED, REASON_EMPTY, REASON_NOT_RUNNING, SendResult
+from fakes import outcomes, reported
 
 
 def test_submit_answers_at_once_with_a_handle_the_page_thread_completes(client):
@@ -23,7 +23,7 @@ def test_submit_answers_at_once_with_a_handle_the_page_thread_completes(client):
     assert (handle.started, handle.done, handle.result) == (False, False, None)
     client._run_sends()
     assert (handle.started, handle.done) == (True, True)
-    assert handle.result[:3] == (STATUS_OK, 2, 2)
+    assert outcomes(handle.result) == [LINE_SENT, LINE_SENT]
 
 
 def test_a_handle_reads_started_and_not_done_while_its_send_runs(client):
@@ -52,7 +52,7 @@ def test_a_send_cancelled_before_it_starts_never_runs(client):
     client._run_sends()
 
     assert ran == []
-    assert handle.done and handle.result[:3] == (STATUS_CANCELLED, 0, 1)
+    assert handle.done and handle.result == SendResult(reason=REASON_CANCELLED)
 
 
 def test_a_send_that_has_started_cannot_be_cancelled_and_runs_to_its_end(client):
@@ -70,13 +70,13 @@ def test_a_send_that_has_started_cannot_be_cancelled_and_runs_to_its_end(client)
     client._run_sends()
 
     assert cancelled == [False]
-    assert handles[0].result.status == STATUS_OK
+    assert outcomes(handles[0].result) == [LINE_SENT]
 
 
 def test_an_empty_send_or_a_stopped_client_answers_a_handle_that_is_already_done(client):
     empty = client.submit_text("  ", "fan1")
     stopped = client.submit_text("你好", "fan1")  # the fixture's client is not running
 
-    assert empty.done and empty.result.status == STATUS_EMPTY
-    assert stopped.done and stopped.result.status == STATUS_NOT_RUNNING
+    assert empty.done and empty.result.reason == REASON_EMPTY
+    assert stopped.done and stopped.result.reason == REASON_NOT_RUNNING
     assert client._commands.empty()

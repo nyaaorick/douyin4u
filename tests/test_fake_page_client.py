@@ -17,8 +17,8 @@ import time
 import pytest
 
 from douyin4u.client import Douyin
-from douyin4u.outbound import STATUS_OK
-from fakes import RecordingSink
+from douyin4u.outbound import LINE_SENT
+from fakes import RecordingSink, outcomes
 
 FAN = "MS4wfan1"
 SCENARIO = {
@@ -125,6 +125,6 @@ def test_a_reply_is_typed_into_the_fake_page_and_confirmed(attached):
     _until(lambda: handle.done, seconds=30, what="the send's end")
     result = handle.result
 
-    assert result.status == STATUS_OK and (result.sent, result.total) == (1, 1)
+    assert outcomes(result) == [LINE_SENT]
     sent = [m["text"] for m in _fake_state(page)["conversations"][0]["messages"] if m["fromMe"]]
     assert sent[-1] == "收到"

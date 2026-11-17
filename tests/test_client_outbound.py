@@ -13,16 +13,13 @@ from douyin4u.outbound import (
     LINE_NOT_SENT,
     LINE_SENT,
     LINE_UNCONFIRMED,
-    STATUS_EMPTY,
-    STATUS_FAILED,
-    STATUS_NOT_RUNNING,
-    STATUS_OK,
-    STATUS_PARTIAL,
-    STATUS_UNCONFIRMED,
+    REASON_EMPTY,
+    REASON_NOT_RUNNING,
     LineOutcome,
+    SendResult,
     composer_holds,
 )
-from fakes import ClickablePage, FakePage, FakeSendPage, confirmed, msg_rows, panel, reported, row
+from fakes import ClickablePage, FakePage, FakeSendPage, confirmed, msg_rows, outcomes, panel, reported, row
 
 
 # -------------------------------------------------------- tab to the front
@@ -84,8 +81,7 @@ def test_a_fan_not_on_screen_is_not_searched_for(client):
 
     result = client._send_now("fan1", "hi").result()
 
-    assert (result.status, result.sent, result.reason) == (STATUS_FAILED, 0, "row_not_on_screen")
-    assert result.lines == ()
+    assert result == SendResult((), "row_not_on_screen")
 
 
 def test_every_sent_line_is_reported_to_sent_listeners(client):
@@ -313,7 +309,6 @@ def test_a_challenge_mid_reply_stops_before_the_next_line_is_typed(client):
 
     result = client._send_now("fan1", "一\n二\n三").result()
 
-    assert (result.status, result.sent) == (STATUS_PARTIAL, 1)
     assert [(o.outcome, o.reason) for o in result.lines] == [(LINE_SENT, ""), (LINE_NOT_SENT, "page_not_ready")]
     assert page.typed == ["一"] and page.delivered == ["一"]
     assert client._page_state == "challenge"
@@ -375,7 +370,7 @@ def test_a_line_whose_hook_raises_is_not_sent_and_the_send_stops(client):
 
     result = client._send_now("fan1", "一\n二", before_enter=hook).result()
 
-    assert (result.status, result.sent, result.reason) == (STATUS_FAILED, 0, "commit_hook_failed")
+    assert result.reason == "commit_hook_failed"
     assert [(o.outcome, o.entered) for o in result.lines] == [(LINE_NOT_SENT, False)]
     assert page.delivered == [] and page.composer == ""
 
@@ -415,7 +410,6 @@ def test_a_send_that_raised_after_two_of_three_lines_reports_the_two(client):
 
     result = _send(client, "一\n二\n三")
 
-    assert result[:3] == (STATUS_PARTIAL, 2, 3)
     assert [(o.outcome, o.reason) for o in result.lines] == [
         (LINE_SENT, ""), (LINE_SENT, ""), (LINE_NOT_SENT, "raised")]
 
@@ -432,30 +426,28 @@ def test_a_line_whose_send_raised_after_its_enter_is_unconfirmed(client):
 
 # ------------------------------------------------- Enter, and no bubble yet
 def test_a_line_entered_with_no_bubble_is_unconfirmed_not_failed(client):
-    """A negative status promises nothing went out, and a caller retries on
+    """"Not sent" promises the line did not go out, and a caller retries on
     it. Enter was pressed: the line may be on the fan's screen."""
     client._running = True
     client._page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)], enter_behaviour="empty_only")
 
     result = _send(client, "你好呀")
 
-    assert result.status >= 0 and result.status not in (STATUS_OK, STATUS_PARTIAL)
-    assert result.status == STATUS_UNCONFIRMED
-    assert (result.sent, result.reason) == (0, "confirm_timeout")
+    assert [(o.outcome, o.entered) for o in result.lines] == [(LINE_UNCONFIRMED, True)]
+    assert result.reason == "confirm_timeout"
 
 
-def test_an_unconfirmed_line_after_sent_ones_is_not_a_plain_partial(client):
-    """PARTIAL says where the reply stopped for certain; after an unconfirmed
-    line nobody knows."""
+def test_a_reply_stops_at_an_unconfirmed_line(client):
+    """After an unconfirmed line nobody knows where the reply stands: the
+    next line is not typed, and the result says how far it got."""
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
     outcomes = iter([confirmed("一"), LineOutcome("二", LINE_UNCONFIRMED, "confirm_timeout", True)])
     client._type_and_send_line = lambda text, before_enter=None, guard=None: next(outcomes)
 
     result = client._send_now("fan1", "一\n二\n三").result()
 
-    assert result.status >= 0 and result.status not in (STATUS_OK, STATUS_PARTIAL)
-    assert result.status == STATUS_UNCONFIRMED
-    assert (result.sent, result.total) == (1, 3)
+    # (this test's own "outcomes" is the stub's iterator, so the lines are read here)
+    assert [(o.outcome, o.reason) for o in result.lines] == [(LINE_SENT, ""), (LINE_UNCONFIRMED, "confirm_timeout")]
 
 
 # ------------------------------------------- polls, not fixed waits (S10)
@@ -538,29 +530,28 @@ def test_a_send_that_stopped_partway_says_how_far_it_got(client):
 
     result = _send(client, "一\n二\n三")
 
-    assert result[:3] == (STATUS_PARTIAL, 1, 3)
     assert [line.outcome for line in result.lines] == [LINE_SENT, LINE_NOT_SENT]
     assert result.reason == "composer_click_failed"
 
 
-def test_a_send_where_nothing_went_out_is_failed(client):
+def test_a_send_where_nothing_went_out_reports_its_line_not_sent(client):
     client._send_now = lambda sec_uid, text, before_enter=None: reported(text, 0)
 
-    assert _send(client, "一").status == STATUS_FAILED
+    assert outcomes(_send(client, "一")) == [LINE_NOT_SENT]
 
 
 @pytest.mark.parametrize("text, receiver", [("", "fan1"), ("  \n ", "fan1"), ("你好", ""), ("你好", "  ")])
 def test_an_empty_message_or_receiver_is_refused(client, text, receiver):
     client._running = True
 
-    assert client.submit_text(text, receiver).result.status == STATUS_EMPTY
+    assert client.submit_text(text, receiver).result.reason == REASON_EMPTY
     assert client._commands.empty()
 
 
 def test_a_send_that_raised_still_answers_its_caller(client):
     client._send_now = lambda sec_uid, text, before_enter=None: (_ for _ in ()).throw(RuntimeError("page gone"))
 
-    assert _send(client, "你好").status == STATUS_FAILED
+    assert _send(client, "你好") == SendResult()
 
 
 def test_sends_still_queued_when_the_loop_ends_are_answered(client):
@@ -569,7 +560,7 @@ def test_sends_still_queued_when_the_loop_ends_are_answered(client):
 
     client._fail_pending_sends()
 
-    assert handle.result.status == STATUS_NOT_RUNNING
+    assert handle.result.reason == REASON_NOT_RUNNING
 
 
 def test_several_queued_sends_go_out_in_order_in_one_pass(client):
@@ -581,7 +572,7 @@ def test_several_queued_sends_go_out_in_order_in_one_pass(client):
     client._run_sends()
 
     assert order == ["一", "二", "三"]
-    assert [handle.result.status for handle in handles] == [STATUS_OK] * 3
+    assert [outcomes(handle.result) for handle in handles] == [[LINE_SENT]] * 3
 
 
 # ------------------------------------------------ the send-file dialog (G-12)
