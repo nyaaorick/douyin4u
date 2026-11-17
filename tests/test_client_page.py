@@ -677,8 +677,8 @@ def test_the_library_has_no_default_cdp_url():
     from douyin4u import browser
 
     assert not hasattr(douyin4u, "DEFAULT_CDP_URL") and not hasattr(browser, "DEFAULT_CDP_URL")
-    with pytest.raises(TypeError):
-        Douyin()
+    with pytest.raises(TypeError, match="cdp_url"):
+        Douyin(sink=RecordingSink())
 
 
 @pytest.mark.parametrize("cdp_url", ["", "   ", "127.0.0.1:38917", "ws://127.0.0.1:38917", "http://:38917"],
