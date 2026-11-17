@@ -189,10 +189,10 @@ class InboundScanMixin:
             step = roster_step(row, self._sink.position(sec_uid), self._first_start_ms)
             if step.action == STEP_QUIET and step.message is not None:
                 # Already past the position: only a self_only flip is news.
-                if not self._offer_flips(sec_uid, row, [step.message]):
+                if not self._offer_flips(sec_uid, [step.message]):
                     return False
             elif step.action == STEP_DELIVER:
-                if not self._hand_out(sec_uid, row, [step.message]):
+                if not self._hand_out(sec_uid, [step.message]):
                     return False
             elif step.action == STEP_BASELINE:
                 if not self._deliver(sec_uid, [], step.message.seq):
@@ -316,7 +316,7 @@ class InboundScanMixin:
 
         self._note_failed_bubbles(sec_uid, read.failed_own)
         row = next((r for r in roster if r.get("sec_uid") == sec_uid), None) or {}
-        if not self._offer_flips(sec_uid, row, read.messages):
+        if not self._offer_flips(sec_uid, read.messages):
             return False
         behind = panel_is_behind(read.messages, newest_seq(row), panel.get("scrolled_px"))
         self._note_behind(sec_uid, behind, newest_seq(row), read.messages[-1].seq)
@@ -354,7 +354,7 @@ class InboundScanMixin:
             self._forget_voice_notes_gone(sec_uid, new)
         ready, holding = self._hold_for_voice_text(sec_uid, new)
         if ready:
-            if not self._hand_out(sec_uid, row, ready, gap_before=lost or None):
+            if not self._hand_out(sec_uid, ready, gap_before=lost or None):
                 return False
             self._gap_reads.pop(sec_uid, None)
         if holding:
@@ -601,17 +601,15 @@ class InboundScanMixin:
             "the page and page/selectors.py needs updating"
         )
 
-    def _dymsg(self, sec_uid: str, row: dict, message) -> DyMsg:
-        """One panel message as it is handed out, named as the roster row names its fan."""
+    @staticmethod
+    def _dymsg(message) -> DyMsg:
+        """One panel message as it is handed out. Whose conversation it is is the sink's ``sec_uid``."""
         return DyMsg(
             id=message.server_id,
             seq=message.seq,
             type=message.kind,
             content=message.text,
-            peer=sec_uid,
-            peer_nickname=row.get("nickname") or "",
             is_self=message.is_me,
-            is_stranger=bool(row.get("is_stranger")),
             created_at_ms=message.created_at_ms,
             self_only=message.self_only,
             callback_code=message.callback_code,
@@ -619,11 +617,11 @@ class InboundScanMixin:
             image=message.image,
         )
 
-    def _hand_out(self, sec_uid: str, row: dict, new: list, gap_before=None) -> bool:
+    def _hand_out(self, sec_uid: str, new: list, gap_before=None) -> bool:
         """Hand the new messages to the sink, oldest first, and move the
         fan's position past them; False when the sink refused them.
         ``gap_before`` goes on the first one (see ``DyMsg``)."""
-        messages = [self._dymsg(sec_uid, row, message) for message in new]
+        messages = [self._dymsg(message) for message in new]
         if gap_before:
             messages[0] = dataclasses.replace(messages[0], gap_before=gap_before)
         if not self._deliver(sec_uid, messages, new[-1].seq):
@@ -635,7 +633,7 @@ class InboundScanMixin:
             del self._own_flags[next(iter(self._own_flags))]
         return True
 
-    def _offer_flips(self, sec_uid: str, row: dict, messages: list) -> bool:
+    def _offer_flips(self, sec_uid: str, messages: list) -> bool:
         """Offer again each of the account's own messages that *messages* (a
         read of the conversation) now show as ``self_only`` and that the sink
         does not have so: Douyin kept it to its sender, so the fan never
@@ -658,7 +656,7 @@ class InboundScanMixin:
                    and (m.server_id in self._own_flags or not is_history(m, self._first_start_ms))]
         if not flipped:
             return True
-        if not self._deliver(sec_uid, [self._dymsg(sec_uid, row, m) for m in flipped], position):
+        if not self._deliver(sec_uid, [self._dymsg(m) for m in flipped], position):
             return False
         for message in flipped:
             self._own_flags[message.server_id] = True

@@ -112,7 +112,8 @@ def test_a_fan_message_written_after_first_sight_is_handed_out(attached):
     page.evaluate("f => window.__fake.receive(f, {text: '新消息'})", FAN)
 
     (msg,) = _until(lambda: dy._sink.delivered, what="the new message")
-    assert (msg.peer, msg.content, msg.seq, msg.is_self) == (FAN, "新消息", 61, False)
+    assert (msg.content, msg.seq, msg.is_self) == ("新消息", 61, False)
+    assert ("messages", FAN, [msg.id], 61) in dy._sink.calls
 
 
 def test_a_reply_is_typed_into_the_fake_page_and_confirmed(attached):

@@ -138,14 +138,15 @@ def test_a_message_past_the_mark_is_handed_out_exactly_once(client):
     assert client._sink.position("fan1") == 61
 
 
-def test_a_handed_out_message_carries_its_ids_its_fan_and_its_time(client):
+def test_a_handed_out_message_carries_its_ids_and_its_time(client):
     client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(61, "在吗", created_at_ms=1789653186726)))
 
     (msg,), _ = drain(client)
 
     assert (msg.id, msg.seq, msg.type, msg.content) == ("sid61", 61, "text", "在吗")
-    assert (msg.peer, msg.is_self, msg.created_at_ms) == ("fan1", False, 1789653186726)
+    assert (msg.is_self, msg.created_at_ms) == (False, 1789653186726)
+    assert client._sink.calls == [("messages", "fan1", ["sid61"], 61)]
 
 
 def test_the_2026_09_17_empty_read_replay_cannot_happen(client):
@@ -250,7 +251,6 @@ def test_the_accounts_own_messages_are_handed_out_flagged_as_self(client):
     (msg,), _ = drain(client)
 
     assert msg.is_self is True
-    assert msg.peer == "fan1"
 
 
 def test_an_own_message_douyin_kept_to_this_account_says_so(client):
@@ -438,16 +438,6 @@ def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(c
     assert opened == [] and client._page.voice_converts == ["sid1"]
 
 
-def test_the_roster_row_names_the_fan_on_every_message(client):
-    client._sink.positions["fan1"] = 60
-    client._page = FakePage(panel=panel(msg_rows(61, "hi")))
-
-    client._drain_open_panel("fan1", [row("fan1", nickname="小明", is_stranger=True)])
-    (msg,) = drained(client)
-
-    assert (msg.peer_nickname, msg.is_stranger) == ("小明", True)
-
-
 def test_a_message_whose_ids_cannot_be_read_is_skipped_and_warned_about_once(client, caplog):
     client._sink.positions["fan1"] = 60
     rows = [{"index": 0, "kind": "text", "is_me": False, "text": "hi", "server_id": "", "seq": "",
@@ -623,8 +613,9 @@ def test_a_single_new_message_is_read_from_the_roster_without_opening_its_conver
     client._scan_inbound()
 
     assert clicks == []
-    (msg,) = [m for m in drained(client) if m.peer == "fan2"]
-    assert (msg.id, msg.seq, msg.content, msg.peer_nickname) == ("fan2-61", 61, "在吗", "小红")
+    (msg,) = drained(client)
+    assert (msg.id, msg.seq, msg.content) == ("fan2-61", 61, "在吗")
+    assert client._sink.calls[-1] == ("messages", "fan2", ["fan2-61"], 61)
     assert client._sink.position("fan2") == 61
 
 

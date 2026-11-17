@@ -252,12 +252,12 @@ def test_positions_are_read_once_and_kept_as_committed():
     assert [sink.position(FAN) for _ in range(50)] == [60] * 50 and ingest.position_reads == 1
     assert sink.position("nobody") is None
 
-    sink.on_messages(FAN, [DyMsg(id="s61", seq=61, type="text", content="在吗", peer=FAN)], 61)
+    sink.on_messages(FAN, [DyMsg(id="s61", seq=61, type="text", content="在吗")], 61)
     assert sink.position(FAN) == 61
 
     ingest.fail = True
     with pytest.raises(RuntimeError):
-        sink.on_messages(FAN, [DyMsg(id="s62", seq=62, type="text", content="人呢", peer=FAN)], 62)
+        sink.on_messages(FAN, [DyMsg(id="s62", seq=62, type="text", content="人呢")], 62)
     assert sink.position(FAN) == 61  # nothing moved: the same messages come again
     assert ingest.position_reads == 1
 
@@ -276,9 +276,9 @@ def test_a_message_maps_to_the_port_image_and_gap_included():
     ingest = RecordingIngest()
     image = DyImage(skey="ab" * 32, urls={"large": "https://p3-sign.douyinpic.com/l"}, data_size=1234)
     msgs = [
-        DyMsg(id="s40", seq=40, type="image", content=None, peer=FAN, is_self=False, created_at_ms=5,
+        DyMsg(id="s40", seq=40, type="image", content=None, is_self=False, created_at_ms=5,
               raw_type=27, image=image, gap_before=36),
-        DyMsg(id="s41", seq=41, type="text", content="我的", peer=FAN, is_self=True, created_at_ms=6,
+        DyMsg(id="s41", seq=41, type="text", content="我的", is_self=True, created_at_ms=6,
               self_only=True, raw_type=7),
     ]
     LibrarySink(ingest).on_messages(FAN, msgs, 41)
