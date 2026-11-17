@@ -62,6 +62,30 @@ def test_a_new_fans_messages_since_the_first_start_are_delivered_and_their_histo
     assert dy._marks.seq("fan1") == 62
 
 
+@pytest.mark.xfail(strict=True, reason="G-01: with no first start, the first ready read does not start the clock")
+def test_with_no_first_start_yet_the_first_ready_read_starts_the_clock():
+    """G-01, owner 2026-11-16 ("First logged-in read"): the first-sight clock
+    is the first time the page reads ready, not the first process start.
+    Before it nothing is new; what a fan first seen after it sent since then
+    is delivered, and the listeners hear that read at the clock's time."""
+    dy = Douyin(CDP_URL, clock=lambda: FIRST_START)
+    dy.enable_receiving_msg()
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event))
+    dy._page = page = FakePage(roster=[row("fan1", last_seq=59, index=0, is_active=True)],
+                               panel=panel(msg_rows(59, "登录前", created_at_ms=FIRST_START - 1)))
+
+    dy._tick()                       # the first ready read: fan1's message is history
+    page.active_sec_uid = "fan2"     # a fan first seen afterwards
+    page.roster = [row("fan2", last_seq=1, index=0, is_active=True)]
+    page.panel = panel(msg_rows(1, "登录后", created_at_ms=FIRST_START + 5_000))
+    dy._tick()
+
+    assert heard[0] == ("ready", None, FIRST_START)
+    assert [m.content for m in drained(dy)] == ["登录后"]
+    assert (dy._marks.seq("fan1"), dy._marks.seq("fan2")) == (59, 1)
+
+
 def test_a_message_with_no_time_is_history_on_first_sight():
     dy = _first_start_client(panel=panel(msg_rows(59, created_at_ms=FIRST_START - 1),
                                          msg_rows(60, "没有时间")))

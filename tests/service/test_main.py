@@ -19,6 +19,7 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -163,6 +164,70 @@ def test_first_start_is_the_indexs_set_once_and_never_moved(env, monkeypatch):
     code, second = _run(env, monkeypatch)
     assert second.service.sink.first_start_ms() == at
     second.service.store.close()
+
+
+@pytest.mark.xfail(strict=True, reason="G-01: first_start_ms is the first process start, not the first ready read")
+def test_first_start_is_the_first_ready_read_stored_once_and_never_moved(env, monkeypatch):
+    """G-01, owner 2026-11-16: the first-sight clock starts at the first time
+    the page reads ready; until then nothing is new. A logout, a later login
+    and a restart leave it where it is."""
+    code, first = _run(env, monkeypatch)
+    sink = first.service.sink
+    assert sink.first_start_ms() is None
+    sink.on_page_state("logged_out", None, 1_000)
+    assert sink.first_start_ms() is None
+    sink.on_page_state("ready", None, 2_000)
+    sink.on_page_state("logged_out", None, 3_000)
+    sink.on_page_state("ready", None, 4_000)
+    assert sink.first_start_ms() == 2_000
+    first.service.store.close()
+
+    code, second = _run(env, monkeypatch)
+    second.service.sink.on_page_state("ready", None, 5_000)
+    assert second.service.sink.first_start_ms() == 2_000
+    second.service.store.close()
+
+
+@pytest.mark.xfail(strict=True, reason="G-01: an index made before the host was recorded keeps a process start "
+                                       "as its first start")
+def test_an_index_from_before_the_page_was_recorded_forgets_its_process_start(env, monkeypatch):
+    """Such an index holds the first process start as its first start, not a
+    first ready read: a container deployed days before its first login would
+    deliver those days as new."""
+    os.makedirs(env["DOUYIN4U_DATA_DIR"])
+    db = sqlite3.connect(os.path.join(env["DOUYIN4U_DATA_DIR"], "index.sqlite3"))
+    db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute("INSERT INTO meta (key, value) VALUES ('first_start_ms', '1000')")
+    db.commit()
+    db.close()
+
+    code, served = _run(env, monkeypatch)
+
+    assert code == 0 and served.service.sink.first_start_ms() is None
+    served.service.store.close()
+
+
+@pytest.mark.xfail(strict=True, reason="G-01: an index made for another chat page is taken")
+def test_an_index_made_for_another_chat_page_is_refused(env, monkeypatch, capsys):
+    """G-01: the fake-page run's index (its fans, its ledger, its first-sight
+    clock) never serves the real page."""
+    code, fake = _run(dict(env, DOUYIN4U_CHAT_URL="http://fakepage:8765/chat"), monkeypatch)
+    assert code == 0
+    fake.service.store.close()
+
+    code, served = _run(env, monkeypatch)
+
+    err = capsys.readouterr().err
+    assert code != 0 and served.service is None
+    assert len(err.strip().splitlines()) == 1, err
+    assert "DOUYIN4U_DATA_DIR" in err and "fakepage" in err and "www.douyin.com" in err
+
+
+def test_the_index_of_the_same_chat_page_is_taken_again(env, monkeypatch):
+    for _ in range(2):
+        code, served = _run(env, monkeypatch)
+        assert code == 0
+        served.service.store.close()
 
 
 # ------------------------------------------------------------- the process
