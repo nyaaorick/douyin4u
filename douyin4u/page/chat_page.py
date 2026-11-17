@@ -93,6 +93,9 @@ class ChatPage:
         self._input = None
         # Where the pointer was last moved to; None until the first move, which then starts somewhere on screen.
         self._pointer = None
+        # Every ms waited on this page, a send's pause and a key's dwell alike: what loop._send_pause times the
+        # reads inside a send by.
+        self.waited_ms = 0
 
     # ------------------------------------------------------------- reads
     @property
@@ -359,6 +362,7 @@ class ChatPage:
         not ``time.sleep``, so its event pump keeps running. Raises when the
         page is gone."""
         self.raw.wait_for_timeout(ms)
+        self.waited_ms += ms
 
     def wait_until(self, check, budget_ms: int, interval_ms: int):
         """Ask ``check()`` now, then after every ``interval_ms`` of waiting,
