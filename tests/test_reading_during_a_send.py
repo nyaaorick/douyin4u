@@ -115,6 +115,26 @@ def test_a_voice_note_that_arrives_during_a_reply_waits_unclicked_for_the_reply_
     assert time.time() - dy._voice_waits["sid61"][1] < 1
 
 
+@pytest.mark.xfail(strict=True, reason="S27: the beat inside a send counts only the send's pauses, not a key's "
+                   "dwell or a pointer's path, so the conversation is read late (the two-second test above "
+                   "failed 2 runs in 6 at 8d328a3)")
+def test_the_beat_inside_a_send_counts_every_wait_on_the_page_a_keys_dwell_and_a_pointers_path_included():
+    """A key held down and a pointer on its way are waits on the page like the send's pauses; the conversation is
+    read once per second of all of them (contract, Latency: the same fast read during a send)."""
+    dy, page, clock, sink = _replying()
+    beats = []
+    detect = dy._detect_page_state
+    dy._detect_page_state = lambda: (beats.append(clock.ms), detect())[1]
+
+    def send(chat, sec_uid, what, *, pause, **_steps):
+        chat.wait(900)  # a pointer's path and a key's dwell: the page's own waits, inside a send
+        pause(300)
+
+    dy._send_with(send, "fan1", "一", None)
+
+    assert beats == [1000]
+
+
 def test_outside_a_send_a_wait_is_one_plain_wait():
     dy, page, clock, sink = _replying()
 
