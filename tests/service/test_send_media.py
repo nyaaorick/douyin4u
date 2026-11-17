@@ -43,6 +43,12 @@ def png(color=(1, 2, 3)) -> bytes:
     return buf.getvalue()
 
 
+def picture(fmt: str) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (1, 2, 3)).save(buf, format=fmt)
+    return buf.getvalue()
+
+
 @pytest.fixture
 def service(settings, channel):
     svc = Service(settings, channel)
@@ -142,6 +148,50 @@ def test_an_upload_needs_the_token(service):
                                  headers={"X-Heron-Filename": "a.png"})
 
     assert asyncio.run(scenario()).status_code == 401
+
+
+# ----------------------- the name the page sees (douyin-mcp.md, ruled 2026-11-17)
+@pytest.mark.parametrize("fmt, name", [("JPEG", "image.jpg"), ("PNG", "image.png"), ("GIF", "image.gif")])
+def test_an_upload_is_stored_under_a_constant_name_by_its_content_in_a_directory_named_by_its_hash(
+        service, settings, fmt, name):
+    body = picture(fmt)
+    response = upload(service, body, **{"X-Heron-Filename": "agent-out-0001.bin"})  # nothing of this name is kept
+    assert response.status_code == 201, response.text
+
+    path = service.store.media(response.json()["data"]["media_id"])["path"]
+
+    assert path == os.path.join(settings.data_dir, "uploads", hashlib.sha256(body).hexdigest(), name)
+    with open(path, "rb") as f:
+        assert f.read() == body
+
+
+def test_two_uploads_of_one_picture_share_one_file(service, settings):
+    body = png()
+    first = upload(service, body, **{"X-Heron-Filename": "one.png"}).json()["data"]["media_id"]
+    second = upload(service, body, **{"X-Heron-Filename": "two.png"}).json()["data"]["media_id"]
+
+    assert service.store.media(first)["path"] == service.store.media(second)["path"]
+    directory = os.path.join(settings.data_dir, "uploads")
+    (only,) = os.listdir(directory)
+    assert os.listdir(os.path.join(directory, only)) == ["image.png"]
+
+
+def test_an_upload_stored_under_the_old_name_is_media_expired_and_makes_no_job(service, settings):
+    """Before 2026-11-17 a file was kept as ``<sha256>.<ext>``, a name Douyin could see: it is not sent."""
+    body, directory = png(), os.path.join(settings.data_dir, "uploads")
+    os.makedirs(directory)
+    sha256 = hashlib.sha256(body).hexdigest()
+    old = os.path.join(directory, f"{sha256}.png")
+    with open(old, "wb") as f:
+        f.write(body)
+    service.store.add_upload(media_id="med_old_layout", path=old, filename="a.png", mime_type="image/png",
+                             size_bytes=len(body), sha256=sha256, expires_at_ms=service.clock() + 60_000)
+
+    with pytest.raises(ServiceError) as err:
+        send(service, "med_old_layout")
+
+    assert err.value.code == "MEDIA_EXPIRED"
+    assert service.store.job_counts() == {}
 
 
 # --------------------------------------------------------------- the job
@@ -368,6 +418,31 @@ def test_the_next_upload_deletes_an_expired_upload_and_keeps_its_row(timed, cloc
     with pytest.raises(ServiceError) as err:   # still MEDIA_EXPIRED, not an unknown id
         send(timed, old_id)
     assert err.value.code == "MEDIA_EXPIRED"
+
+
+def test_the_reclaim_takes_the_hash_directory_with_the_file(timed, clock):
+    _, old_path = keep_upload(timed, clock, (1, 2, 3))
+    clock.offset += 61_000
+
+    keep_upload(timed, clock, (3, 2, 1))
+
+    assert not os.path.exists(os.path.dirname(old_path))
+
+
+def test_an_expired_file_of_the_old_layout_goes_and_the_uploads_directory_stays(timed, clock):
+    """The old file sat in the uploads directory itself, which is not its own to remove."""
+    directory = os.path.join(timed.settings.data_dir, "uploads")
+    os.makedirs(directory)
+    old = os.path.join(directory, "0" * 64 + ".png")
+    with open(old, "wb") as f:
+        f.write(png())
+    timed.store.add_upload(media_id="med_old_layout", path=old, filename="a.png", mime_type="image/png",
+                           size_bytes=1, sha256="0" * 64, expires_at_ms=clock() + 60_000)
+    clock.offset += 61_000
+
+    _, new_path = keep_upload(timed, clock, (4, 5, 6))
+
+    assert not os.path.exists(old) and os.path.exists(new_path)
 
 
 def test_an_upload_still_in_its_time_is_kept(timed, clock):

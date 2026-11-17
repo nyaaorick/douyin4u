@@ -27,6 +27,7 @@ from douyin4u.service.capture import capture_meta
 from douyin4u.service.clock import ms_to_timestamp, timestamp_to_ms
 from douyin4u.service.errors import ServiceError
 from douyin4u.service.jobs import job_out
+from douyin4u.service.media import STORED_NAMES
 
 SOURCE_KIND = "browser_page"
 BACKFILL_NOTE = ("After downtime the service delivers what the page still shows beyond each fan's "
@@ -385,7 +386,9 @@ async def send_media(inp: SendMediaInput, ctx) -> dict:
             # A message's image is never kept, so there is no file to send.
             raise ServiceError("UNSUPPORTED_MEDIA", "Only an uploaded image can be sent.",
                                details={"kind": "image", "reason": "not_an_upload"})
-        if not media["path"] or not os.path.exists(media["path"]) \
+        # A row of the old layout names a file Douyin would see by its hash: it is not sent.
+        if not media["path"] or os.path.basename(media["path"]) not in STORED_NAMES \
+                or not os.path.exists(media["path"]) \
                 or (media["expires_at_ms"] is not None and media["expires_at_ms"] <= ctx.service.clock()):
             raise ServiceError("MEDIA_EXPIRED", "The upload is no longer kept.", details={"variant": "original"})
         return media

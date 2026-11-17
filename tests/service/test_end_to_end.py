@@ -379,7 +379,7 @@ def test_an_image_file_reaches_chrome_by_its_path_not_through_scripted_events(ag
             true);
         return true;
     }""")
-    upload = agent.upload(png(), "e2e.png")
+    upload = agent.upload(png(), "agent-out-0001.png")
 
     sent = agent.send("douyin_send_media", conversation_id=FAN, request_id=f"e2e-trust-{uuid.uuid4().hex[:8]}",
                       media_id=upload["media_id"], wait_ms=60000)
@@ -388,7 +388,8 @@ def test_an_image_file_reaches_chrome_by_its_path_not_through_scripted_events(ag
     assert job["state"] == "locally_confirmed", job
     (heard,) = page.evaluate("() => window.__uploads")
     assert heard["trusted"] is True
-    assert heard["name"].endswith(".png") and heard["size"] == len(png())
+    # The page sees the constant name of the content's kind, never the caller's (douyin-mcp.md, the name the page sees).
+    assert heard["name"] == "image.png" and heard["size"] == len(png())
 
 
 def test_a_service_whose_first_attach_fails_repairs_it_then_reports_failed_and_keeps_serving(tmp_path, monkeypatch):

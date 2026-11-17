@@ -35,6 +35,7 @@ import hashlib
 import http.client
 import io
 import os
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -191,6 +192,10 @@ def describe(data: bytes) -> Image:
 # What the composer's file input accepts for an image (seen 2026-11-16:
 # .jpg,.jpeg,.png,.gif); the stored file carries the extension of its content.
 SENDABLE = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif"}
+# Chrome hands the page the stored file's own name, so that name is all Douyin sees of an upload: a constant one by
+# content, and never the caller's or the file's hash, which only whoever holds the bytes can check
+# (douyin-mcp.md, the name the page sees). The directory above it is named by the hash, so one picture is one file.
+STORED_NAMES = tuple(f"image.{ext}" for ext in SENDABLE.values())
 
 
 class Media:
@@ -215,18 +220,19 @@ class Media:
             raise ServiceError("UNSUPPORTED_MEDIA", "Only JPEG, PNG and GIF images can be sent.",
                                details={"kind": "file", "reason": "not_a_sendable_image"})
         mime, sha256 = image.mime_type, image.sha256
-        os.makedirs(directory, exist_ok=True)
-        path = os.path.join(directory, f"{sha256}.{SENDABLE[mime]}")
+        folder = os.path.join(directory, sha256)
+        path = os.path.join(folder, f"image.{SENDABLE[mime]}")
         deduplicated = os.path.exists(path)
         if not deduplicated:
+            os.makedirs(folder, exist_ok=True)
             temp = f"{path}.{os.getpid()}.part"
             try:
                 with open(temp, "wb") as f:
                     f.write(data)
                 os.replace(temp, path)
             finally:
-                if os.path.exists(temp):
-                    os.remove(temp)  # a write that failed leaves nothing behind
+                if not os.path.exists(path):
+                    shutil.rmtree(folder, ignore_errors=True)  # a write that failed leaves nothing behind
         media_id = new_id("med", now_ms)
         expires = now_ms + ttl_s * 1000
         self._store.add_upload(media_id=media_id, path=path, filename=filename, mime_type=mime,
@@ -237,10 +243,14 @@ class Media:
 
     def _delete_expired_uploads(self, now_ms: int) -> None:
         """Nothing else ever deletes an upload, so the data volume would fill over months of image sends: when
-        another arrives, the files of the expired ones that nothing wants any more go (the store says which)."""
+        another arrives, the files of the expired ones that nothing wants any more go (the store says which), with
+        the hash directory of each. A file of the old layout (``<sha256>.<ext>``, in the uploads directory itself)
+        goes alone: that directory is not its own."""
         for path in self._store.reclaimable_upload_paths(now_ms):
             try:
                 os.remove(path)
+                if os.path.basename(path) in STORED_NAMES:
+                    os.rmdir(os.path.dirname(path))
             except OSError:
                 pass  # gone already, or not ours to remove: the upload is expired either way
 
