@@ -146,6 +146,19 @@ REASON_PANEL_UNREADABLE = "panel_unreadable"        # no panel to count bubbles 
 REASON_UNCONFIRMABLE = "unconfirmable"              # nothing in the line a bubble can match
 
 
+class SendStopped(Exception):
+    """What a send's ``pause`` raises when the page it waits on may no longer
+    be touched: the beat inside the wait found it not ready, or another
+    conversation open (loop._send_pause). The send stops there, between two
+    keystrokes at the latest, and nothing more is done to the page, not even
+    clearing what was typed: a line it stops is not sent, its Enter never
+    pressed. ``reason`` is the guard's."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 class LineOutcome(NamedTuple):
     """One line's fate: ``outcome`` is LINE_SENT, LINE_NOT_SENT or
     LINE_UNCONFIRMED, ``reason`` why it is not sent, ``entered`` whether
@@ -205,15 +218,16 @@ class SendReport:
         self.outcomes.append(outcome)
         self._current = None
 
-    def interrupt(self) -> None:
-        """An error stopped the send. The line in progress, if any, ends
-        unconfirmed when its Enter was reached, else not sent."""
+    def interrupt(self, reason: str = REASON_RAISED) -> None:
+        """An error, or a stop (``SendStopped``, *reason*), ended the send.
+        The line in progress, if any, ends unconfirmed when its Enter was
+        reached, else not sent."""
         if self._current is None:
-            self.reason = self.reason or REASON_RAISED
+            self.reason = self.reason or reason
         elif self._entered:
             self.finish(LineOutcome(self._current, LINE_UNCONFIRMED, REASON_ERROR_AFTER_ENTER, True))
         else:
-            self.finish(LineOutcome(self._current, LINE_NOT_SENT, REASON_RAISED))
+            self.finish(LineOutcome(self._current, LINE_NOT_SENT, reason))
 
     @property
     def sent(self) -> int:
@@ -258,6 +272,9 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
         _send_lines(chat, sec_uid, text, report, open_conversation=open_conversation,
                     type_line=type_line, notify_sent=notify_sent, before_enter=before_enter,
                     guard=guard, pause=pause or chat.wait)
+    except SendStopped as e:
+        logger.error(f"[Douyin4u] send to {sec_uid} stopped where it was: {e.reason}")
+        report.interrupt(e.reason)
     except Exception as e:
         logger.error(f"[Douyin4u] send to {sec_uid} failed partway: {e}")
         report.interrupt()
@@ -319,9 +336,10 @@ def _send_lines(chat, sec_uid, text, report, *, open_conversation, type_line, no
         return
 
     for position, line in enumerate(report.lines):
+        # The gap before a line is that line's: a stop in it leaves the line not sent.
+        report.begin(line)
         if position:
             pause(sample_inter_line_ms(len(line)))
-        report.begin(line)
 
         def commit(index=position, line=line):
             if before_enter is not None:
@@ -367,7 +385,8 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
     Enter is pressed. If it raises, Enter is not pressed and the line is not
     sent. ``pause(ms)``, when given, waits out the keystrokes and the beat
     before Enter; from Enter on, every wait is a plain one (see
-    confirm_sent).
+    confirm_sent). A ``SendStopped`` it raises goes to the caller, with
+    nothing more done to the page.
     """
     pause = pause or chat.wait
     def not_sent(reason, entered=False):
@@ -418,6 +437,8 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
 
     try:
         type_like_a_person(chat, text, pause)
+    except SendStopped:
+        raise  # the page may not be touched: what was typed stays
     except Exception as e:
         logger.error(f"[Douyin4u] could not type into composer: {e}")
         clear_composer(chat)
@@ -603,6 +624,9 @@ def send_image(chat, sec_uid: str, path: str, *, open_conversation, notify_sent,
         report.finish(outcome)
         if outcome.outcome != LINE_SENT:
             logger.error(f"[Douyin4u] image to {sec_uid} not confirmed ({outcome.outcome}: {outcome.reason})")
+    except SendStopped as e:
+        logger.error(f"[Douyin4u] image to {sec_uid} stopped where it was: {e.reason}")
+        report.interrupt(e.reason)
     except Exception as e:
         logger.error(f"[Douyin4u] image to {sec_uid} failed partway: {e}")
         report.interrupt()

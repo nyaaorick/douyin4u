@@ -136,7 +136,6 @@ def _keys(page) -> list:
     return keys
 
 
-@pytest.mark.xfail(strict=True, reason="G-08: the rest of the line is typed on a challenged page")
 def test_a_challenge_the_beat_sees_inside_a_line_stops_its_typing_at_the_next_key():
     """G-08, the owner's rule: no keystroke during a challenge. It appears
     1.2 s into a 40-character line; the beat inside the send's waits sees
@@ -155,7 +154,6 @@ def test_a_challenge_the_beat_sees_inside_a_line_stops_its_typing_at_the_next_ke
     assert page.delivered == []
 
 
-@pytest.mark.xfail(strict=True, reason="G-08: the rest of the line is typed into the conversation switched to")
 def test_a_conversation_switched_inside_a_line_stops_its_typing_at_the_next_key():
     """The operator opens another fan mid-line: the rest would be typed into
     that fan's composer and left there."""

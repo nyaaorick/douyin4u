@@ -34,6 +34,7 @@ from douyin4u.outbound import (
     LineOutcome,
     SendReport,
     SendResult,
+    SendStopped,
     send_image,
     send_line,
     send_reply,
@@ -388,6 +389,12 @@ class PageLoop:
         the listeners before its next pause. A read there could index the
         line's own bubble before the host had it in its ledger, as a message
         from another device. Outside a send this is a plain wait.
+
+        A beat that finds the page not ready (a challenge, a logout) or
+        another conversation open raises ``SendStopped``: the wait sits
+        between two keystrokes, so not one more key reaches a page the
+        owner's rule says nothing may touch, or another fan's composer
+        (final review, G-08).
         """
         remaining = int(ms)
         while remaining > 0:
@@ -395,7 +402,9 @@ class PageLoop:
             if sending and self._send_waited >= _FAST_READ_MS:
                 self._send_waited = 0
                 started = time.monotonic()
-                self._beat_while_sending(self._send_target)
+                stop = self._beat_while_sending(self._send_target)
+                if stop:
+                    raise SendStopped(stop)
                 remaining -= int((time.monotonic() - started) * 1000)
                 continue
             step = min(remaining, _FAST_READ_MS - self._send_waited) if sending else remaining
@@ -403,17 +412,24 @@ class PageLoop:
             self._send_waited += step
             remaining -= step
 
-    def _beat_while_sending(self, sec_uid: str) -> None:
+    def _beat_while_sending(self, sec_uid: str) -> str:
         """One beat inside a send's wait: classify the tab (the heartbeat, and
         the open conversation the guard compares), then read *sec_uid*'s
-        panel when receiving. Read-only, and a failure is only logged: it
-        must never end the send it sits in."""
+        panel when receiving. "" to go on, else why the send must stop: what
+        the guard would answer. Read-only, and a failure is only logged: it
+        never ends the send it sits in."""
         try:
-            self._note_page_state(self._detect_page_state())
+            state = self._note_page_state(self._detect_page_state())
         except Exception as e:
             logger.error(f"[Douyin4u] checking the page during a send failed: {e}")
+            state = self._page_state
+        if state != PAGE_READY:
+            return REASON_PAGE_NOT_READY
+        if self._open_sec_uid != sec_uid:
+            return REASON_WRONG_CONVERSATION
         if self._receiving:
             self._read_while_sending(sec_uid)
+        return ""
 
     def _read_while_sending(self, sec_uid: str) -> None:
         """Drain *sec_uid*'s open panel, named as the last roster read named
