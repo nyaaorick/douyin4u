@@ -121,12 +121,16 @@ ssh -N -L 6080:127.0.0.1:6080 <server>
 # then open http://127.0.0.1:6080/vnc.html and enter the noVNC password
 ```
 
-Scan the QR code on the chat page with the Douyin app, and tick "save login
-information" at every login, so the session outlives a restart of the browser.
-The same way in is for clearing a bot-verification challenge. This page's
-login dialog has not been recorded yet, so until the first login a logged-out
-page may be reported less precisely than `logged_out`; check
-`douyin_account_status` once you are in.
+Scan the QR code on the chat page with the Douyin app. The main site's login
+dialog has no "save login information" option to tick, and the session
+survives a restart of the container without it. The QR is replaced every
+minute or two, silently, so one passed on as a picture has to be a fresh
+screenshot. A new device or network is then asked for Douyin's second
+verification, by face on the phone or by an SMS code, which you complete
+through noVNC. `douyin_account_status` reads `logged_out` until the scan,
+`restricted` (next action `complete_security_verification`) during that
+verification, and `ready` once it is done. The same way in is for clearing a
+challenge.
 
 ### From another host: `compose.tunnel.yaml`
 
