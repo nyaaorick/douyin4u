@@ -18,6 +18,12 @@
 #         then open http://127.0.0.1:6080/vnc.html and enter the password.
 # Chrome's debug port is never published: it listens on the container's own 127.0.0.1.
 #
+# noVNC is not private to the host's loopback inside the Compose network: it listens on 0.0.0.0 in the container,
+# because Docker forwards a published port to the container's interface and not to its loopback, so every other
+# container on this network (the fake page's sidecar, cloudflared under compose.tunnel.yaml) reaches port 6080 too.
+# It asks for the noVNC password (the first 8 characters of the file) and for nothing else. Keep that password
+# strong, and add no container to this network that you do not trust. A Cloudflare route must never point at 6080.
+#
 # The service refuses to start without a token and sends nothing until a send cap is set; it opens no conversation
 # until active hours are set. All three are fail-closed settings of yours, below.
 #

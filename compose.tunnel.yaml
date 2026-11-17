@@ -13,7 +13,10 @@
 #   token. Without the policy the bearer token is the only gate on the open internet; with it, a second one. Check
 #   that the agent's MCP client can send those two headers before relying on the tunnel.
 # - The public host name's route (set on the Cloudflare side) points at http://douyin4u:8080, and at nothing else:
-#   not noVNC, not Chrome.
+#   not noVNC, not Chrome. Nothing here enforces it: cloudflared shares the Compose network with the service, and
+#   noVNC listens on every interface of its container (compose.yaml's header says why), so one more route, to
+#   http://douyin4u:6080, would put the logged-in browser on the internet behind the 8-character noVNC password. The
+#   Cloudflare dashboard is the only place that route can be added: keep it to one route.
 # - Rate limiting at Cloudflare's edge is recommended beside the policy.
 # Cloudflare terminates TLS and sees all the traffic, the bearer token included (accepted, as for wechat-heron).
 # douyin4u never treats an edge header as authentication: the bearer token is still required on every route but
