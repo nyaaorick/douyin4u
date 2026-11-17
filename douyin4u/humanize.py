@@ -268,10 +268,13 @@ def sample_point_in(box, rng=None) -> Tuple[int, int]:
 
 def plan_pointer_path(start, end, size: float, rng=None) -> list:
     """The pointer's way from *start* to *end*, a target *size* px across: ``[(wait_ms, x, y), ...]``, each a
-    wait and then a move to (x, y) in whole pixels, the last onto *end*. See the constants above for the shape."""
+    wait and then a move to (x, y) in whole pixels, the last onto *end*; none when it is there already. See the
+    constants above for the shape."""
     r = _rng(rng)
     (x0, y0), (x1, y1) = start, (int(end[0]), int(end[1]))
     distance = math.hypot(x1 - x0, y1 - y0)
+    if distance < 1:
+        return []  # already there: a move of nothing is no hand's
     nominal = _FITTS_A_MS + _FITTS_B_MS * math.log2(1 + distance / max(size, 8))
     duration = _clamp(nominal * (1 + r.uniform(-_PATH_JITTER, _PATH_JITTER)), _PATH_MIN_MS, _PATH_MAX_MS)
     steps = max(_PATH_MIN_STEPS, int(round(duration / _PATH_STEP_MS)))

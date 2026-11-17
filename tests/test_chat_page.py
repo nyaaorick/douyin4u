@@ -40,9 +40,6 @@ def test_wait_until_asks_once_with_no_budget():
 
 
 # ------------------------------------------------- input that fails partway (S27)
-SAFE = "S27: input left held, a dead IME session kept, or a covered click not tried again"
-
-
 class _Covered:
     """A locator whose point is covered for its first *misses* hit tests."""
 
@@ -59,14 +56,12 @@ class _Covered:
         return self._inner.evaluate(js, arg)
 
 
-@pytest.mark.xfail(strict=True, reason=SAFE)
 def test_a_pointer_already_on_its_target_is_not_moved():
     from douyin4u.humanize import plan_pointer_path
 
     assert plan_pointer_path((300, 200), (300, 200), 40) == []
 
 
-@pytest.mark.xfail(strict=True, reason=SAFE)
 def test_a_click_whose_point_is_covered_for_a_moment_is_tried_again_and_lands():
     """Playwright's own click waited out a covered element; this one aims again rather than failing at once."""
     page = FakeSendPage()
@@ -87,7 +82,6 @@ def test_a_click_still_covered_after_its_tries_raises_with_no_button_pressed():
     assert page.mouse.presses == [] and page.focused is False
 
 
-@pytest.mark.xfail(strict=True, reason=SAFE)
 def test_a_key_whose_ime_call_fails_is_still_released_and_shift_with_it():
     """A keydown the page saw with no keyup, or Shift left held for every key after, is no hand's."""
     from douyin4u import ime
@@ -112,7 +106,6 @@ def test_a_key_whose_ime_call_fails_is_still_released_and_shift_with_it():
     assert page.keyboard._held == set()
 
 
-@pytest.mark.xfail(strict=True, reason=SAFE)
 def test_an_ime_session_that_failed_is_opened_anew_for_the_next_key():
     from douyin4u import ime
 
@@ -139,7 +132,6 @@ def test_an_ime_session_that_failed_is_opened_anew_for_the_next_key():
     assert len(opened) == 2 and page.preedit == "n"
 
 
-@pytest.mark.xfail(strict=True, reason=SAFE)
 def test_a_mouse_button_is_released_even_when_its_hold_fails():
     page = FakeSendPage()
     released = []

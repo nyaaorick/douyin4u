@@ -56,6 +56,10 @@ logger = logging.getLogger(__name__)
 # After the right click on a voice note, its menu is polled for 转文字 this often, and for this long at most.
 _MENU_POLL_MS = 100
 _MENU_BUDGET_MS = 1500
+# How often a click whose point something else lies over aims again, and the beat before it does: what
+# Playwright's own click waited out (an element still animating in, a tooltip fading).
+_CLICK_TRIES = 3
+_CLICK_RETRY_MS = 250
 
 
 class Read(NamedTuple):
@@ -251,18 +255,23 @@ class ChatPage:
         """Click *locator*'s element as a hand does (review 2026-11-16, M1): the pointer moves there from where
         it last was, along a path (humanize.plan_pointer_path), to a sampled point inside the element, settles,
         and the button is held for a sampled dwell. Playwright's own click jumped to the exact centre (a half
-        pixel, in a box of odd size) and released the button the moment it was down. Raises when the element
-        is not visible within *timeout_ms*, or when something else lies over the point (JS_HITS)."""
+        pixel, in a box of odd size) and released the button the moment it was down. A point something else
+        lies over (JS_HITS) is aimed at again, a beat later, ``_CLICK_TRIES`` times in all, the button never
+        pressed on it. Raises when the element is not visible within *timeout_ms*, or still covered."""
         locator.wait_for(state="visible", timeout=timeout_ms)
         locator.scroll_into_view_if_needed(timeout=timeout_ms)
-        box = locator.bounding_box(timeout=timeout_ms)
-        if not box:
-            raise RuntimeError("the element to click has no box on screen")
-        x, y = sample_point_in(box)
-        self._point_at(x, y, min(box["width"], box["height"]))
-        if not json.loads(locator.evaluate(JS_HITS, {"x": x, "y": y})):
-            raise RuntimeError(f"something else lies over the element to click at ({x}, {y})")
-        self._press_button(button)
+        for attempt in range(_CLICK_TRIES):
+            if attempt:
+                self.wait(_CLICK_RETRY_MS)
+            box = locator.bounding_box(timeout=timeout_ms)
+            if not box:
+                raise RuntimeError("the element to click has no box on screen")
+            x, y = sample_point_in(box)
+            self._point_at(x, y, min(box["width"], box["height"]))
+            if json.loads(locator.evaluate(JS_HITS, {"x": x, "y": y})):
+                self._press_button(button)
+                return
+        raise RuntimeError(f"something else lies over the element to click at ({x}, {y})")
 
     def _point_at(self, x: int, y: int, size: float) -> None:
         """Move the pointer to (x, y), a target *size* px across, and let it settle there."""
@@ -274,9 +283,13 @@ class ChatPage:
         self.wait(sample_settle_ms())
 
     def _press_button(self, button: str) -> None:
+        """Hold *button* down for a sampled dwell. It comes up whatever happens in between: a button the page
+        saw go down and never come up would stay pressed for every move after."""
         self.raw.mouse.down(button=button)
-        self.wait(sample_click_dwell_ms())
-        self.raw.mouse.up(button=button)
+        try:
+            self.wait(sample_click_dwell_ms())
+        finally:
+            self.raw.mouse.up(button=button)
 
     def _somewhere_on_screen(self):
         """Where a pointer never moved here is taken to start: a sampled point of the viewport. The page may
@@ -293,15 +306,28 @@ class ChatPage:
         own press releases a key the moment it is down (review 2026-11-16, M1)."""
         *modifiers, key = keys.split("+")
         keyboard = self.raw.keyboard
-        for modifier in modifiers:
-            keyboard.down(modifier)
-            self.wait(sample_modifier_ms())
-        keyboard.down(key)
-        self.wait(sample_key_dwell_ms())
-        keyboard.up(key)
-        for modifier in reversed(modifiers):
-            self.wait(sample_modifier_ms())
-            keyboard.up(modifier)
+        held = []
+        try:
+            for modifier in modifiers:
+                keyboard.down(modifier)
+                held.append(modifier)
+                self.wait(sample_modifier_ms())
+            self._hold(key, sample_key_dwell_ms())
+            for modifier in reversed(modifiers):
+                self.wait(sample_modifier_ms())
+                keyboard.up(held.pop())
+        finally:
+            for modifier in reversed(held):
+                keyboard.up(modifier)
+
+    def _hold(self, name: str, dwell: int) -> None:
+        """Press the key *name* through Playwright and hold it *dwell* ms. It comes up whatever happens in between,
+        as every key and button here does: a keydown with no keyup is no hand's."""
+        self.raw.keyboard.down(name)
+        try:
+            self.wait(dwell)
+        finally:
+            self.raw.keyboard.up(name)
 
     def press_key(self, key: "ime.Key") -> None:
         """Press one planned key (ime.Key) with the waits humanize.time_keys gave it, all but ``after``, which is
@@ -322,40 +348,49 @@ class ChatPage:
             return
         if key.shift:
             keyboard.down("Shift")
-            self.wait(key.lead)
-        if key.ime:
-            self._ime_key(key)
-        else:
-            name = "Shift" if key.kind == ime.TOGGLE else key.commit
-            keyboard.down(name)
-            self.wait(key.dwell)
-            keyboard.up(name)
-        if key.shift:
-            self.wait(key.lag)
-            keyboard.up("Shift")
+        try:
+            if key.shift:
+                self.wait(key.lead)
+            if key.ime:
+                self._ime_key(key)
+            else:
+                self._hold("Shift" if key.kind == ime.TOGGLE else key.commit, key.dwell)
+            if key.shift:
+                self.wait(key.lag)
+        finally:
+            if key.shift:
+                keyboard.up("Shift")
         if key.kind == ime.TOGGLE:
             self.ime_mode = ime.MODE_EN if self.ime_mode == ime.MODE_ZH else ime.MODE_ZH
 
     def _ime_key(self, key) -> None:
         if self._input is None:
             self._input = self.raw.context.new_cdp_session(self.raw)
+        session = self._input
         name, shifted, key_code = ime.US_KEYS[key.code]
         modifiers = 8 if key.shift else 0  # CDP's Shift bit; Playwright holds the key itself
-        self._input.send("Input.dispatchKeyEvent", {
-            "type": "rawKeyDown", "key": "Process", "code": key.code, "windowsVirtualKeyCode": 229,
-            "modifiers": modifiers,
-        })
-        if key.preedit is not None:
-            end = len(key.preedit)
-            self._input.send("Input.imeSetComposition", {"text": key.preedit, "selectionStart": end,
-                                                          "selectionEnd": end})
-        if key.commit:
-            self._input.send("Input.insertText", {"text": key.commit})
-        self.wait(key.dwell)
-        self._input.send("Input.dispatchKeyEvent", {
-            "type": "keyUp", "key": shifted if key.shift else name, "code": key.code,
-            "windowsVirtualKeyCode": key_code, "modifiers": modifiers,
-        })
+        try:
+            session.send("Input.dispatchKeyEvent", {
+                "type": "rawKeyDown", "key": "Process", "code": key.code, "windowsVirtualKeyCode": 229,
+                "modifiers": modifiers,
+            })
+            try:
+                if key.preedit is not None:
+                    end = len(key.preedit)
+                    session.send("Input.imeSetComposition", {"text": key.preedit, "selectionStart": end,
+                                                             "selectionEnd": end})
+                if key.commit:
+                    session.send("Input.insertText", {"text": key.commit})
+                self.wait(key.dwell)
+            finally:
+                session.send("Input.dispatchKeyEvent", {
+                    "type": "keyUp", "key": shifted if key.shift else name, "code": key.code,
+                    "windowsVirtualKeyCode": key_code, "modifiers": modifiers,
+                })
+        except Exception:
+            # A session that failed (its target swapped, its connection gone) is not kept: the next key opens one.
+            self._input = None
+            raise
 
     def wait(self, ms: int) -> None:
         """Every wait on the page thread comes here: Playwright's own wait,
