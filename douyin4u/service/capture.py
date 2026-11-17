@@ -31,7 +31,6 @@ RETAINED_TTL_MS = 7 * 86_400_000
 GRAB_TIMEOUT_S = 10.0  # wechat-heron's deadline for any observation call
 # Grabs at once, on threads of their own: a hung X server never starves a fetch.
 GRAB_WORKERS = 2
-ARTIFACT = "screenshot.png"
 
 
 def grab_display(display: str):

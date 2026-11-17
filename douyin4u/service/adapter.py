@@ -101,7 +101,7 @@ RAISED_REASONS = (REASON_RAISED, REASON_ERROR_AFTER_ENTER, REASON_ENTER_FAILED)
 
 
 def line_result(index: int, line: LineOutcome) -> LineResult:
-    """One line's outcome in the port's vocabulary (``port.LINE_OUTCOMES``)."""
+    """One line's outcome in the port's vocabulary (``port.LineResult``)."""
     if line.entered:
         if line.outcome == LINE_SENT:
             return LineResult(index, "sent")

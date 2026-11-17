@@ -25,13 +25,6 @@ import threading
 from dataclasses import dataclass, field
 from typing import Mapping, Optional, Protocol, Sequence, Tuple
 
-# Douyin's own numeric message type for an IM image (measured 2026-11-16).
-RAW_TYPE_IMAGE = 27
-
-# The contract's PageState: what the attached tab shows.
-PAGE_STATES = ("starting", "ready", "logged_out", "challenge", "wrong_page", "loading",
-               "chat_not_rendered", "page_unreadable")
-
 
 @dataclass(frozen=True)
 class SelectorHealth:
@@ -74,6 +67,7 @@ class BrowserStatus:
 class PageStatus:
     """A snapshot of the page side. Reading it never blocks and never touches the page.
 
+    ``state`` is the contract's ``PageState``: what the attached tab shows.
     ``checked_at_ms`` is when the page thread last classified the tab: the
     heartbeat. ``detail`` is what the tab shows for ``state``; while the page
     thread is not running, why it stopped (a refused launch, the repairs
@@ -155,20 +149,22 @@ class PageMessage:
 
 
 # ================================================================ sending
-# A line's outcome, as the page thread recorded it. "sent": Enter was pressed
-# and a new bubble of the account's own showed the line. "unconfirmed": Enter
-# was pressed and no bubble confirmed it (it may have gone out). "rejected":
-# Enter was pressed and the composer kept the line (the page refused it).
-# "not_sent": Enter was never pressed for it.
-LINE_OUTCOMES = ("sent", "unconfirmed", "rejected", "not_sent")
-# Why a line was not sent: its row left the screen, the open conversation is
-# not the target, the composer does not hold the typed line, any other step,
-# or a logout or challenge stopped the send before the line's first keystroke.
-NOT_SENT_REASONS = ("target_unverifiable", "target_mismatch", "readback_mismatch", "ui_step", "suspended")
-
-
 @dataclass(frozen=True)
 class LineResult:
+    """A line's outcome, as the page thread recorded it.
+
+    ``outcome`` is ``sent`` (Enter was pressed and a new bubble of the
+    account's own showed the line), ``unconfirmed`` (Enter was pressed and no
+    bubble confirmed it; it may have gone out), ``rejected`` (Enter was
+    pressed and the composer kept the line: the page refused it) or
+    ``not_sent`` (Enter was never pressed for it). ``reason`` is why a line
+    was not sent: ``target_unverifiable`` (its row left the screen),
+    ``target_mismatch`` (the open conversation is not the target),
+    ``readback_mismatch`` (the composer does not hold the typed line),
+    ``ui_step`` (any other step) or ``suspended`` (a logout or challenge
+    stopped the send before the line's first keystroke).
+    """
+
     index: int
     outcome: str
     reason: Optional[str] = None
