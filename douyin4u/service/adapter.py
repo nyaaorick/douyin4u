@@ -158,7 +158,7 @@ def page_message(msg) -> PageMessage:
 
 
 class LibrarySink:
-    """The library's ``douyin4u.Sink`` over the service's ``IngestSink``.
+    """The library's ``douyin4u.ingest.Sink`` over the service's ``IngestSink``.
 
     Page thread only. ``position`` answers from what this sink saw
     committed: the service's positions at start, then each ``on_messages``
