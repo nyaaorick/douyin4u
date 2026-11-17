@@ -25,7 +25,7 @@ import pytest
 pytest.importorskip("mcp")
 from PIL import Image  # noqa: E402
 
-from conftest import http_client, running  # noqa: E402
+from conftest import TOKEN, http_client, running  # noqa: E402
 from douyin4u.service.app import Service, ToolCtx, create_app  # noqa: E402
 from douyin4u.service.clock import now_ms  # noqa: E402
 from douyin4u.service.errors import ServiceError  # noqa: E402
@@ -114,7 +114,7 @@ def test_upload_refusals(service, body, headers, status, code):
 def test_an_upload_over_the_limit_is_413(tmp_path, channel):
     from douyin4u.service.config import Settings
 
-    svc = Service(Settings(token="test-token-not-a-secret", data_dir=str(tmp_path / "d"), max_upload_bytes=10),
+    svc = Service(Settings(token=TOKEN, data_dir=str(tmp_path / "d"), max_upload_bytes=10),
                   channel)
     response = upload(svc, png())
     assert response.status_code == 413 and response.json()["error"]["details"] == {"max_bytes": 10}
@@ -174,7 +174,7 @@ def test_only_an_uploaded_image_can_be_sent(service):
 def test_an_image_counts_one_against_the_cap(tmp_path, channel):
     from douyin4u.service.config import Settings
 
-    svc = Service(Settings(token="test-token-not-a-secret", data_dir=str(tmp_path / "d"), max_sends_per_hour=1,
+    svc = Service(Settings(token=TOKEN, data_dir=str(tmp_path / "d"), max_sends_per_hour=1,
                            max_sends_per_day=10), channel)
     svc.store.on_roster([RosterRow(FAN, "Fan One")])
     channel.set(state="loading")

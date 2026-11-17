@@ -15,12 +15,12 @@
 **/browser-profile
 **/browser-profile/**
 **/.git
-**/.env
-**/.env.*
+**/.env*
 **/*.env
 !docker/lock.env
 **/secrets
 **/vnc_password*
+**/mcp_token*
 **/__pycache__
 **/*.py[cod]
 **/.pytest_cache

@@ -50,7 +50,6 @@ def test_the_service_refuses_to_start_without_a_token(env, tmp_path):
         Settings(token=env.get("DOUYIN4U_MCP_TOKEN", ""), data_dir=str(tmp_path))
 
 
-@pytest.mark.xfail(strict=True, reason="G-21: a bearer token of any length is accepted")
 def test_a_token_under_32_characters_refuses_to_start(tmp_path):
     """Behind the tunnel without its Access policy the token is the only gate: one that is guessable is none."""
     for short in ("t", "a-token-for-tests", "x" * 31):
@@ -65,12 +64,12 @@ def test_the_gate_refuses_to_serve_without_a_token():
 
 
 def test_settings_read_the_douyin4u_variables(tmp_path):
-    s = load_settings({"DOUYIN4U_MCP_TOKEN": "t", "DOUYIN4U_DATA_DIR": str(tmp_path),
+    s = load_settings({"DOUYIN4U_MCP_TOKEN": TOKEN, "DOUYIN4U_DATA_DIR": str(tmp_path),
                        "DOUYIN4U_MAX_SENDS_PER_HOUR": "10", "DOUYIN4U_MAX_SENDS_PER_DAY": "50",
                        "DOUYIN4U_DISPLAY": ":99"})
     assert (s.max_sends_per_hour, s.max_sends_per_day, s.display) == (10, 50, ":99")
     with pytest.raises(ConfigError):
-        load_settings({"DOUYIN4U_MCP_TOKEN": "t", "DOUYIN4U_DATA_DIR": "relative/dir"})
+        load_settings({"DOUYIN4U_MCP_TOKEN": TOKEN, "DOUYIN4U_DATA_DIR": "relative/dir"})
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}, {"Authorization": f"Basic {TOKEN}"}],

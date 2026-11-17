@@ -29,6 +29,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from conftest import TOKEN  # noqa: E402
 from douyin4u.service import __main__ as entry  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -47,7 +48,7 @@ def env(tmp_path, chrome):
     flags = tmp_path / "chrome-flags"
     flags.write_text("# the image's flags\n--no-first-run\n\n   \n  # indented comment\n--lang=zh-CN\n")
     return {
-        "DOUYIN4U_MCP_TOKEN": "a-token-for-tests",
+        "DOUYIN4U_MCP_TOKEN": TOKEN,
         "DOUYIN4U_DATA_DIR": str(tmp_path / "data"),
         "DOUYIN4U_CHROME": chrome,
         "DOUYIN4U_CHROME_FLAGS_FILE": str(flags),
@@ -77,6 +78,7 @@ def _run(env, monkeypatch):
 # ------------------------------------------------------------- refusals
 REFUSALS = [
     ({"DOUYIN4U_MCP_TOKEN": None}, "DOUYIN4U_MCP_TOKEN"),
+    ({"DOUYIN4U_MCP_TOKEN": "short"}, "DOUYIN4U_MCP_TOKEN"),
     ({"DOUYIN4U_DATA_DIR": "data"}, "DOUYIN4U_DATA_DIR"),
     ({"DOUYIN4U_CHROME": None}, "DOUYIN4U_CHROME"),
     ({"DOUYIN4U_CHROME": "/nonexistent/chrome"}, "DOUYIN4U_CHROME"),
@@ -94,7 +96,7 @@ REFUSALS = [
 
 
 @pytest.mark.parametrize("change, named", REFUSALS, ids=[
-    "no_token", "relative_data_dir", "no_chrome", "chrome_missing", "flags_file_missing", "no_profile",
+    "no_token", "short_token", "relative_data_dir", "no_chrome", "chrome_missing", "flags_file_missing", "no_profile",
     "relative_profile", "no_cdp_port", "cdp_port_not_a_number", "cdp_port_out_of_range", "cdp_port_9222",
     "active_hours_unreadable", "chat_url_not_http", "cap_not_a_number"])
 def test_bad_configuration_is_one_line_on_stderr_and_a_non_zero_exit(env, monkeypatch, capsys, change, named):
@@ -150,7 +152,7 @@ def test_without_active_hours_no_conversation_is_ever_opened(env, monkeypatch):
 
 def test_the_token_leaves_the_environment_once_it_is_read(env, monkeypatch):
     code, served = _run(env, monkeypatch)
-    assert code == 0 and served.service.settings.token == "a-token-for-tests"
+    assert code == 0 and served.service.settings.token == TOKEN
     assert "DOUYIN4U_MCP_TOKEN" not in entry.os.environ
     served.service.store.close()
 

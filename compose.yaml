@@ -5,7 +5,8 @@
 # Build the image first; there is deliberately no `build:` section, so Compose cannot bypass docker/lock.env:
 #     docker/build.sh                       # linux/amd64 -> douyin4u:dev
 # Then, with two secrets in files outside the repository (the noVNC password, at least 8 characters, VNC uses the
-# first 8; and the MCP bearer token, one line of ASCII, which the agent sends as `Authorization: Bearer <token>`):
+# first 8; and the MCP bearer token, one line of ASCII of at least 32 characters, `openssl rand -hex 16` makes one, which
+# the agent sends as `Authorization: Bearer <token>`; the service refuses a shorter one):
 #     DOUYIN4U_VNC_PASSWORD_FILE=$HOME/.config/douyin4u/vnc_password \
 #     DOUYIN4U_MCP_TOKEN_FILE=$HOME/.config/douyin4u/mcp_token docker compose up -d
 #

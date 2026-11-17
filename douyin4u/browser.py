@@ -11,8 +11,7 @@ itself.
 
 What it still does **not** do is log in. Launching a browser is a mechanical
 step with one right answer; authenticating a real Douyin account is the
-operator's own action, out of band, exactly as ``wcferry`` never logs WeChat
-in. A browser started here that lands on the login screen is reported as
+operator's own action, out of band. A browser started here that lands on the login screen is reported as
 ``logged_out`` by the client's own page-state check and waits for a human.
 
 Two things make this narrower than "open a browser":

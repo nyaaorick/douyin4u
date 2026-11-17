@@ -18,8 +18,7 @@ conversation may be opened:
     dy = Douyin(cdp_url, sink=my_sink,       # ingest.Sink: position, on_roster, on_messages
                 first_start_ms=stored_first_start, active_hours="09:00-23:30")
 
-See client.py for what the client does and why, and docs/RPA_NOTES.md for the
-page research behind it.
+See client.py for what the client does and why.
 """
 
 from douyin4u.browser import CHAT_URL, focus_chat_tab

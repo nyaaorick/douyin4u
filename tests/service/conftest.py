@@ -12,7 +12,8 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-TOKEN = "test-token-not-a-secret"
+# 32 characters or more, as load_settings demands of the real one.
+TOKEN = "test-token-not-a-secret-0123456789"
 BASE_URL = "http://127.0.0.1:8080"
 
 

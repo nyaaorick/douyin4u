@@ -17,8 +17,6 @@ import douyin4u.client
 
 ROOT = Path(__file__).resolve().parents[1]
 
-pytestmark = pytest.mark.xfail(strict=True, reason="G-21: keys, stale pointers and the wcferry wording (review 7)")
-
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 @pytest.mark.parametrize("name", [".env", "mcp_token", "mcp_token.txt", "vnc_password", "tunnel.token"])

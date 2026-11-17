@@ -1,13 +1,13 @@
 # encoding:utf-8
 
-"""The Douyin client -- ``wcferry.Wcf``'s counterpart, over a real browser.
+"""The Douyin client: a real browser's chat page, driven the way its operator would.
 
 There is no vendor SDK to wrap: Douyin's official private-message API requires
 an authenticated enterprise/blue-V account and a review process, which a
 personal-account digital avatar cannot get. This client instead drives the
 same chat page a human operator would use, over Playwright attached to a
 browser via Chrome DevTools Protocol (``connect_over_cdp``), and presents it
-through the interface ``wcferry`` made familiar:
+as a small client:
 
 * ``start()`` attaches (starting the debug browser first if nothing listens),
 * ``enable_receiving_msg()`` + ``get_msg()`` hand out each new message once,
@@ -23,9 +23,8 @@ through the interface ``wcferry`` made familiar:
 
 It starts the browser itself but never logs in: opening a browser is
 mechanical and has one right answer, while authenticating a real account stays
-an operator action performed once, out of band, the same way ``wcferry``
-never logs WeChat in. A browser that comes up on the login screen is reported
-as ``logged_out`` and waits for a human.
+an operator action performed once, out of band. A browser that comes up on
+the login screen is reported as ``logged_out`` and waits for a human.
 
 **The page is the main site's chat, ``www.douyin.com/chat?isPopup=1``** -- the
 message window the right-hand sidebar of ``www.douyin.com/user/self`` opens.
@@ -55,7 +54,7 @@ probe that established them):
 so this client runs one dedicated thread for its whole life and that thread is
 the *only* one that ever touches ``self._page``. Everything public is safe
 from any other thread: ``submit_text`` queues a send for the page thread, and
-``send_text`` waits for its result, the way ``Wcf.send_text`` waits for spy.dll's.
+``send_text`` waits for its result.
 
 **Pacing is not decoration.** On 2026-09-15 the test account was logged out
 by risk control, a bot-verification widget having appeared first. The
@@ -503,7 +502,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
 
     def get_msg(self, block: bool = True) -> "DyMsg":
         """The next new message. Raises ``queue.Empty`` after a second of
-        nothing, exactly as ``Wcf.get_msg`` does, so the same pump reads both."""
+        nothing, so a pump can read it like any queue."""
         return self._msg_queue.get(block, timeout=1)
 
     def get_contacts(self) -> list:

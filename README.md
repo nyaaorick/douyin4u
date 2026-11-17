@@ -60,7 +60,8 @@ docker/build.sh
 
 **2. Write two secret files, outside the repo.**
 
-- the MCP bearer token: one line of ASCII. The agent sends it as
+- the MCP bearer token: one line of ASCII, at least 32 characters
+  (`openssl rand -hex 16` makes one). The agent sends it as
   `Authorization: Bearer <token>`. Nothing starts without it.
 - the noVNC password: at least 8 characters (VNC checks the first 8).
 
