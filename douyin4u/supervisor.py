@@ -24,9 +24,10 @@ the page thread, the waits between them grow, and once they are spent the
 client reports itself lost and stops, for a person. A first attach that
 fails is a loss like any other and gets the same steps (``_begin_running``),
 unless Chrome's launch was refused, which no step can mend. A tab that is there and
-stuck -- ``chat_not_rendered`` or ``page_unreadable`` for 60 s -- is
-reloaded, at most once an hour (``_reload_if_stuck``); a logged-out or
-challenged page is never touched.
+stuck -- ``page_unreadable`` for 60 s -- is reloaded, at most once an hour
+(``_reload_if_stuck``); a logged-out or challenged page is never touched, and
+neither is ``chat_not_rendered``, which a logout or a challenge this page's
+markers miss can read as (``_reload_allowed``).
 Every action and its outcome reaches the page-state listeners as the state
 ``starting`` (the contract's state while the service repairs) with what was
 done in ``detail``; a repair that worked is followed by the tab's own state.
@@ -77,7 +78,8 @@ _PORT_SILENT_MS = 10_000
 
 # The owner's rule (Q5): reload the tab at most once an hour, and only after
 # it has been stuck in one of these for 60 s. Never for logged_out or
-# challenge: a person is at the page, and nothing touches it.
+# challenge: a person is at the page, and nothing touches it. Nor for
+# chat_not_rendered unless the client is told to (_reload_allowed).
 STUCK_STATES = ("chat_not_rendered", "page_unreadable")
 RELOAD_AFTER_STUCK_MS = 60_000
 RELOAD_INTERVAL_MS = 3_600_000
@@ -240,15 +242,29 @@ class BrowserSupervisor:
             process = "running" if chrome.exit_code() is None else "exited"
         return {"process": process, "pid": chrome.pid, "started_at_ms": chrome.started_at_ms}
 
-    def _supervision_fields(self) -> dict:
+    def _supervision_fields(self, reload_allowed: bool = True) -> dict:
         """The status fields this module owns, for ``Douyin.status()``.
         ``reload_available`` is worked out at the read from the published
-        time of the last reload, so an hour going by shows at once."""
+        time of the last reload, so an hour going by shows at once;
+        ``reload_allowed`` is the last reading's (``_reload_allowed``)."""
         published = self._supervision
-        can_reload = self._running and self._chat is not None and not published.lost
+        can_reload = self._running and self._chat is not None and not published.lost and reload_allowed
         return {"lost": published.lost, "repairing": published.repairing,
                 "reload_available": can_reload and self._reload_unspent(published, self._clock()),
                 "browser": published.browser}
+
+    def _reload_allowed(self, state: str) -> bool:
+        """May a tab in *state*, the reading just taken, be reloaded?
+
+        ``chat_not_rendered`` is not (final review, 2026-11-16): until the main
+        site's logged-out and challenge markers are recorded live, the login
+        dialog over the chat, a fresh profile with no chat and a challenge the
+        selectors miss all read so, and a reload would be under the person at
+        the page. With ``reload_uncovered_not_rendered`` an uncovered one is;
+        a chat something covers never is. Every other state may be."""
+        if state != "chat_not_rendered":
+            return True
+        return self._reload_uncovered_not_rendered and not self._covered
 
     @staticmethod
     def _reload_unspent(published: Supervision, now: int) -> bool:
@@ -375,7 +391,7 @@ class BrowserSupervisor:
         it reloaded: the caller reads the tab again, and that read is the
         outcome."""
         now = self._clock()
-        if state not in STUCK_STATES:
+        if state not in STUCK_STATES or not self._reload_allowed(state):
             self._stuck_since_ms = None
             return False
         if self._stuck_since_ms is None:

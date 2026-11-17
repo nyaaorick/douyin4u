@@ -70,7 +70,9 @@ class PageStatus:
     spent), or None. ``lost`` says the browser or the chat tab is gone; ``repairing``
     that the page side is re-attaching, reopening or restarting it.
     ``reload_available`` is False once the hourly reload of Repair is spent,
-    or when nothing on the page side can reload.
+    when nothing on the page side can reload, and for a state it never
+    reloads (``chat_not_rendered``). ``returns_spent``: a ``wrong_page`` tab
+    is not navigated back again until it is on the chat page once more.
     """
 
     state: str = "starting"
@@ -80,6 +82,7 @@ class PageStatus:
     lost: bool = False
     repairing: bool = False
     reload_available: bool = False
+    returns_spent: bool = False
     selector_health: SelectorHealth = field(default_factory=SelectorHealth)
     browser: BrowserStatus = field(default_factory=BrowserStatus)
 

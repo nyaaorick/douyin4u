@@ -106,6 +106,10 @@ _WRONG_PAGE_GRACE_SECONDS = 20.0
 # After a return that failed or was redirected elsewhere, wait this long
 # before trying again.
 _RETURN_RETRY_SECONDS = 300.0
+# Returns in a row that did not bring the tab back to a ready chat page, after
+# which it is left for a person (final review, 2026-11-16): a logged-out chat
+# page that redirects to a login page would otherwise be navigated for good.
+_RETURNS_IN_A_ROW = 3
 _NAVIGATE_TIMEOUT_MS = 20000
 # The SPA keeps mounting after "load"; same settle time as the smoke test.
 _SPA_SETTLE_MS = 1500
@@ -126,10 +130,12 @@ class PageLoop:
     """The page thread's loop, mixed into ``Douyin``. See the module docstring."""
 
     # Passes in a row that raised, and the last one's error as the status
-    # says it; returns from a wrong page in a row that did not land.
+    # says it; returns from a wrong page since the tab last read ready; and
+    # whether the last reading found something over the chat.
     _failed_passes = 0
     _failing_detail = ""
-    _failed_returns = 0
+    _returns_in_a_row = 0
+    _covered = False
 
     def _run_loop(self):
         """Own the page for the client's whole lifetime.
@@ -232,8 +238,8 @@ class PageLoop:
         """One pass: classify the page, repair what the owner's rule lets it
         repair, then work.
 
-        A tab stuck for 60 s is reloaded, once an hour (supervisor.py), and a
-        wandered one is navigated back. A logout or a challenge needs a
+        A tab unreadable for 60 s is reloaded, once an hour (supervisor.py), and a
+        wandered one is navigated back, 3 times in a row at most. A logout or a challenge needs a
         human, and touching the page at either would be the bot-shaped move
         this client avoids.
         """
@@ -458,10 +464,14 @@ class PageLoop:
                 logger.error(f"[Douyin4u] sent-listener {callback} failed: {e}")
 
     def _should_return_to_chat(self, now: float) -> bool:
-        """Has the tab been away long enough, and is a retry not on hold?"""
-        if now - self._wrong_page_since < _WRONG_PAGE_GRACE_SECONDS:
+        """Has the tab been away long enough, is a retry not on hold, and are
+        the returns in a row not spent?"""
+        if self._returns_spent() or now - self._wrong_page_since < _WRONG_PAGE_GRACE_SECONDS:
             return False
         return now >= self._return_blocked_until
+
+    def _returns_spent(self) -> bool:
+        return self._returns_in_a_row >= _RETURNS_IN_A_ROW
 
     def _return_to_chat_page(self, now: float = None):
         """Navigate the attached tab back to the chat page.
@@ -469,12 +479,15 @@ class PageLoop:
         A navigation that throws or ends up anywhere else (a redirect) puts
         retries on hold for
         ``_RETURN_RETRY_SECONDS``: forcing a navigation every tick at a page
-        that keeps refusing it is a bot pattern of its own.
+        that keeps refusing it is a bot pattern of its own. Every return
+        counts until the tab reads ready again (``_note_page_state``): a page
+        that lands on the chat URL and is redirected away before its chat
+        shows is not back. After ``_RETURNS_IN_A_ROW`` the tab is left alone.
         """
         now = time.time() if now is None else now
-        number = self._failed_returns + 1
+        number = self._returns_in_a_row = self._returns_in_a_row + 1
         self._note_repair(f"returning the tab to the chat page from {self._page_detail or 'another page'} "
-                          f"(return {number})")
+                          f"(return {number} of {_RETURNS_IN_A_ROW})")
         why = ""
         try:
             self._chat.goto(self.chat_url, _NAVIGATE_TIMEOUT_MS)
@@ -483,13 +496,13 @@ class PageLoop:
         except Exception as e:
             landed, why = "", f": {e}"
         if _on_chat_page(landed, self.chat_url):
-            self._failed_returns = 0
             return
-        self._failed_returns = number
         self._return_blocked_until = now + _RETURN_RETRY_SECONDS
+        then = ("that was the last return; the tab is left for a person" if self._returns_spent()
+                else f"next attempt in {int(_RETURN_RETRY_SECONDS)}s at the earliest")
         self._note_repair(
             f"the tab is not on the chat page after {number} return{'s' if number > 1 else ''} "
-            f"(now {landed or 'unreadable'}{why}); next attempt in {int(_RETURN_RETRY_SECONDS)}s at the earliest"
+            f"(now {landed or 'unreadable'}{why}); {then}"
         )
 
     def _next_tick_ms(self) -> int:
@@ -515,6 +528,7 @@ class PageLoop:
         outrank the URL, since a logout can happen on any route. Sets
         ``_page_detail`` alongside, for the states that need one.
         """
+        self._covered = False
         try:
             url = self._chat.url
         except Exception as e:
@@ -555,6 +569,7 @@ class PageLoop:
             )
             return PAGE_CHAT_NOT_RENDERED
         if state.get("covered"):
+            self._covered = True
             self._page_detail = "something covers the chat (a dialog, or the login screen)"
             return PAGE_CHAT_NOT_RENDERED
         return PAGE_READY
@@ -574,12 +589,14 @@ class PageLoop:
         if state == PAGE_READY and self._failed_passes >= _FAILED_PASSES_UNREADABLE:
             state, self._page_detail = PAGE_UNREADABLE, self._failing_detail
         at_ms = self._clock()
-        if state == PAGE_READY and self._first_start_ms is None:
-            # The first ready read starts the first-sight clock (owner,
-            # 2026-11-16): nothing before it is new. The listeners hear this
-            # read at the same time, which is how a host stores it.
-            self._first_start_ms = at_ms
-        self._reading = (state, self._page_detail, at_ms)
+        if state == PAGE_READY:
+            self._returns_in_a_row = 0  # back on the chat page: returns count anew
+            if self._first_start_ms is None:
+                # The first ready read starts the first-sight clock (owner,
+                # 2026-11-16): nothing before it is new. The listeners hear
+                # this read at the same time, which is how a host stores it.
+                self._first_start_ms = at_ms
+        self._reading = (state, self._page_detail, at_ms, self._reload_allowed(state))
         if state == self._page_state and not event:
             return state
         # Nothing about inbound tracking is reset here. Positions used to be,
@@ -607,10 +624,9 @@ class PageLoop:
                 "browser."
             )
         elif state == PAGE_WRONG_PAGE:
-            logger.warning(
-                f"{prefix} the attached tab is on {detail or 'another page'}, not the "
-                f"chat page -- returning it in about {int(_WRONG_PAGE_GRACE_SECONDS)}s"
-            )
+            then = ("its returns are spent: a person brings it back" if self._returns_spent()
+                    else f"returning it in about {int(_WRONG_PAGE_GRACE_SECONDS)}s")
+            logger.warning(f"{prefix} the attached tab is on {detail or 'another page'}, not the chat page -- {then}")
         elif state == PAGE_LOADING:
             logger.info(f"{prefix} the chat page is still loading")
         elif state == STATE_STARTING:

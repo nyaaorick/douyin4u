@@ -74,8 +74,12 @@ class Status:
     ``lost``: the browser or the chat tab is gone; ``repairing``: the page
     thread is re-attaching, reopening or restarting it (both False once a
     repair has given up: ``lost`` alone then). ``reload_available``: the
-    hourly reload of the owner's repair rule is unspent and there is a tab to
-    reload. ``browser`` is the browser block.
+    hourly reload of the owner's repair rule is unspent, there is a tab to
+    reload, and the tab's state is one this client reloads (never
+    ``chat_not_rendered`` by default: supervisor.py). ``returns_spent``: the
+    last returns of a tab off the chat page did not bring it back, and no
+    more are made until it is back on the chat page (loop.py).
+    ``browser`` is the browser block.
     """
 
     state: str = STATE_STARTING
@@ -85,5 +89,6 @@ class Status:
     lost: bool = False
     repairing: bool = False
     reload_available: bool = False
+    returns_spent: bool = False
     selector_health: SelectorHealth = SelectorHealth()
     browser: BrowserStatus = field(default_factory=BrowserStatus)

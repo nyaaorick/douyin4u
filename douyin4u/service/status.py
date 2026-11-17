@@ -81,6 +81,9 @@ def derive_state(page: PageStatus, *, now_ms: int, page_since_ms: int,
         return Derived("logged_out", "scan_qr", "PAGE_LOGGED_OUT", True)
     if state == "challenge":
         return Derived("restricted", "complete_security_verification", "PAGE_CHALLENGE", True)
+    if state == "wrong_page" and page.returns_spent:
+        # The page side returns it no more: a person brings it back.
+        return Derived("failed", "check_runtime", "PAGE_WRONG_PAGE", True)
     if state in ("wrong_page", "loading"):
         return Derived("disconnected", "wait", f"PAGE_{state.upper()}", True)
     if state in ("page_unreadable", "chat_not_rendered"):

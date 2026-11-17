@@ -268,7 +268,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
                  active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None,
-                 selector_check_seconds: float = _DEFAULT_SELECTOR_CHECK_SECONDS):
+                 selector_check_seconds: float = _DEFAULT_SELECTOR_CHECK_SECONDS,
+                 reload_uncovered_not_rendered: bool = False):
         """``cdp_url`` is the debug browser's address, ``http://host:port``,
         always the caller's: there is no default (browser.py), and one that
         names no browser raises ValueError here.
@@ -302,6 +303,14 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         the page still offers every hook and fiber prop the scripts read, and
         publishes it as ``status().selector_health``; 0 never checks.
 
+        ``reload_uncovered_not_rendered`` lets the hourly reload of a stuck
+        tab take a ``chat_not_rendered`` one that nothing covers, as well as
+        ``page_unreadable``. Off until the main site's logged-out and
+        challenge markers are recorded live (ROADMAP 10k): a logout or a
+        challenge on this page can read ``chat_not_rendered`` until then, and
+        a reload there would be under the person logging in. A chat that
+        something covers is never reloaded.
+
         When nothing answers at ``cdp_url`` and ``launch_browser`` is on, the
         client starts Chrome itself, as its child: ``browser_path`` is the
         executable, ``browser_flags`` its flag list (the image's flags file,
@@ -329,6 +338,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._tick_min_seconds = tick_min_seconds
         self._tick_max_seconds = tick_max_seconds
         self._clock = clock or _wall_ms
+        self._reload_uncovered_not_rendered = reload_uncovered_not_rendered
         self._init_supervision()
         self._selector_check_seconds = selector_check_seconds
         self._selector_check_due = 0.0  # time.monotonic() of the next one
@@ -354,9 +364,10 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # read error for page_unreadable, "" otherwise.
         self._page_detail = ""
         # The last classification as status() reports it: (state, detail,
-        # when). One tuple, replaced whole, so another thread never reads a
-        # state from one check with the detail of the next.
-        self._reading = (None, "", None)
+        # when, whether that state may be reloaded). One tuple, replaced
+        # whole, so another thread never reads a state from one check with
+        # the detail of the next.
+        self._reading = (None, "", None, True)
         self._state_listeners: List[PageStateListener] = []
         # The conversation the page had open at that same read ("" for none).
         self._open_sec_uid = ""
@@ -465,15 +476,16 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         status.py, and ``checked_at_ms`` there for telling a hung page thread
         from a page that stays the same.
         """
-        state, detail, checked_at_ms = self._reading
+        state, detail, checked_at_ms, reload_allowed = self._reading
         thread = self._thread
         return Status(
             state=state or STATE_STARTING,
             detail=detail or None,
             checked_at_ms=checked_at_ms,
             thread_running=self._running and thread is not None and thread.is_alive(),
+            returns_spent=self._returns_spent(),
             selector_health=self._selector_health,
-            **self._supervision_fields(),
+            **self._supervision_fields(reload_allowed),
         )
 
     def get_status(self) -> dict:

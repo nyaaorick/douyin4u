@@ -5,7 +5,8 @@
 Clauses proven here:
 - the state table (page.state -> state, next_action), first match wins,
   including the 60 s rules with the hourly reload spent or not, selector
-  health "stale" in any page state, a lost or stopped or hung page thread
+  health "stale" in any page state, wrong_page failed once its returns are
+  spent, a lost or stopped or hung page thread
   (starting while repaired, failed otherwise), shutdown and an unwritable index;
 - "receive and send are ready only in ready";
 - "state is never older than the page thread's last check, which is
@@ -68,7 +69,6 @@ def test_the_state_table(snapshot, lasted, flags, state, action):
     assert (derived.state, derived.next_action) == (state, action)
 
 
-@pytest.mark.xfail(strict=True, reason="G-02: wrong_page reads disconnected however many returns failed")
 def test_wrong_page_is_failed_once_the_page_side_returns_it_no_more():
     """G-02: after 3 returns in a row that did not land the tab is not
     returned again, so it waits for a person: failed, check_runtime."""

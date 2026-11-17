@@ -21,6 +21,9 @@ NOT_RENDERED = dict(READY, chat_ready=False)
 # What the main site's login dialog over a rendered chat reads as (review 7, G-02).
 COVERED = dict(READY, rows_found=3, rows_parsed=3, covered=True)
 UNPARSED = dict(READY, rows_found=3, rows_parsed=0)
+# The reload of an uncovered chat_not_rendered tab, off until the main site's
+# markers are recorded (ROADMAP 10k): the tests of the reload itself use it.
+RELOAD_UNCOVERED = {"reload_uncovered_not_rendered": True}
 
 
 class ChangingPage(FakePage):
@@ -47,8 +50,8 @@ class ChangingPage(FakePage):
         return super().evaluate(js, *args, **kwargs)
 
 
-def _client(page, clock=None):
-    dy = Douyin(CDP_URL, clock=clock or Clock())
+def _client(page, clock=None, **options):
+    dy = Douyin(CDP_URL, clock=clock or Clock(), **options)
     dy._page = page
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
@@ -107,9 +110,9 @@ def test_a_logout_or_a_challenge_counts_at_once_and_is_checked_every_30_s(state)
 
 
 # ------------------------------------------ the hourly reload of a stuck tab
-def _stuck(clock, state=NOT_RENDERED, **kw):
+def _stuck(clock, state=NOT_RENDERED, options=None, **kw):
     page = ChangingPage(READY, state, **kw)
-    dy, heard = _client(page, clock)
+    dy, heard = _client(page, clock, **(options or {}))
     dy._running = True
     dy._tick()   # ready
     dy._tick()   # stuck, from now
@@ -122,10 +125,11 @@ def _tick_at(dy, clock, seconds):
 
 
 def test_a_tab_stuck_for_60_s_is_reloaded_once():
-    """chat_not_rendered for 60 s: the one reload of the hour, told to the
-    listeners, then the tab's own state. Not at 59 s."""
+    """An uncovered chat_not_rendered for 60 s, with its reload switched on:
+    the one reload of the hour, told to the listeners, then the tab's own
+    state. Not at 59 s."""
     clock = Clock()
-    dy, page, heard = _stuck(clock, after_reload=READY)
+    dy, page, heard = _stuck(clock, after_reload=READY, options=RELOAD_UNCOVERED)
 
     _tick_at(dy, clock, 59)
     assert page.reloads == []
@@ -156,7 +160,7 @@ def test_the_reload_of_the_hour_once_spent_is_not_available_and_not_repeated():
     """The service turns a stuck page `failed` 60 s on when no reload is
     left (contract: "no reload to use")."""
     clock = Clock()
-    dy, page, _ = _stuck(clock, after_reload=NOT_RENDERED)
+    dy, page, _ = _stuck(clock, after_reload=NOT_RENDERED, options=RELOAD_UNCOVERED)
     assert dy.status().reload_available is True
 
     _tick_at(dy, clock, 60)
@@ -204,7 +208,7 @@ def test_a_tab_that_recovers_before_60_s_starts_the_count_again():
 
 def test_a_reload_that_fails_is_told_and_the_tab_read_again():
     clock = Clock()
-    dy, page, heard = _stuck(clock)
+    dy, page, heard = _stuck(clock, options=RELOAD_UNCOVERED)
 
     def refuse(wait_until=None, timeout=None):
         raise RuntimeError("net::ERR_ABORTED")
@@ -215,7 +219,6 @@ def test_a_reload_that_fails_is_told_and_the_tab_read_again():
     assert dy.status().state == "chat_not_rendered" and dy.status().browser.reload_count == 1
 
 
-@pytest.mark.xfail(strict=True, reason="G-02: a chat_not_rendered tab is reloaded after 60 s and offers a reload")
 @pytest.mark.parametrize("state", [NOT_RENDERED, COVERED, UNPARSED], ids=["no_chat", "covered", "rows_unreadable"])
 def test_a_chat_not_rendered_tab_is_never_reloaded_and_offers_no_reload(state):
     """G-02 (final review, 2026-11-16): until the main site's logged-out and
@@ -234,7 +237,6 @@ def test_a_chat_not_rendered_tab_is_never_reloaded_and_offers_no_reload(state):
     assert page.reloads == [] and dy.status().state == "chat_not_rendered"
 
 
-@pytest.mark.xfail(strict=True, reason="G-02: there is no switch for the reload of an uncovered chat_not_rendered tab")
 def test_with_its_switch_on_an_uncovered_chat_not_rendered_tab_is_reloaded_and_a_covered_one_never():
     """The reload kept for after the markers are recorded (ROADMAP 10k): off
     by default, and even on it never reloads a chat something covers."""
@@ -297,7 +299,7 @@ def test_each_return_from_a_wrong_page_and_its_failure_is_counted_and_told():
         dy._tick()                       # returns, and fails
 
     told = [detail for state, detail in heard if state == "starting"]
-    assert any("return 1" in d for d in told) and any("return 2" in d for d in told)
+    assert any("return 1 of 3" in d for d in told) and any("return 2 of 3" in d for d in told)
     assert "not on the chat page after 2 returns" in told[-1]
 
 
@@ -355,7 +357,6 @@ def _wandering(page, monkeypatch, hours):
     return dy, heard
 
 
-@pytest.mark.xfail(strict=True, reason="G-02: a tab that keeps landing off the chat page is navigated every 300 s")
 def test_a_tab_that_keeps_landing_off_the_chat_page_is_returned_3_times_and_then_left(monkeypatch):
     """G-02: a logged-out chat page that redirects to a login page reads
     wrong_page; without a limit it was navigated back every 300 s for as long
@@ -387,7 +388,6 @@ class _RedirectedAfterItLoads(FakePage):
         return super().evaluate(js, *args, **kwargs)
 
 
-@pytest.mark.xfail(strict=True, reason="G-02: a return that lands and is redirected away starts the count again")
 def test_a_return_that_lands_and_is_redirected_away_before_the_chat_reads_ready_still_counts(monkeypatch):
     """Landing on the chat page's URL is not being back on the chat: a
     logged-out page may redirect after it loads, and each such return would
@@ -427,5 +427,5 @@ def test_a_failed_return_that_later_lands_starts_the_count_again():
     dy._return_blocked_until = 0         # past the 300 s hold
     dy._tick()                           # return 2 lands
 
-    assert dy.status().state == "ready" and dy._failed_returns == 0
+    assert dy.status().state == "ready" and dy._returns_in_a_row == 0
     assert heard[-1] == ("ready", None)
