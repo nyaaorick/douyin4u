@@ -241,7 +241,10 @@ skip otherwise:
   `docker/build.sh`, and the tests then run it: what a page can read of the
   browser, the ports, the secrets, and the service against the fake page from
   a clean start. If your Docker VM shares only your home folder, set
-  `DOUYIN4U_TEST_TMPDIR` to a directory under it. The tests of what the
+  `DOUYIN4U_TEST_TMPDIR` to a directory under it, and run the tests from a
+  checkout under it too: `compose.fake.yaml` bind-mounts the fake page from
+  the repo, and a mount the VM cannot see makes `docker compose up` fail
+  before anything starts. The tests of what the
   Compose files render need only the Compose CLI.
 
   ```bash
