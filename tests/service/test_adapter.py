@@ -357,8 +357,6 @@ def _account_status_over(settings, client) -> dict:
         service.store.close()
 
 
-@pytest.mark.xfail(strict=True, reason="the account status replaces a refused launch's reason with "
-                                       "'the page thread is not checking the page'")
 def test_a_refused_chrome_launch_says_why_in_the_account_status(settings):
     class Refused(_Stopped):
         why = "could not start Chrome: '/x' is not an executable file"

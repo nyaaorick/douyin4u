@@ -194,8 +194,9 @@ def account_status(*, account_id: str, page: PageStatus, derived: Derived, state
     """The contract's ``AccountStatus`` for one snapshot."""
     observed = page.checked_at_ms if derived.from_page and page.checked_at_ms is not None else now_ms
     detail = page.detail
-    if not derived.from_page and derived.reason_code in ("PAGE_THREAD_STOPPED", "PAGE_THREAD_HUNG"):
-        # The page block is the last thing the thread saw; say it is stale.
+    if derived.reason_code == "PAGE_THREAD_HUNG" or derived.reason_code == "PAGE_THREAD_STOPPED" and not detail:
+        # The page block is the last thing the thread saw; say it is stale. A
+        # stopped thread's detail is why it stopped (PageStatus.detail).
         seen = ms_to_timestamp(page.checked_at_ms) if page.checked_at_ms else "never"
         detail = f"the page thread is not checking the page (last check: {seen})"
     browser = page.browser

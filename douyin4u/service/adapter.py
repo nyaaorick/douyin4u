@@ -29,7 +29,8 @@ reports means for a job.
 * **The ledger.** Every line the page thread reports entered goes to
   ``on_line_sent`` with its index in its send, an image as an image line.
 * **The page.** ``page_status`` is the library's ``status()`` field for field,
-  plus the client's ``last_error`` when its page thread is not running; every
+  with the client's ``last_error`` as the detail when its page thread is not
+  running (None without one: never the last reading of a stopped thread); every
   page-state event, a repair's repeated ``starting`` included, goes to the
   page history.
 """
@@ -269,9 +270,10 @@ class DouyinChannel:
         fields = {f.name: getattr(status, f.name) for f in dataclasses.fields(PageStatus)}
         fields["selector_health"] = SelectorHealth(**dataclasses.asdict(status.selector_health))
         fields["browser"] = BrowserStatus(**dataclasses.asdict(status.browser))
-        if not status.thread_running and client.last_error:
-            # Why it is not running: the attach that failed, the tab that went.
-            fields["detail"] = client.last_error
+        if not status.thread_running:
+            # Why it is not running (the launch refused, the repairs spent), or
+            # nothing: never the last reading of a thread that no longer reads.
+            fields["detail"] = client.last_error or None
         return PageStatus(**fields)
 
     # ------------------------------------------------------------ sends

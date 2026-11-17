@@ -65,7 +65,9 @@ class PageStatus:
     """A snapshot of the page side. Reading it never blocks and never touches the page.
 
     ``checked_at_ms`` is when the page thread last classified the tab: the
-    heartbeat. ``lost`` says the browser or the chat tab is gone; ``repairing``
+    heartbeat. ``detail`` is what the tab shows for ``state``; while the page
+    thread is not running, why it stopped (a refused launch, the repairs
+    spent), or None. ``lost`` says the browser or the chat tab is gone; ``repairing``
     that the page side is re-attaching, reopening or restarting it.
     ``reload_available`` is False once the hourly reload of Repair is spent,
     or when nothing on the page side can reload.
