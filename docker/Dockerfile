@@ -20,15 +20,17 @@ ARG TARGETARCH
 FROM scratch AS chrome-amd64
 ARG CHROME_VERSION
 ARG CHROME_AMD64_SHA256
+ARG CHROME_BASE_URL
 ADD --checksum=sha256:${CHROME_AMD64_SHA256} \
-    https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_amd64.deb \
+    ${CHROME_BASE_URL}/google-chrome-stable_${CHROME_VERSION}_amd64.deb \
     /google-chrome-stable.deb
 
 FROM scratch AS chrome-arm64
 ARG CHROME_VERSION
 ARG CHROME_ARM64_SHA256
+ARG CHROME_BASE_URL
 ADD --checksum=sha256:${CHROME_ARM64_SHA256} \
-    https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_arm64.deb \
+    ${CHROME_BASE_URL}/google-chrome-stable_${CHROME_VERSION}_arm64.deb \
     /google-chrome-stable.deb
 
 FROM chrome-${TARGETARCH} AS chrome-deb
