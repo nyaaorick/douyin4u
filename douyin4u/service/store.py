@@ -170,8 +170,9 @@ class Store:
     def __init__(self, path: str, *, clock: Callable[[], int] = now_ms, chat_host: Optional[str] = None):
         """``chat_host``: the host of the chat page the service drives. The
         first open writes it into ``meta``, and an index made for another
-        host raises ``IndexMadeElsewhere``: its fans, ledger and first-sight
-        clock mean nothing on this page. None checks nothing (a test's index)."""
+        host, or before the host was recorded, raises ``IndexMadeElsewhere``:
+        its fans, ledger and first-sight clock mean nothing on this page.
+        None checks nothing (a test's index)."""
         self._clock = clock
         self._lock = threading.RLock()
         # Bumped after every write that added a message (douyin_list_messages' wait_ms).
@@ -209,14 +210,18 @@ class Store:
     @staticmethod
     def _bind_chat_host(db, chat_host: str) -> None:
         made_for = db.execute("SELECT value FROM meta WHERE key = 'chat_host'").fetchone()
-        if made_for is None:
-            # A first open; or an index from before the page was recorded, whose
-            # first start is the first process start, not a first ready read.
-            db.execute("DELETE FROM meta WHERE key = 'first_start_ms'")
+        if made_for is not None and made_for["value"] == chat_host:
+            return
+        if made_for is not None:
+            why = f"was made for the chat page on {made_for['value']}, and DOUYIN4U_CHAT_URL is on {chat_host}"
+        elif db.execute("SELECT 1 FROM meta").fetchone() is not None:
+            # Made before the host was recorded: it cannot say which page it
+            # was made for, and its first start is a process start.
+            why = "was made before an index recorded its chat page"
+        else:
             db.execute("INSERT INTO meta (key, value) VALUES ('chat_host', ?)", (chat_host,))
-        elif made_for["value"] != chat_host:
-            raise IndexMadeElsewhere(f"was made for the chat page on {made_for['value']}, and DOUYIN4U_CHAT_URL "
-                                     f"is on {chat_host}: give this service a data directory of its own")
+            return
+        raise IndexMadeElsewhere(f"{why}: give this service a data directory of its own")
 
     # ------------------------------------------------------------ plumbing
     @contextmanager

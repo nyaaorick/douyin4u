@@ -180,7 +180,6 @@ def test_first_start_is_the_first_ready_read_stored_once_and_never_moved(env, mo
     second.service.store.close()
 
 
-@pytest.mark.xfail(strict=True, reason="an index from before the page was recorded is taken, its process start dropped")
 def test_an_index_from_before_the_page_was_recorded_is_refused(env, monkeypatch, capsys):
     """Such an index cannot say which page it was made for (a fake run's, on
     the volumes compose.fake.yaml shared), and its first start is a process
