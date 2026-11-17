@@ -656,3 +656,150 @@ def test_a_browser_this_client_did_not_start_is_never_restarted(monkeypatch, chr
 
     assert chromes.procs == [] and dy.is_running is False
     assert "did not start that browser" in dy.last_error
+
+
+# ---------------------------------- the first attach gets the same bounded repair
+@pytest.fixture
+def stepped(monkeypatch):
+    """The page thread's waits between repair steps, held until the test lets them go and then taken at once by
+    a clock the test owns: ``(clock, waits, release)``. ``waits`` is every wait the repair asked for, in order."""
+    clock, waits, release = Clock(), [], threading.Event()
+
+    def sleep_ms(self, ms):
+        waits.append(ms)
+        release.wait(5)
+        clock.advance(ms)
+
+    monkeypatch.setattr(Douyin, "_sleep_ms", sleep_ms)
+    return clock, waits, release
+
+
+@pytest.fixture
+def answering(monkeypatch):
+    """A browser that is up: its debug port answers."""
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: True)
+
+
+def _refused(why="connect ECONNREFUSED 127.0.0.1:38917"):
+    return RuntimeError(why)
+
+
+@pytest.fixture
+def started_late(stepped, answering, driver):
+    """A client whose browser answers the port but refuses the first three CDP attaches (the first attach and
+    two repair steps) and then lets one in; and what it told its listeners. Its page thread is stopped
+    after the test."""
+    clock, waits, release = stepped
+    fake = driver(_refused(), _refused(), _refused(), FakeBrowser(Tab()))
+    dy = Douyin(CDP_URL, clock=clock, tick_min_seconds=0.2, tick_max_seconds=0.3)
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
+    yield dy, fake, heard, waits, release
+    release.set()
+    dy.cleanup()
+    dy._thread.join(5)
+
+
+def test_a_first_attach_that_fails_is_reported_as_starting_and_repaired_by_the_same_bounded_steps(started_late):
+    dy, fake, heard, waits, release = started_late
+
+    assert dy.start() is False  # the first attach did not work, and start() says so
+    status = dy.status()
+    assert (status.state, status.lost, status.repairing, status.thread_running) == ("starting", True, True, True)
+    assert "ECONNREFUSED" in status.detail and "repairing" in status.detail
+
+    release.set()
+    _until(lambda: dy.status().state == "ready", what="the repaired attach reading ready")
+    assert waits == [1000, 2000, 0]  # the lost-connection steps: 1 s and 2 s waited after two failed steps
+    assert fake.connects == 4 and dy.is_running
+    assert (dy.status().lost, dy.status().repairing) == (False, False)
+    assert [state for state, _ in heard][:3] == ["starting"] * 3 and heard[-1] == ("ready", None)
+    assert "trying again in 1 s (repair step 1 of 6)" in heard[1][1]
+
+
+def test_a_first_attach_that_is_never_repaired_ends_failed_with_the_reason_after_the_bounded_steps(
+        stepped, answering, driver):
+    clock, waits, release = stepped
+    fake = driver(_refused())
+    release.set()
+    dy = Douyin(CDP_URL, clock=clock)
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
+
+    assert dy.start() is False
+    dy._thread.join(5)
+
+    assert not dy._thread.is_alive() and dy.is_running is False
+    assert waits == [1000, 2000, 4000, 8000, 16000, 0]  # six steps, as for a lost connection
+    status = dy.status()
+    assert (status.lost, status.repairing, status.thread_running) == (True, False, False)  # the contract's `failed`
+    assert "ECONNREFUSED" in dy.last_error and "a person is needed" in dy.last_error
+    assert status.detail == dy.last_error
+    # The loss, five failed steps with their waits, and the giving up: each was told, as `starting`.
+    assert [state for state, _ in heard] == ["starting"] * 7
+    assert fake.stopped >= 1 and dy._playwright is None  # no driver is left running
+
+
+def test_a_chrome_that_exited_at_the_first_attach_is_restarted_and_attached_by_the_repair(
+        exe, tmp_path, chromes, driver, stepped, monkeypatch):
+    clock, waits, release = stepped
+    release.set()
+    driver()
+
+    def popen(args, **kwargs):  # the first Chrome crashes at launch; the one after it runs
+        chromes.then(**({"exit_code": 1, "stderr": b"Missing X server or $DISPLAY\n"} if not chromes.procs else {}))
+        return chromes(args, **kwargs)
+
+    monkeypatch.setattr(browser.subprocess, "Popen", popen)
+    monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: bool(chromes.procs)
+                        and chromes.last.poll() is None)
+    dy = _client(exe, tmp_path, clock=clock, tick_min_seconds=0.2, tick_max_seconds=0.3)
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
+
+    assert dy.start() is False
+    assert "exited with code 1" in dy.last_error
+    try:
+        _until(lambda: dy.status().state == "ready", what="the restarted Chrome's tab reading ready")
+        assert len(chromes.procs) == 2 and dy.status().browser.restart_count == 1
+        assert "Missing X server or $DISPLAY" in heard[0][1]
+    finally:
+        dy.cleanup()
+        dy._thread.join(5)
+
+
+def test_a_stop_during_the_first_attach_ends_the_thread_without_repairing(stepped, answering, driver):
+    clock, waits, release = stepped
+    release.set()
+    driver(_refused())
+    dy = Douyin(CDP_URL, clock=clock)
+    heard = []
+    dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
+    attach = dy._attach
+
+    def stopped_while_attaching():
+        dy.cleanup()  # the service is being stopped as the attach runs
+        return attach()
+
+    dy._attach = stopped_while_attaching
+
+    assert dy.start() is False
+    dy._thread.join(5)
+
+    assert not dy._thread.is_alive() and waits == [] and heard == []  # no repair against a stopping service
+    assert dy.status().lost is False
+
+
+def test_a_launch_that_was_refused_is_not_repaired_for_a_person_has_to_look(exe, tmp_path, chromes, driver, stepped):
+    """A flag, the browser path or the profile that cannot be used is found again by every try: it ends the
+    first attach for good, at once, as before."""
+    clock, waits, release = stepped
+    driver()
+    dy = _client(exe, tmp_path, clock=clock, browser_flags=["--no-sandbox"])
+
+    assert dy.start() is False
+    dy._thread.join(5)
+
+    assert "--no-sandbox" in dy.last_error
+    assert not dy._thread.is_alive() and waits == [] and chromes.procs == []
+    assert (dy.status().lost, dy.status().repairing, dy.status().thread_running) == (False, False, False)
