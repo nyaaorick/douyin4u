@@ -1,6 +1,6 @@
 # encoding:utf-8
 
-"""Timing samplers and send quotas.
+"""Timing samplers.
 
 Every function under test is pure given an injected ``rng`` or ``now``, which
 is the whole point of the module: the channel's anti-detection behaviour can
@@ -18,7 +18,6 @@ import pytest
 
 from douyin4u import humanize
 from douyin4u.humanize import (
-    SendBudget,
     estimate_send_ms,
     in_daily_window,
     parse_daily_window,
@@ -29,9 +28,6 @@ from douyin4u.humanize import (
     sample_thinking_pause_ms,
     sample_tick_ms,
 )
-
-_HOUR = 3600
-_DAY = 86400
 
 
 # ------------------------------------------------------------- send estimate
@@ -466,51 +462,3 @@ def test_a_window_with_equal_ends_is_empty_not_all_day():
 
 def test_no_window_configured_holds_no_time():
     assert in_daily_window(3 * 60, None) is False
-
-
-# ---------------------------------------------------------------- send budget
-def test_a_fresh_budget_allows_a_send():
-    assert SendBudget(max_per_hour=5, max_per_day=50).allow(1000.0) is True
-
-
-def test_the_hourly_cap_blocks_the_next_send():
-    budget = SendBudget(max_per_hour=3, max_per_day=50)
-    for _ in range(3):
-        budget.record(1000.0)
-    assert budget.allow(1000.0) is False
-
-
-def test_the_hourly_cap_frees_up_once_the_hour_has_rolled_past():
-    budget = SendBudget(max_per_hour=3, max_per_day=50)
-    for _ in range(3):
-        budget.record(1000.0)
-    assert budget.allow(1000.0 + _HOUR + 1) is True
-
-
-def test_the_daily_cap_still_blocks_after_the_hour_rolls():
-    budget = SendBudget(max_per_hour=100, max_per_day=5)
-    for index in range(5):
-        budget.record(1000.0 + index * _HOUR)
-    assert budget.allow(1000.0 + 5 * _HOUR) is False
-
-
-def test_the_daily_cap_frees_up_once_the_day_has_rolled_past():
-    budget = SendBudget(max_per_hour=100, max_per_day=5)
-    for index in range(5):
-        budget.record(1000.0 + index)
-    assert budget.allow(1000.0 + _DAY + 1) is True
-
-
-@pytest.mark.parametrize("hourly,daily", [(0, 50), (50, 0), (-1, 50), (50, -1)])
-def test_a_zero_or_negative_quota_blocks_sending_rather_than_meaning_unlimited(hourly, daily):
-    """Fail closed: a quota accidentally set to 0 should stop the avatar,
-    never uncork it."""
-    assert SendBudget(max_per_hour=hourly, max_per_day=daily).allow(1000.0) is False
-
-
-def test_old_timestamps_do_not_accumulate_forever():
-    budget = SendBudget(max_per_hour=100, max_per_day=1000)
-    for index in range(50):
-        budget.record(1000.0 + index)
-    budget.allow(1000.0 + 2 * _DAY)
-    assert len(budget._sent) == 0

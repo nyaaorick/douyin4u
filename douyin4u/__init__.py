@@ -34,7 +34,7 @@ from douyin4u.loop import (
     PAGE_WRONG_PAGE,
 )
 from douyin4u.dymsg import TYPE_IMAGE, TYPE_TEXT, TYPE_UNKNOWN, TYPE_VOICE, DyImage, DyMsg
-from douyin4u.humanize import SendBudget, estimate_send_ms, in_daily_window, parse_daily_window
+from douyin4u.humanize import estimate_send_ms, in_daily_window, parse_daily_window
 from douyin4u.ingest import Sink
 from douyin4u.status import Status
 from douyin4u.outbound import (
@@ -68,6 +68,6 @@ __all__ = [
     "STATUS_OK", "STATUS_PARTIAL", "STATUS_UNCONFIRMED", "STATUS_FAILED", "STATUS_NOT_RUNNING",
     "STATUS_TIMEOUT", "STATUS_CANCELLED",
     "STATUS_EMPTY",
-    "SendBudget", "estimate_send_ms", "parse_daily_window", "in_daily_window",
+    "estimate_send_ms", "parse_daily_window", "in_daily_window",
     "alnum_only", "reply_lines",
 ]

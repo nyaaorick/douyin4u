@@ -1,6 +1,6 @@
 # encoding:utf-8
 
-"""Behavioural timing and send quotas for driving the Douyin chat page.
+"""Behavioural timing for driving the Douyin chat page.
 
 Why this module exists, concretely: during Phase 0 probing on 2026-09-15 the
 test account was logged out mid-session, with a ByteDance bot-verification
@@ -33,10 +33,10 @@ The distribution shapes are module constants rather than config keys on
 purpose. They are the behavioural core, and an operator tuning them without
 telemetry to evaluate the result is more likely to make the signature worse
 than better. What is config-facing is the coarse per-account stuff an
-operator genuinely needs to set -- poll cadence bounds and send quotas -- and
-those are constructor arguments: the poll bounds on :class:`douyin4u.Douyin`,
-the quotas on :class:`SendBudget`, which the host application owns because
-only it knows which sends are autonomous replies and which a human chose.
+operator genuinely needs to set -- the poll cadence bounds -- and those are
+constructor arguments of :class:`douyin4u.Douyin`. The send cap is the
+service's (``service/jobs.py``), which alone knows which sends are autonomous
+replies and which a human chose.
 
 None of this defeats a determined anti-bot system. It removes the specific
 tells we have evidence for; it does not make the channel undetectable, and
@@ -47,14 +47,11 @@ Douyin's terms of service.
 import math
 import random
 import threading
-from collections import deque
 from typing import Optional, Tuple
 
 from douyin4u import ime
 
 _MINUTES_PER_DAY = 24 * 60
-_SECONDS_PER_HOUR = 3600
-_SECONDS_PER_DAY = 86400
 
 # Each wait below is ``(mean, sigma, floor, cap)`` in ms, as ``_wait`` reads them: nothing is faster than the
 # floor, the rest of the wait is a log-normal excess over it whose mean makes the wait's own, with *sigma* the
@@ -552,44 +549,3 @@ def in_daily_window(minutes_since_midnight: int, window: Optional[Tuple[int, int
     if start < end:
         return start <= now < end
     return now >= start or now < end
-
-
-class SendBudget:
-    """Rolling per-hour and per-day caps on outbound messages.
-
-    A digital avatar that answers every fan instantly, around the clock, is
-    not behaving like the person it stands in for -- the volume and the
-    tirelessness are both signals independent of any per-keystroke timing.
-
-    State is a single deque of send timestamps; the caller injects ``now``
-    (epoch seconds) on every call, so the whole class is testable without
-    sleeping or patching the clock. A cap of zero or less blocks sending
-    entirely rather than meaning "unlimited": a quota accidentally set to 0
-    should stop the avatar, never uncork it.
-    """
-
-    def __init__(self, max_per_hour: int, max_per_day: int):
-        self.max_per_hour = int(max_per_hour)
-        self.max_per_day = int(max_per_day)
-        self._sent = deque()
-
-    def _prune(self, now: float) -> None:
-        cutoff = now - _SECONDS_PER_DAY
-        while self._sent and self._sent[0] <= cutoff:
-            self._sent.popleft()
-
-    def allow(self, now: float) -> bool:
-        """Is there room to send one more message right now?"""
-        if self.max_per_hour <= 0 or self.max_per_day <= 0:
-            return False
-        self._prune(now)
-        if len(self._sent) >= self.max_per_day:
-            return False
-        hour_cutoff = now - _SECONDS_PER_HOUR
-        recent = sum(1 for stamp in self._sent if stamp > hour_cutoff)
-        return recent < self.max_per_hour
-
-    def record(self, now: float) -> None:
-        """Count one message as sent."""
-        self._prune(now)
-        self._sent.append(now)
