@@ -193,6 +193,17 @@ class Agent:
                 return envelope_of(await client.call_tool(tool, arguments))
         return self._run(go())
 
+    def send(self, tool, seconds=15.0, **arguments) -> dict:
+        """A send, called again while it is refused as unread_messages, as an
+        agent does: the index catches up within a scan or two of the page
+        being ready (a fan first seen is read twice, 0.8 s apart)."""
+        def accepted():
+            env = self.call(tool, **arguments)
+            unread = not env["ok"] and env["error"]["details"].get("reason") == "unread_messages"
+            assert env["ok"] or unread, env["error"]
+            return env["data"] if env["ok"] else None
+        return _until(accepted, seconds, f"{tool} to be taken", every=0.3)
+
     def data(self, tool, **arguments) -> dict:
         env = self.call(tool, **arguments)
         assert env["ok"], env["error"]
@@ -292,7 +303,7 @@ def test_a_send_text_job_is_locally_confirmed_and_its_message_reads_api(agent):
     agent.ready_with(FAN)
     cursor = agent.latest_cursor()
 
-    sent = agent.data("douyin_send_text", conversation_id=FAN, request_id=f"e2e-text-{uuid.uuid4().hex[:8]}",
+    sent = agent.send("douyin_send_text", conversation_id=FAN, request_id=f"e2e-text-{uuid.uuid4().hex[:8]}",
                       text="收到，谢谢", wait_ms=60000)
     job = agent.job_at_rest(sent["job"])
 
@@ -338,7 +349,7 @@ def test_a_send_media_job_walks_the_dialog_to_locally_confirmed(agent):
     cursor = agent.latest_cursor()
     upload = agent.upload(png(), "e2e.png")
 
-    sent = agent.data("douyin_send_media", conversation_id=FAN, request_id=f"e2e-media-{uuid.uuid4().hex[:8]}",
+    sent = agent.send("douyin_send_media", conversation_id=FAN, request_id=f"e2e-media-{uuid.uuid4().hex[:8]}",
                       media_id=upload["media_id"], wait_ms=60000)
     job = agent.job_at_rest(sent["job"])
 

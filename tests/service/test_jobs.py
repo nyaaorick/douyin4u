@@ -471,7 +471,6 @@ def read_to(service, position, last_seq):
     service.sink.on_roster([RosterRow(FAN, "Fan One", last_seq=last_seq)])
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: a send to a conversation the index has not read up to date is taken")
 @pytest.mark.parametrize("position, last_seq", [(61, 63), (None, 5)], ids=["burst_unread", "no_position_yet"])
 def test_a_send_to_a_conversation_with_messages_past_its_position_is_refused(service, channel, position, last_seq):
     """G-03 (a): the fan's #61 was delivered; the creator answered on the
@@ -488,14 +487,12 @@ def test_a_send_to_a_conversation_with_messages_past_its_position_is_refused(ser
     assert service.store.job_counts() == {}
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: RosterRow carries no last_seq")
 @pytest.mark.parametrize("last_seq", [61, None], ids=["read_up_to_date", "no_number_on_the_row"])
 def test_a_send_to_a_conversation_read_up_to_date_is_taken(service, channel, last_seq):
     read_to(service, 61, last_seq)
     assert submit(service)["job"]["state"] in ("queued", "running")
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: a queued job is handed over though messages arrived past the position")
 def test_a_queued_job_is_failed_at_hand_over_once_messages_arrived_past_the_position(service, channel):
     channel.set(state="loading")
     read_to(service, 61, 61)
@@ -510,7 +507,6 @@ def test_a_queued_job_is_failed_at_hand_over_once_messages_arrived_past_the_posi
     assert failed["error"]["details"] == {"conversation_id": FAN, "reason": "unread_messages"}
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: a queued job is typed after someone else answered the fan")
 @pytest.mark.parametrize("sent_at_offset", [0, None], ids=["other_device", "unknown"])
 def test_a_queued_job_is_failed_at_hand_over_when_someone_else_answered_meanwhile(service, channel, sent_at_offset):
     """G-03 (b): the job waits out a challenge; the creator clears it and
@@ -531,7 +527,6 @@ def test_a_queued_job_is_failed_at_hand_over_when_someone_else_answered_meanwhil
     assert failed["error"]["details"] == {"conversation_id": FAN, "reason": "answered_elsewhere"}
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: RosterRow carries no last_seq")
 def test_an_answer_of_the_services_own_or_from_before_the_job_does_not_stop_it(service, channel, clock):
     channel.set(state="loading")
     service.sink.on_messages(FAN, [own("phone-0", "早先回的", seq=61)], position=61)   # before the job
@@ -542,14 +537,13 @@ def test_an_answer_of_the_services_own_or_from_before_the_job_does_not_stop_it(s
     service.sink.on_line_sent(SentLine(FAN, 0, "之前那句"))                          # a line of the service's
     service.sink.on_messages(FAN, [own("api-1", "之前那句", seq=62)], position=62)
     service.sink.on_roster([RosterRow(FAN, "Fan One", last_seq=62)])
-    assert [r["origin"] for r in service.store.messages_after(0, limit=5)] == ["unknown", "api"]
+    assert [r["origin"] for r in service.store.messages_after(0, limit=5)] == ["other_device", "api"]
     play_with(channel, lines_outcome(1, ("sent",)))
     channel.set(state="ready")
 
     assert wait_for(service, job["job_id"], "locally_confirmed", "failed")["state"] == "locally_confirmed"
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: a job is handed over on a roster from before the page left ready")
 def test_after_the_page_is_ready_again_nothing_is_handed_over_before_a_roster_read(service, channel):
     """Main session, 2026-11-16: the hand-over check is only as good as the
     roster it reads, and one from before a challenge says nothing of what

@@ -8,7 +8,7 @@ first, and handed to the page thread only while the account is ``ready``.
 What the page thread reports per line decides the job's end, by the
 contract's table (``_finish``); a raise never loses the count of lines sent.
 
-Three things here exist so a reply is never sent twice and never mistaken:
+Four things here exist so a reply is never sent twice, never mistaken, and never sent over someone's answer:
 
 * **running is written when the page thread starts the send.** At a restart
   a job still ``running`` may have put lines on the fan's screen, so it
@@ -22,6 +22,12 @@ Three things here exist so a reply is never sent twice and never mistaken:
   account's own message that comes back is known to be the API's (origin
   ``api``). The same rows are the send cap's count, so the cap survives a
   restart.
+* **nothing into a conversation the agent cannot have read.** A send is
+  refused while the conversation's roster row shows messages past the fan's
+  position (``unread_messages``), at submission and again at hand-over, and a
+  queued job ends failed once someone else answered the fan after it was made
+  (``answered_elsewhere``). The hand-over waits for a roster read after the
+  page last left ready, so the check never reads a roster from before.
 * **reconciliation.** An ``unknown`` job is confirmed once every line is
   seen on the page; Douyin offers no authoritative source to prove a line
   was not sent, so it never becomes ``failed`` by itself: after its checks it
@@ -86,6 +92,20 @@ def _error(code: str, details: dict, **extra) -> dict:
     return ServiceError(code, _MESSAGES.get(code, code), details=details, **extra).to_object()
 
 
+# The two refusals that keep a send out of a conversation the agent cannot
+# have read up to date (douyin_send_text, the unread check; Jobs).
+def _unread(conversation_id: str) -> dict:
+    return {"code": "TARGET_UNVERIFIABLE", "retryable": True,
+            "message": "The conversation holds messages the index has not read; nothing was sent.",
+            "details": {"conversation_id": conversation_id, "reason": "unread_messages"}}
+
+
+def _answered(conversation_id: str) -> dict:
+    return {"code": "TARGET_UNVERIFIABLE", "retryable": False,
+            "message": "Someone else answered this fan while the job waited; nothing was sent.",
+            "details": {"conversation_id": conversation_id, "reason": "answered_elsewhere"}}
+
+
 def normalize_text(text: str, max_chars: int) -> str:
     """wechat-heron's rule: CRLF to LF; no control characters but LF and tab; not blank."""
     text = text.replace("\r\n", "\n")
@@ -145,6 +165,9 @@ class Jobs:
         self._withdrawn = set()
         self._next_check = {}  # job_id -> when its next reconciliation check is due
         self._suspended_ms = None  # when the page thread last stopped a send as suspended
+        # The roster reads the index had when the page last left ready: a job
+        # is handed over only on a roster read after that (_roster_fresh).
+        self._roster_mark = 0
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
@@ -235,6 +258,8 @@ class Jobs:
                 raise ServiceError("TARGET_UNVERIFIABLE",
                                    "The conversation's row was not on screen at the last roster read.",
                                    details={"conversation_id": inp.conversation_id, "identity_status": "stale"})
+            if self._store.unread(inp.conversation_id):
+                raise ServiceError(**_unread(inp.conversation_id))
             state = self._service.evaluate()[1].state
             if state == "restricted":
                 raise ServiceError("ACCOUNT_RESTRICTED", "A challenge is up; sending is suspended.",
@@ -404,8 +429,34 @@ class Jobs:
             if not changed and now - self._suspended_ms < SUSPEND_PAUSE_MS:
                 return False
             self._suspended_ms = None
+        if not self._roster_fresh():
+            return False
         self._run(head[0]["job_id"])
         return True
+
+    # ===================================================== the hand-over checks
+    def page_left_ready(self) -> None:
+        """The page thread reported a state other than ready: until its next
+        roster read, nothing is handed over (main session, 2026-11-16). The
+        checks at hand-over read the roster, and one from before a challenge
+        says nothing of what arrived during it. From page-thread events, so
+        the gate is the page side's own word."""
+        self._roster_mark = self._store.roster_reads
+
+    def _roster_fresh(self) -> bool:
+        """A roster read since the page last left ready, and since the start."""
+        return self._store.roster_reads > self._roster_mark
+
+    def _refusal(self, job: dict) -> Optional[dict]:
+        """Why a queued job may not be handed over, or None: someone else
+        answered the fan after it was made (not retryable: the agent stands
+        down), or the conversation holds messages the index has not read."""
+        conversation_id = job["conversation_id"]
+        if self._store.answered_since(conversation_id, job["created_ms"]):
+            return _answered(conversation_id)
+        if self._store.unread(conversation_id):
+            return _unread(conversation_id)
+        return None
 
     @staticmethod
     def _blocked_reason(derived) -> Optional[dict]:
@@ -446,6 +497,14 @@ class Jobs:
         with self._lock:
             job = self._store.job(job_id)
             if job is None or job["state"] != "queued":
+                return
+            refusal = self._refusal(job)
+            if refusal is not None:
+                # Never running, no commit marker: nothing was typed.
+                error = ServiceError(**refusal).to_object()
+                self._store.transition(job_id, ("queued",), "failed", {"error": error, "finished_ms": self._clock()},
+                                       detail={"code": error["code"], "reason": error["details"]["reason"]})
+                self._notify()
                 return
             self._store.transition(job_id, ("queued",), None, {"blocked_reason": None}, step="handed_to_page")
             channel = self._service.channel

@@ -140,7 +140,7 @@ def send_outcome(result: SendResult, total: int, entered: int = 0) -> SendOutcom
 def roster_row(contact: dict) -> RosterRow:
     return RosterRow(conversation_id=contact["sec_uid"], nickname=contact.get("nickname") or "",
                      stranger=bool(contact.get("is_stranger")),
-                     last_message_at_ms=contact.get("last_message_at_ms"))
+                     last_message_at_ms=contact.get("last_message_at_ms"), last_seq=contact.get("last_seq"))
 
 
 def page_message(msg) -> PageMessage:

@@ -93,13 +93,16 @@ class RosterRow:
 
     ``conversation_id`` is the fan's ``secUid``, read from the row's own
     conversation object. ``last_message_at_ms`` is the ``createdAt`` of the
-    row's last message, or None when the page gave none.
+    row's last message, ``last_seq`` its ``indexInConversationV2`` (past the
+    fan's position: messages the index has not read), each None when the
+    page gave none.
     """
 
     conversation_id: str
     nickname: str
     stranger: bool = False
     last_message_at_ms: Optional[int] = None
+    last_seq: Optional[int] = None
 
 
 @dataclass(frozen=True)

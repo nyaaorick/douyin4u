@@ -93,6 +93,8 @@ class Sink:
         if state == "ready":
             # The page thread starts its own clock at the same read.
             self._service.store.note_ready(at_ms)
+        else:
+            self._service.jobs.page_left_ready()
 
     def on_line_sent(self, line) -> None:
         self._write("on_line_sent", self._service.jobs.on_line_sent, line)

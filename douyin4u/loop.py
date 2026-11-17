@@ -24,7 +24,7 @@ from typing import Optional
 
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.humanize import sample_tick_ms
-from douyin4u.ingest import newest_at_ms, read_panel_messages
+from douyin4u.ingest import newest_at_ms, newest_seq, read_panel_messages
 from douyin4u.status import STATE_STARTING
 from douyin4u.outbound import (
     LINE_NOT_SENT,
@@ -684,14 +684,16 @@ class PageLoop:
     # ----------------------------------------------------------- page reads
     def _note_roster(self, roster: list) -> list:
         """Keep the one-to-one rows of this roster read for ``get_contacts``,
-        and answer them. ``last_message_at_ms`` is the row's newest message
-        time, or None when the page gave none."""
+        and answer them. ``last_message_at_ms`` and ``last_seq`` are the
+        time and the number (``indexInConversationV2``) of the row's newest
+        message, or None when the page gave none."""
         contacts = [
             {
                 "sec_uid": row["sec_uid"],
                 "nickname": row.get("nickname") or "",
                 "is_stranger": bool(row.get("is_stranger")),
                 "last_message_at_ms": newest_at_ms(row),
+                "last_seq": newest_seq(row),
             }
             for row in roster
             if row.get("sec_uid") and not row.get("is_group")

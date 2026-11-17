@@ -319,7 +319,6 @@ def test_page_status_is_the_librarys_status_field_for_field(started):
                               reload_count=2, debug_port_answers=True))
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: the roster row's newest message number never reaches the service")
 def test_a_roster_row_carries_its_newest_message_number_to_the_service():
     """G-03: what the unread check compares with the fan's position."""
     from douyin4u import Douyin
@@ -541,6 +540,7 @@ def test_a_requeue_reaches_the_job_queue_and_the_send_goes_out_once_handed_over_
     for listener in client.state_listeners:  # the page state moved: the hold ends
         listener("challenge", None, now_ms())
         listener("ready", None, now_ms())
+    client.sink.on_roster([{"sec_uid": FAN, "nickname": "Fan One"}])  # the next scan's roster: hand-overs resume
     second = _until(lambda: len(client.handles) > 1 and client.handles[1], seconds=8, what="the second hand-over")
     second._claim()
     client.enter(second, "你好")

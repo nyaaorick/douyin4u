@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS chats (
     stranger           INTEGER NOT NULL DEFAULT 0,
     on_screen          INTEGER NOT NULL DEFAULT 0,
     last_message_at_ms INTEGER,
+    last_seq           INTEGER,
     first_seen_ms      INTEGER NOT NULL,
     updated_ms         INTEGER NOT NULL
 );
@@ -144,7 +145,7 @@ _MESSAGE_COLUMNS = (
 )
 # Columns added after the first schema, with their type: an index written
 # before them gains them when it is opened.
-_ADDED_COLUMNS = {"messages": (("gap_before", "INTEGER"),)}
+_ADDED_COLUMNS = {"messages": (("gap_before", "INTEGER"),), "chats": (("last_seq", "INTEGER"),)}
 _JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation")
 # An own message may claim, by text, a ledger line written within this long of
 # the message's own time, either side (clock skew, a late listener). Later:
@@ -177,6 +178,8 @@ class Store:
         self._lock = threading.RLock()
         # Bumped after every write that added a message (douyin_list_messages' wait_ms).
         self.messages_changed = Signal()
+        # Roster reads written since the index was opened (the hand-over's freshness).
+        self.roster_reads = 0
         self._conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -304,15 +307,34 @@ class Store:
             for row in rows:
                 db.execute(
                     "INSERT INTO chats (conversation_id, display_name, stranger, on_screen, "
-                    "last_message_at_ms, first_seen_ms, updated_ms) VALUES (?, ?, ?, 1, ?, ?, ?) "
+                    "last_message_at_ms, last_seq, first_seen_ms, updated_ms) VALUES (?, ?, ?, 1, ?, ?, ?, ?) "
                     "ON CONFLICT (conversation_id) DO UPDATE SET display_name = excluded.display_name, "
                     "stranger = excluded.stranger, on_screen = 1, updated_ms = excluded.updated_ms, "
+                    "last_seq = COALESCE(excluded.last_seq, chats.last_seq), "
                     "last_message_at_ms = CASE WHEN excluded.last_message_at_ms IS NULL "
                     "THEN chats.last_message_at_ms ELSE MAX(COALESCE(chats.last_message_at_ms, 0), "
                     "excluded.last_message_at_ms) END",
                     (row.conversation_id, row.nickname or "", int(bool(row.stranger)),
-                     row.last_message_at_ms, at, at),
+                     row.last_message_at_ms, row.last_seq, at, at),
                 )
+        self.roster_reads += 1
+
+    def unread(self, conversation_id: str) -> bool:
+        """Does the conversation's roster row show messages past its position,
+        a fan with no position counting so (douyin_send_text, the unread
+        check)? A row whose newest message had no number shows nothing."""
+        rows = self._rows("SELECT c.last_seq, p.position FROM chats c LEFT JOIN positions p "
+                          "ON p.conversation_id = c.conversation_id WHERE c.conversation_id = ?", (conversation_id,))
+        if not rows or rows[0]["last_seq"] is None:
+            return False
+        return rows[0]["position"] is None or rows[0]["last_seq"] > rows[0]["position"]
+
+    def answered_since(self, conversation_id: str, since_ms: int) -> bool:
+        """Was an outbound message of the conversation that the service did
+        not send (origin other_device or unknown) indexed at or after ``since_ms``?"""
+        return self._scalar("SELECT 1 FROM messages WHERE conversation_id = ? AND direction = 'outbound' "
+                            "AND origin <> 'api' AND observed_at_ms >= ? LIMIT 1",
+                            (conversation_id, since_ms)) is not None
 
     def _ensure_chat(self, db, conversation_id: str, at: int) -> None:
         # A message can arrive for a fan the roster has not been recorded for

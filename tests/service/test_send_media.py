@@ -86,7 +86,6 @@ def wait_for(service, job_id, *states):
     raise AssertionError(service.store.job(job_id)["state"])
 
 
-@pytest.mark.xfail(strict=True, reason="G-03: an image to a conversation the index has not read up to date is taken")
 def test_an_image_to_a_conversation_with_messages_past_its_position_is_refused(service):
     media_id = uploaded(service)
     service.sink.on_messages(FAN, [], position=61)
