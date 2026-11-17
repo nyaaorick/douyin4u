@@ -152,7 +152,10 @@ docker compose -f compose.yaml -f compose.fake.yaml up -d
 
 The file's header shows how to make a fan "write" on the fake page. A
 fake-page service is never tunnelled: the tunnel override pins the real chat
-page.
+page. It runs on volumes of its own (`douyin4u-fake-profile`,
+`douyin4u-fake-data`), so what a fake run leaves in the index, and in Chrome's
+profile, never reaches the real service; `down --volumes` with both files
+removes only those.
 
 ## Configuration
 
