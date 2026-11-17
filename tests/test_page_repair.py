@@ -13,11 +13,14 @@ import pytest
 from douyin4u import Douyin
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fake_chrome import Clock
-from fakes import CDP_URL, FakePage
+from fakes import CDP_URL, CHAT_URL, FakePage
 
 READY = {"challenge": False, "logged_out": False, "chat_ready": True, "ready_state": "complete"}
 LOADING = dict(READY, chat_ready=False, ready_state="interactive")
 NOT_RENDERED = dict(READY, chat_ready=False)
+# What the main site's login dialog over a rendered chat reads as (review 7, G-02).
+COVERED = dict(READY, rows_found=3, rows_parsed=3, covered=True)
+UNPARSED = dict(READY, rows_found=3, rows_parsed=0)
 
 
 class ChangingPage(FakePage):
@@ -212,6 +215,42 @@ def test_a_reload_that_fails_is_told_and_the_tab_read_again():
     assert dy.status().state == "chat_not_rendered" and dy.status().browser.reload_count == 1
 
 
+@pytest.mark.xfail(strict=True, reason="G-02: a chat_not_rendered tab is reloaded after 60 s and offers a reload")
+@pytest.mark.parametrize("state", [NOT_RENDERED, COVERED, UNPARSED], ids=["no_chat", "covered", "rows_unreadable"])
+def test_a_chat_not_rendered_tab_is_never_reloaded_and_offers_no_reload(state):
+    """G-02 (final review, 2026-11-16): until the main site's logged-out and
+    challenge markers are recorded live, a logout or a challenge on this page
+    can read chat_not_rendered -- the login dialog over the chat, a fresh
+    profile with no roster and no composer. A reload there is under the
+    person scanning the QR. With no reload offered the service reads it
+    `failed` 60 s on."""
+    clock = Clock()
+    dy, page, _ = _stuck(clock, state)
+    assert dy.status().reload_available is False
+    for _ in range(3 * 60):          # three hours of checks a minute apart
+        _tick_at(dy, clock, 60)
+        assert dy.status().reload_available is False
+
+    assert page.reloads == [] and dy.status().state == "chat_not_rendered"
+
+
+@pytest.mark.xfail(strict=True, reason="G-02: there is no switch for the reload of an uncovered chat_not_rendered tab")
+def test_with_its_switch_on_an_uncovered_chat_not_rendered_tab_is_reloaded_and_a_covered_one_never():
+    """The reload kept for after the markers are recorded (ROADMAP 10k): off
+    by default, and even on it never reloads a chat something covers."""
+    clock = Clock()
+    for state, reloaded in ((NOT_RENDERED, ["load"]), (UNPARSED, ["load"]), (COVERED, [])):
+        page = ChangingPage(READY, state)
+        dy = Douyin(CDP_URL, clock=clock, reload_uncovered_not_rendered=True)
+        dy._page = page
+        dy._running = True
+        dy._tick()
+        dy._tick()
+        assert dy.status().reload_available is (state is not COVERED)
+        _tick_at(dy, clock, 60)
+        assert page.reloads == reloaded
+
+
 def test_nothing_to_reload_is_no_reload_available():
     """The page side cannot reload without a page thread and a tab."""
     assert Douyin(CDP_URL).status().reload_available is False
@@ -300,6 +339,81 @@ def test_a_pass_that_keeps_failing_gets_the_hours_reload_after_60_s():
 
     assert page.reloads == ["load"]
     assert dy.status().state == "page_unreadable" and dy.status().browser.reload_count == 1
+
+
+def _wandering(page, monkeypatch, hours):
+    """Ticks 5 s apart for *hours*, with the wall clock the returns are timed by."""
+    import douyin4u.loop as loop
+
+    wall = [1_800_000_000.0]
+    monkeypatch.setattr(loop.time, "time", lambda: wall[0])
+    dy, heard = _client(page)
+    dy._running = True
+    for _ in range(int(hours * 3600 // 5)):
+        dy._tick()
+        wall[0] += 5
+    return dy, heard
+
+
+@pytest.mark.xfail(strict=True, reason="G-02: a tab that keeps landing off the chat page is navigated every 300 s")
+def test_a_tab_that_keeps_landing_off_the_chat_page_is_returned_3_times_and_then_left(monkeypatch):
+    """G-02: a logged-out chat page that redirects to a login page reads
+    wrong_page; without a limit it was navigated back every 300 s for as long
+    as nobody logged in (24 times in two hours)."""
+    page = FakePage(url="https://www.douyin.com/user/self", goto_lands_on="https://www.douyin.com/passport/login")
+
+    dy, heard = _wandering(page, monkeypatch, hours=2)
+
+    assert len(page.gotos) == 3
+    assert dy.status().state == "wrong_page" and dy.status().returns_spent is True
+
+
+class _RedirectedAfterItLoads(FakePage):
+    """A chat page that loads and is then redirected away before it ever reads ready."""
+
+    def __init__(self):
+        super().__init__(url="https://www.douyin.com/user/self", state=NOT_RENDERED)
+        self.reads_left = None
+
+    def goto(self, url, wait_until=None, timeout=None):
+        super().goto(url, wait_until, timeout)
+        self.reads_left = 2
+
+    def evaluate(self, js, *args, **kwargs):
+        if js is JS_DETECT_STATE and self.reads_left is not None:
+            self.reads_left -= 1
+            if self.reads_left < 0:
+                self.url, self.reads_left = "https://www.douyin.com/passport/login", None
+        return super().evaluate(js, *args, **kwargs)
+
+
+@pytest.mark.xfail(strict=True, reason="G-02: a return that lands and is redirected away starts the count again")
+def test_a_return_that_lands_and_is_redirected_away_before_the_chat_reads_ready_still_counts(monkeypatch):
+    """Landing on the chat page's URL is not being back on the chat: a
+    logged-out page may redirect after it loads, and each such return would
+    start the count again, a navigation every 20 s for good."""
+    page = _RedirectedAfterItLoads()
+
+    dy, heard = _wandering(page, monkeypatch, hours=1)
+
+    assert len(page.gotos) == 3 and dy.status().returns_spent is True
+
+
+def test_a_tab_back_on_the_chat_page_starts_the_count_of_returns_anew(monkeypatch):
+    page = FakePage(url="https://www.douyin.com/user/self", goto_lands_on="https://www.douyin.com/passport/login")
+    dy, _ = _wandering(page, monkeypatch, hours=1)
+    page.url, page.goto_lands_on = CHAT_URL, None       # a person brings it back
+    dy._tick()
+    assert dy.status().state == "ready"
+    gotos = len(page.gotos)
+
+    page.url = "https://www.douyin.com/user/self"       # and later it wanders off again
+    dy._tick()
+    dy._wrong_page_since -= 60
+    dy._return_blocked_until = 0
+    dy._tick()
+
+    assert len(page.gotos) == gotos + 1 and dy.status().state == "ready"
 
 
 def test_a_failed_return_that_later_lands_starts_the_count_again():

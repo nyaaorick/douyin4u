@@ -68,6 +68,15 @@ def test_the_state_table(snapshot, lasted, flags, state, action):
     assert (derived.state, derived.next_action) == (state, action)
 
 
+@pytest.mark.xfail(strict=True, reason="G-02: wrong_page reads disconnected however many returns failed")
+def test_wrong_page_is_failed_once_the_page_side_returns_it_no_more():
+    """G-02: after 3 returns in a row that did not land the tab is not
+    returned again, so it waits for a person: failed, check_runtime."""
+    spent = derive_state(PageStatus(state="wrong_page", thread_running=True, checked_at_ms=NOW - 1_000,
+                                    returns_spent=True), now_ms=NOW, page_since_ms=NOW)
+    assert (spent.state, spent.next_action) == ("failed", "check_runtime")
+
+
 def test_receive_and_send_are_ready_only_in_ready():
     for state in ("starting", "logged_out", "restricted", "disconnected", "failed", "stopped"):
         block = readiness(state, display_set=True, send_cap_set=True, executor_running=True,
