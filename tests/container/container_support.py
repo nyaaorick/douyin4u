@@ -10,6 +10,7 @@ A Docker VM that shares only your home folder (Colima, Docker Desktop) cannot se
 set DOUYIN4U_TEST_TMPDIR to a directory under your home.
 """
 
+import importlib.util
 import os
 import secrets
 import socket
@@ -28,6 +29,14 @@ SERVICE = "douyin4u"
 HEALTHY_TIMEOUT_SECONDS = 180
 
 requires_image = pytest.mark.skipif(not IMAGE, reason="set DOUYIN4U_TEST_IMAGE to an image built by docker/build.sh")
+
+
+def load_fingerprint_module():
+    """tools/fingerprint.py as a module: its WebSocket client is what the container tests talk to noVNC and CDP with."""
+    spec = importlib.util.spec_from_file_location("douyin4u_fingerprint_tool", ROOT / "tools" / "fingerprint.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def free_port():
