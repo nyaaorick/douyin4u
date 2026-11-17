@@ -397,7 +397,7 @@ def test_a_chat_tab_closed_under_the_client_is_reopened_and_the_thread_goes_on(r
     context.pages[0].close()
 
     _until(lambda: context.opened and dy.status().state == "ready", what="a reopened chat tab")
-    assert dy.is_running and context.opened[0].gotos == [(CHAT_URL, "load")]
+    assert dy._running and context.opened[0].gotos == [(CHAT_URL, "load")]
     assert ("starting", ) == heard[-2][:1] and heard[-1] == ("ready", None)
 
 
@@ -409,7 +409,7 @@ def test_a_dropped_connection_to_the_browser_is_re_attached(running):
 
     _until(lambda: fake.connects == 2 and dy._page is second.contexts[0].pages[0], what="a re-attach")
     _until(lambda: dy.status().state == "ready", what="the re-attached tab read ready")
-    assert dy.is_running and second.contexts[0].opened == []  # its chat tab was found, none opened
+    assert dy._running and second.contexts[0].opened == []  # its chat tab was found, none opened
 
 
 def _attached(monkeypatch, clock, browser=None, answers=lambda: True):
@@ -479,7 +479,7 @@ def test_a_browser_that_never_answers_again_is_given_up_after_the_bounded_steps(
     waits = _repair(dy, clock)
 
     assert waits == [1000, 2000, 4000, 8000, 16000, 0]
-    assert dy.is_running is False
+    assert dy._running is False
     status = dy.status()
     assert (status.lost, status.repairing, status.browser.debug_port_answers) == (True, False, False)
     assert "a person is needed" in dy.last_error and "a person is needed" in status.detail
@@ -499,7 +499,7 @@ def test_a_repair_that_does_not_hold_through_a_pass_counts_against_the_bound(mon
         dy._check_lost()
         waits.extend(_repair(dy, clock))
 
-    assert dy.is_running is False
+    assert dy._running is False
     assert sum(waits) >= 1000 + 2000 + 4000 + 8000 + 16000
 
 
@@ -512,7 +512,7 @@ def test_a_pass_that_held_starts_the_count_again(monkeypatch):
         assert _repair(dy, clock) == [0]
         dy._pass_held()
 
-    assert dy.is_running is True
+    assert dy._running is True
 
 
 def test_a_failed_attach_over_cdp_is_retried_on_a_fresh_driver(monkeypatch):
@@ -651,7 +651,7 @@ def test_after_five_restarts_in_600_s_chrome_is_left_dead_and_a_person_is_needed
 
     assert len(chromes.procs) == 6  # the first launch and five restarts
     status = dy.status()
-    assert dy.is_running is False
+    assert dy._running is False
     assert (status.lost, status.repairing, status.browser.process) == (True, False, "failed")
     assert "restarted 5 times in the last 600 s" in dy.last_error and "a person is needed" in dy.last_error
     assert "a person is needed" in heard[-1][1]
@@ -668,7 +668,7 @@ def test_restarts_older_than_600_s_no_longer_count(managed, chromes):
     _dies(dy, chromes)
     _repair(dy, clock)
 
-    assert dy.is_running is True and dy.status().browser.restart_count == 6
+    assert dy._running is True and dy.status().browser.restart_count == 6
 
 
 # ---------------------- the restart budget survives a restart of the service (G-17, final review 7)
@@ -682,7 +682,7 @@ def test_restarts_made_before_the_service_restarted_still_count(monkeypatch, tmp
 
     _repair(dy, clock)
 
-    assert len(chromes.procs) == 1 and dy.is_running is False
+    assert len(chromes.procs) == 1 and dy._running is False
     assert dy.status().browser.process == "failed"
     assert "restarted 5 times in the last 600 s" in dy.last_error
 
@@ -696,7 +696,7 @@ def test_restarts_that_are_older_than_the_window_when_the_service_comes_back_do_
 
     _repair(dy, clock)
 
-    assert len(chromes.procs) == 2 and dy.is_running is True
+    assert len(chromes.procs) == 2 and dy._running is True
 
 
 def test_each_restart_tells_the_host_the_restarts_of_the_window_before_chrome_is_started_again(monkeypatch, tmp_path,
@@ -725,7 +725,7 @@ def test_restart_times_ahead_of_the_clock_count_as_now(monkeypatch, tmp_path, ex
     dy, _ = _managed(monkeypatch, tmp_path, exe, clock, restart_times_ms=[clock.ms + 7 * 3_600_000] * 5)
     _dies(dy, chromes)
     _repair(dy, clock)
-    assert len(chromes.procs) == 1 and dy.is_running is False
+    assert len(chromes.procs) == 1 and dy._running is False
 
 
 def test_a_restart_the_profile_lock_refuses_gives_up_at_once_and_keeps_the_lock(managed, chromes, tmp_path):
@@ -741,7 +741,7 @@ def test_a_restart_the_profile_lock_refuses_gives_up_at_once_and_keeps_the_lock(
 
     _repair(dy, clock)
 
-    assert len(chromes.procs) == 1 and dy.is_running is False
+    assert len(chromes.procs) == 1 and dy._running is False
     assert "another Chrome" in dy.last_error and os.path.islink(lock)
     assert dy.status().browser.process == "failed"
 
@@ -754,7 +754,7 @@ def test_a_browser_this_client_did_not_start_is_never_restarted(monkeypatch, chr
 
     _repair(dy, clock)
 
-    assert chromes.procs == [] and dy.is_running is False
+    assert chromes.procs == [] and dy._running is False
     assert "did not start that browser" in dy.last_error
 
 
@@ -812,7 +812,7 @@ def test_a_first_attach_that_fails_is_reported_as_starting_and_repaired_by_the_s
     release.set()
     _until(lambda: dy.status().state == "ready", what="the repaired attach reading ready")
     assert waits == [1000, 2000, 0]  # the lost-connection steps: 1 s and 2 s waited after two failed steps
-    assert fake.connects == 4 and dy.is_running
+    assert fake.connects == 4 and dy._running
     assert (dy.status().lost, dy.status().repairing) == (False, False)
     assert [state for state, _ in heard][:3] == ["starting"] * 3 and heard[-1] == ("ready", None)
     assert "trying again in 1 s (repair step 1 of 6)" in heard[1][1]
@@ -830,7 +830,7 @@ def test_a_first_attach_that_is_never_repaired_ends_failed_with_the_reason_after
     assert dy.start() is False
     dy._thread.join(5)
 
-    assert not dy._thread.is_alive() and dy.is_running is False
+    assert not dy._thread.is_alive() and dy._running is False
     assert waits == [1000, 2000, 4000, 8000, 16000, 0]  # six steps, as for a lost connection
     status = dy.status()
     assert (status.lost, status.repairing, status.thread_running) == (True, False, False)  # the contract's `failed`

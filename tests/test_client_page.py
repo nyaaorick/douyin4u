@@ -666,7 +666,7 @@ def test_the_page_thread_ends_by_tearing_down_and_answering_queued_sends(driver)
 
     assert ended == ["answered"]
     assert fake.stopped == 1
-    assert dy.is_running is False
+    assert dy._running is False
 
 
 # ------------------------------------------------- no browser of its own

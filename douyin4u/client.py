@@ -459,13 +459,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._thread.start()
         self._started.wait()
         # The attach's own answer, not ``_running``: a page thread that died
-        # right after attaching still attached, and ``is_running`` / ``last_error``
+        # right after attaching still attached, and ``status().thread_running`` / ``last_error``
         # are what report that it has since stopped.
         return self._attached
-
-    @property
-    def is_running(self) -> bool:
-        return self._running
 
     def status(self) -> Status:
         """What the page side last saw, and whether it is still looking.
