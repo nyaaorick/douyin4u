@@ -351,7 +351,7 @@ class PageLoop:
                     blocked = self._guard()
             finally:
                 if blocked:
-                    command._release(blocked)
+                    command._release()
                     self._commands.put_back(command)
                 else:
                     command._finish(result)

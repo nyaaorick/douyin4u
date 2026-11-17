@@ -510,7 +510,7 @@ def test_a_send_given_back_unstarted_is_withdrawn_and_reported_suspended(started
     library = client.handles[0]
     library._claim()
 
-    library._release("page_not_ready")
+    library._release()
 
     assert handle.done.is_set()
     assert handle.outcome.lines == (LineResult(0, "not_sent", "suspended"),)
@@ -550,7 +550,7 @@ def test_a_requeue_reaches_the_job_queue_and_the_send_goes_out_once_handed_over_
     _until(lambda: _job(svc, job_id)["state"] == "running", what="running")
 
     client.state = "challenge"
-    first._release("page_not_ready")
+    first._release()
 
     job = _until(lambda: _job(svc, job_id)["state"] == "queued" and _job(svc, job_id), what="queued again")
     assert (job["attempt"], job["commit_attempted"]) == (0, 0) and job["blocked_reason"]["code"]

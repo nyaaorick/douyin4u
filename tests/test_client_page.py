@@ -383,7 +383,6 @@ def test_a_send_a_challenge_stops_before_its_first_key_stays_queued(client):
     client._run_sends()
 
     assert (command.result, command.started, client._commands.empty()) == (None, False, False)
-    assert command.blocked_reason == "page_not_ready"
     page.state = dict(page.state, challenge=False)
     client._run_sends()
     assert outcomes(command.result) == [LINE_SENT] and page.delivered == ["你好"]
@@ -392,22 +391,21 @@ def test_a_send_a_challenge_stops_before_its_first_key_stays_queued(client):
 def test_a_host_hears_every_change_of_its_handle_as_it_happens(client):
     """A job queue owns a send without a thread polling each handle: it is
     told, on the thread that made the change, when the page thread takes
-    the send, gives it back unstarted (``started`` turns False again, and
-    ``blocked_reason`` says why), and ends it."""
+    the send, gives it back unstarted (``started`` turns False again), and
+    ends it."""
     page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
     client._page = page
     client._running = True
     _challenged_at_detect_read(page, 2)  # before line 1's first key: given back
     heard = []
     handle = client.submit_text("你好", "fan1", on_change=lambda h: heard.append(
-        (h.started, h.done, h.blocked_reason, threading.current_thread() is threading.main_thread())))
+        (h.started, h.done, threading.current_thread() is threading.main_thread())))
 
     client._run_sends()
     page.state = dict(page.state, challenge=False)
     client._run_sends()
 
-    assert heard == [(True, False, "", True), (False, False, "page_not_ready", True),
-                     (True, False, "", True), (True, True, "", True)]
+    assert heard == [(True, False, True), (False, False, True), (True, False, True), (True, True, True)]
     assert outcomes(handle.result) == [LINE_SENT]
 
 

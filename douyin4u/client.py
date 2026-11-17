@@ -128,13 +128,12 @@ class SendHandle:
     One way back: a send the page thread took and then could not begin --
     the page stopped being ready (a logout, a challenge) before any line's
     Enter -- returns to ``pending`` at the front of the queue, still
-    withdrawable, with ``blocked_reason`` saying why (``page_not_ready``)
-    until the page thread takes it again.
+    withdrawable, until the page thread takes it again.
 
     ``on_change(handle)``, when given, hears each of these as it happens, on
     the thread that made it: taken (``started``), given back (``started``
-    False again, ``blocked_reason`` set) and ended (``done``), a cancel
-    included. So a host that owns sends (the MCP service's job queue) follows
+    False again) and ended (``done``), a cancel included. So a host that
+    owns sends (the MCP service's job queue) follows
     them without a thread polling each one. It must be quick; it may call
     ``cancel()`` on the handle, and nothing else of the client. One that
     raises is logged and changes nothing.
@@ -149,7 +148,6 @@ class SendHandle:
         # The image file's path for an image send (``text`` is empty then).
         self.image = image
         self.result: Optional[SendResult] = None
-        self.blocked_reason = ""
         self._done = threading.Event()
         self._state = "pending"
         self._lock = threading.Lock()
@@ -183,17 +181,15 @@ class SendHandle:
             if self._state != "pending":
                 return False
             self._state = "started"
-            self.blocked_reason = ""
         self._changed()
         return True
 
-    def _release(self, reason: str) -> None:
+    def _release(self) -> None:
         """Back to ``pending``: taken, and nothing of it reached an Enter."""
         with self._lock:
             if self._state != "started":
                 return
             self._state = "pending"
-            self.blocked_reason = reason
         self._changed()
 
     def _finish(self, result: SendResult) -> None:
