@@ -545,10 +545,18 @@ def queue_of(tmp_path, channel, limit, attempts):
     return svc
 
 
-def unknown_jobs(svc, channel, *texts):
-    """One job per text, each ending unknown: Enter pressed, no bubble seen."""
+def unknown_jobs(svc, channel, *texts, reconciliation):
+    """One job per text, each ending unknown (Enter pressed, no bubble seen)
+    with its reconciliation reading *reconciliation*."""
     play_with(channel, lines_outcome(1, ("unconfirmed",)))
-    jobs = [wait_for(svc, submit(svc, text)["job"]["job_id"], "unknown") for text in texts]
+    jobs = []
+    for text in texts:
+        job_id = submit(svc, text)["job"]["job_id"]
+        deadline = time.monotonic() + 5
+        while (svc.store.job(job_id)["reconciliation"] or {}).get("status") != reconciliation:
+            assert time.monotonic() < deadline, svc.store.job(job_id)
+            time.sleep(0.02)
+        jobs.append(svc.store.job(job_id))
     channel.on_submit = None
     return jobs
 
@@ -559,8 +567,8 @@ def test_an_unknown_job_whose_reconciliation_ended_does_not_fill_the_queue(tmp_p
     (review 7, G-04)."""
     svc = queue_of(tmp_path, channel, limit=2, attempts=1)
     try:
-        jobs = unknown_jobs(svc, channel, "第一句", "第二句")
-        assert [svc.store.job(j["job_id"])["reconciliation"]["status"] for j in jobs] == ["inconclusive"] * 2
+        jobs = unknown_jobs(svc, channel, "第一句", "第二句", reconciliation="inconclusive")
+        assert [j["state"] for j in jobs] == ["unknown"] * 2
         assert submit(svc, "第三句")["job"]["state"] == "queued"
     finally:
         svc.stop()
@@ -570,8 +578,8 @@ def test_an_unknown_job_whose_reconciliation_ended_does_not_fill_the_queue(tmp_p
 def test_an_unknown_job_still_being_reconciled_counts_against_the_queue(tmp_path, channel):
     svc = queue_of(tmp_path, channel, limit=2, attempts=10)
     try:
-        jobs = unknown_jobs(svc, channel, "第一句", "第二句")
-        assert [svc.store.job(j["job_id"])["reconciliation"]["status"] for j in jobs] == ["pending"] * 2
+        jobs = unknown_jobs(svc, channel, "第一句", "第二句", reconciliation="pending")
+        assert [j["state"] for j in jobs] == ["unknown"] * 2
         error = submit_error(svc, "第三句")
         assert error.code == "QUEUE_FULL" and error.details == {"limit": 2}
     finally:
