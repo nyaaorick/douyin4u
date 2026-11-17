@@ -424,6 +424,26 @@ def test_a_message_whose_ids_cannot_be_read_is_skipped_and_warned_about_once(cli
     assert len([r for r in caplog.records if "could not read message ids" in r.getMessage()]) == 1
 
 
+@pytest.mark.xfail(strict=True, reason="G-09: a bubble that never gets ids holds back every message after it")
+def test_a_failed_bubble_does_not_hold_back_the_fans_messages_after_it(client, caplog):
+    """A send the page marked 发送失败 leaves an own bubble with no ids, for as long as it stays on the panel. The
+    fan's next messages are on the panel with theirs, and are handed out: 50 reads used to deliver nothing."""
+    client._marks.advance("fan1", tracked(60))
+    failed = {"index": 1, "raw_type": 7, "is_me": True, "text": "发不出去", "transcript": "", "server_id": "",
+              "seq": "", "created_at_ms": None, "short_id": "short1", "marker": "failed"}
+    client._page = FakePage(panel={"header_text": "小明",
+                                   "items": msg_rows(60, "在吗") + [failed] + msg_rows(61, "人呢")
+                                   + msg_rows(62, "还在吗")})
+
+    with caplog.at_level(logging.WARNING):
+        first, trusted = drain(client)
+        drain(client)
+
+    assert ([m.content for m in first], trusted) == (["人呢", "还在吗"], True)
+    assert client._marks.seq("fan1") == 62
+    assert len([r for r in caplog.records if "marked 发送失败" in r.getMessage()]) == 1  # told once, not per read
+
+
 # ---------------------------------------------------------------- scrolled up
 def test_a_panel_scrolled_away_from_the_newest_message_is_not_remembered_as_read(client, caplog):
     """What is on screen is handed out, but the conversation is not recorded
