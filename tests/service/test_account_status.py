@@ -50,12 +50,12 @@ TABLE = [
     ("stale_selectors_ready", page("ready", selector_health=STALE), 0, {}, "failed", "upgrade_adapter"),
     ("stale_selectors_logged_out", page("logged_out", selector_health=STALE), 0, {}, "failed", "upgrade_adapter"),
     ("thread_stopped", page("ready", running=False), 0, {}, "failed", "check_runtime"),
-    ("thread_stopped_repairing", page("ready", running=False, repairing=True), 0, {}, "starting", "wait"),
+    ("thread_stopped_repairing", page("ready", running=False, repairing=True), 0, {}, "failed", "check_runtime"),
     ("tab_lost", page("ready", lost=True), 0, {}, "failed", "check_runtime"),
     ("tab_lost_repairing", page("ready", lost=True, repairing=True), 0, {}, "starting", "wait"),
     ("thread_hung", page("ready", checked_ago=HEARTBEAT_STALE_MS + 1), 0, {}, "failed", "check_runtime"),
     ("thread_hung_repairing", page("ready", checked_ago=HEARTBEAT_STALE_MS + 1, repairing=True), 0, {},
-     "starting", "wait"),
+     "failed", "check_runtime"),
     ("shutting_down", page("ready"), 0, {"shutting_down": True}, "stopped", "none"),
     ("index_not_writable", page("ready"), 0, {"index_writable": False}, "failed", "check_runtime"),
 ]
@@ -69,7 +69,6 @@ def test_the_state_table(snapshot, lasted, flags, state, action):
 
 
 # ------------------------------------- a repair that nobody is making any more (review 7, G-18)
-@pytest.mark.xfail(strict=True, reason="G-18: a thread that died or hung inside a repair reads starting for good")
 @pytest.mark.parametrize("snapshot, reason", [
     (page("ready", running=False, repairing=True), "PAGE_THREAD_STOPPED"),
     (page("ready", checked_ago=HEARTBEAT_STALE_MS + 1, repairing=True, lost=True), "PAGE_THREAD_HUNG"),
@@ -87,7 +86,6 @@ def test_a_repair_under_way_by_a_live_checking_thread_is_still_starting():
     assert (derived.state, derived.next_action) == ("starting", "wait")
 
 
-@pytest.mark.xfail(strict=True, reason="G-18: a thread that never made its first check is never counted as hung")
 @pytest.mark.parametrize("silent_ms, state, action", [
     (HEARTBEAT_STALE_MS - 1_000, "starting", "wait"),
     (HEARTBEAT_STALE_MS + 1_000, "failed", "check_runtime"),
@@ -99,7 +97,6 @@ def test_a_thread_that_never_checked_is_hung_90_s_after_the_service_started(sile
     assert (derived.state, derived.next_action) == (state, action)
 
 
-@pytest.mark.xfail(strict=True, reason="G-18: a thread that never made its first check is never counted as hung")
 def test_the_monitor_counts_a_silent_thread_from_the_start_of_the_service(tmp_path):
     clock = [NOW]
     store = Store(str(tmp_path / "i.sqlite3"))

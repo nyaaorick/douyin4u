@@ -12,8 +12,11 @@ Two rules shape it beyond the table:
 
 * a page thread that stopped checking is never reported as the last state it
   saw. Its heartbeat (``PageStatus.checked_at_ms``) older than
-  ``HEARTBEAT_STALE_MS`` counts as hung, which the table puts with a stopped
-  thread: ``starting`` while the page side repairs it, ``failed`` otherwise;
+  ``HEARTBEAT_STALE_MS`` counts as hung -- and so does one that never made
+  its first check, ``HEARTBEAT_STALE_MS`` after the service started -- which
+  the table puts with a stopped thread. ``starting`` while the page side
+  repairs it, ``failed`` otherwise: the page thread is the only one that
+  repairs, so a repair counts only while that thread is alive and checking;
 * the 60 s rules need the hourly reload of Repair to have been spent. A page
   side that cannot reload at all reports it as not available, so those
   states turn ``failed`` after 60 s rather than waiting forever.
@@ -53,21 +56,23 @@ class Derived(NamedTuple):
     from_page: bool  # True: the page's own state decided; False: the runtime did
 
 
-def page_thread_hung(page: PageStatus, now_ms: int) -> bool:
-    """A running page thread whose last check is older than ``HEARTBEAT_STALE_MS``."""
-    return page.thread_running and page.checked_at_ms is not None and now_ms - page.checked_at_ms > HEARTBEAT_STALE_MS
+def page_thread_hung(page: PageStatus, now_ms: int, started_ms: Optional[int] = None) -> bool:
+    """A running page thread whose last check is older than ``HEARTBEAT_STALE_MS``;
+    one that has not checked at all counts from ``started_ms``, when the service started."""
+    last = page.checked_at_ms if page.checked_at_ms is not None else started_ms
+    return page.thread_running and last is not None and now_ms - last > HEARTBEAT_STALE_MS
 
 
-def derive_state(page: PageStatus, *, now_ms: int, page_since_ms: int,
+def derive_state(page: PageStatus, *, now_ms: int, page_since_ms: int, started_ms: Optional[int] = None,
                  shutting_down: bool = False, index_writable: bool = True) -> Derived:
     if shutting_down:
         return Derived("stopped", "none", "SERVICE_STOPPING", False)
     if not index_writable:
         return Derived("failed", "check_runtime", "INDEX_NOT_WRITABLE", False)
-    hung = page_thread_hung(page, now_ms)
+    hung = page_thread_hung(page, now_ms, started_ms)
     if page.lost or not page.thread_running or hung:
         reason = "PAGE_THREAD_HUNG" if hung else ("BROWSER_LOST" if page.lost else "PAGE_THREAD_STOPPED")
-        if page.repairing:
+        if page.repairing and page.thread_running and not hung:
             return Derived("starting", "wait", reason, False)
         return Derived("failed", "check_runtime", reason, False)
     if page.selector_health.status == "stale":
@@ -102,6 +107,7 @@ class PageMonitor:
         self._clock = clock
         self._lock = threading.Lock()
         started = clock()
+        self._started = started
         self._page_state: Optional[str] = None
         self._page_since = started
         # The last history row written, so the page thread's report of a
@@ -150,7 +156,7 @@ class PageMonitor:
         # change: recorded at the snapshot's own check time. The same reading
         # reported by the page thread afterwards is not recorded again.
         self._record(page.state, page.detail, page.checked_at_ms or now, changes_only=True)
-        derived = derive_state(page, now_ms=now, page_since_ms=self.page_since(),
+        derived = derive_state(page, now_ms=now, page_since_ms=self.page_since(), started_ms=self._started,
                                shutting_down=self.shutting_down, index_writable=self.index_writable)
         with self._lock:
             if derived.state != self._account_state:
