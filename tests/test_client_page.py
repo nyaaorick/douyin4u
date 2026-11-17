@@ -241,7 +241,6 @@ def test_a_return_that_is_redirected_elsewhere_counts_as_failed(client):
     assert client._should_return_to_chat(now + 60) is False
 
 
-@pytest.mark.xfail(strict=True, reason="G-16: the landing URL's query string goes into the page history")
 def test_a_return_that_lands_on_a_login_redirect_leaves_its_query_string_out_of_the_history(client):
     """``page_events``, the log, ``douyin_get_diagnostics`` and ``page.detail`` (which the agent's model reads) must not
     carry a ticket or a token in a redirect's query, as ``wrong_page``'s detail does not."""
@@ -291,7 +290,7 @@ def test_a_tick_leaves_a_tab_alone_during_its_grace_period(client):
 
 def test_a_ready_tick_runs_queued_sends_before_it_scans(client):
     order = []
-    client._run_sends = lambda: order.append("send")
+    client._run_sends = lambda: order.append("send") or True  # True: the page is still ready
     client._scan_inbound = lambda: order.append("scan")
 
     client._tick()

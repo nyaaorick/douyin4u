@@ -9,8 +9,6 @@ scrolled up did not ask it, and ``_tick`` ran the scan after a send whose guard 
 
 import time
 
-import pytest
-
 from douyin4u import Douyin
 from douyin4u.client import SendHandle
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
@@ -31,7 +29,6 @@ class ChallengeOnSecondRead(FakePage):
         return super().evaluate(js, *args, **kwargs)
 
 
-@pytest.mark.xfail(strict=True, reason="G-13: the scan runs after a send whose guard found a challenge")
 def test_a_tick_whose_send_found_a_challenge_does_not_scan_and_click_a_voice_note():
     """The page reads ready, the queued send's guard then finds a challenge and stops, and the scan that followed in
     the same tick clicked 转文字 on a new voice note with the status reading ``challenge``."""
@@ -52,7 +49,6 @@ def test_a_tick_whose_send_found_a_challenge_does_not_scan_and_click_a_voice_not
     assert page.evaluated.count(JS_DETECT_STATE) == 2  # the tick's own read and the send's guard, nothing after
 
 
-@pytest.mark.xfail(strict=True, reason="G-13: 转文字 is clicked without asking the guard")
 def test_a_voice_note_is_not_clicked_when_a_challenge_came_up_since_the_tick_read_the_page():
     """Between ticks the same click can come up to one tick after the challenge appeared."""
     dy = Douyin(CDP_URL)
@@ -66,7 +62,6 @@ def test_a_voice_note_is_not_clicked_when_a_challenge_came_up_since_the_tick_rea
     assert "sid61" not in dy._voice_waits  # its wait has not begun: nothing was asked of Douyin
 
 
-@pytest.mark.xfail(strict=True, reason="G-13: the scroll back is done without asking the guard")
 def test_a_panel_left_scrolled_up_is_not_scrolled_back_on_a_challenge_and_is_when_it_clears():
     dy = Douyin(CDP_URL)
     dy._marks.advance("fan1", tracked(60))

@@ -411,9 +411,10 @@ class InboundScanMixin:
                 continue
             first_try = self._voice_waits.get(message.server_id)
             if first_try is None:
-                if self._send_target is not None:
-                    # 转文字 is never clicked during a send: the note waits for
-                    # it to end, and its clock starts when reading resumes.
+                if self._send_target is not None or self._guard():
+                    # 转文字 is never clicked during a send, nor on a page that
+                    # is not ready (a challenge has come up since the tick read
+                    # it): the note waits, and its clock starts at the click.
                     return ready, True
                 self._voice_waits[message.server_id] = (sec_uid, time.time())
                 self._convert_voice(sec_uid, message.server_id)
@@ -492,6 +493,8 @@ class InboundScanMixin:
         since = self._behind_since.get(sec_uid)
         if since is None or time.time() - since < _SCROLL_BACK_AFTER_SECONDS:
             return
+        if self._guard():
+            return  # the page is not ready (a challenge): the episode stays open, nothing is scrolled
         self._behind_since.pop(sec_uid, None)
         try:
             result = self._chat.scroll_to_newest()
