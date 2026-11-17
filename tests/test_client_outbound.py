@@ -9,7 +9,7 @@ go out once the loop recovers".
 
 import pytest
 
-from douyin4u import (
+from douyin4u.outbound import (
     LINE_NOT_SENT,
     LINE_SENT,
     LINE_UNCONFIRMED,
@@ -19,8 +19,9 @@ from douyin4u import (
     STATUS_OK,
     STATUS_PARTIAL,
     STATUS_UNCONFIRMED,
+    LineOutcome,
+    composer_holds,
 )
-from douyin4u.outbound import LineOutcome, composer_holds
 from fakes import ClickablePage, FakePage, FakeSendPage, confirmed, msg_rows, panel, reported, row
 
 

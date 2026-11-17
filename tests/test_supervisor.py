@@ -17,7 +17,8 @@ from types import SimpleNamespace
 import pytest
 
 import douyin4u.supervisor as supervisor_module
-from douyin4u import Douyin, browser
+from douyin4u import browser
+from douyin4u.client import Douyin
 from douyin4u.status import BrowserStatus
 from fake_chrome import ChromeLaunches, Clock
 from fakes import CHAT_URL, FakePage, RecordingSink

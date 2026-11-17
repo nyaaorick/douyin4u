@@ -19,7 +19,7 @@ The first two complete reads that show the gap are the ones waited out; the
 third delivers.
 """
 
-from douyin4u import Douyin
+from douyin4u.client import Douyin
 from fakes import CDP_URL, ClickablePage, FakePage, RecordingSink, drain, drained, msg_rows, now_ms, panel, row
 
 FIRST_START = 1_789_000_000_000

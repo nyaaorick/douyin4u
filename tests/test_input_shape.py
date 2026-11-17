@@ -236,7 +236,7 @@ def test_a_fans_voice_note_is_transcribed_with_a_real_right_click_and_click_afte
     transcript, which takes the bubble's menu: a right click a human delay after the note was first seen, a look
     at the menu, a click on 转文字. The account's own note is handed out at once, untouched."""
     import douyin4u.inbound as inbound
-    from douyin4u import Douyin
+    from douyin4u.client import Douyin
     from fakes import CDP_URL, RecordingSink, drained
 
     monkeypatch.setattr(inbound, "sample_voice_delay_ms", lambda rng=None: 600, raising=False)

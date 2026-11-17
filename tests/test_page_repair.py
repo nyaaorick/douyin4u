@@ -10,7 +10,7 @@ a Clock the test moves, as in the rest of the suite.
 
 import pytest
 
-from douyin4u import Douyin
+from douyin4u.client import Douyin
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fake_chrome import Clock
 from fakes import CDP_URL, CHAT_URL, FakePage, RecordingSink

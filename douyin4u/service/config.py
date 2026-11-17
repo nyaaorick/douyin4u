@@ -129,7 +129,7 @@ def _flags(env: Mapping[str, str]) -> Tuple[str, ...]:
 
 
 def page_options(env: Mapping[str, str] = None) -> dict:
-    """The page side's settings: ``douyin4u.Douyin``'s keyword arguments,
+    """The page side's settings: ``douyin4u.client.Douyin``'s keyword arguments,
     ``cdp_url`` included. Refuses what the client would only refuse later,
     when its browser is launched: an executable that is not one, a flag the
     launcher forbids, a profile another live Chrome holds."""

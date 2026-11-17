@@ -18,7 +18,8 @@ import json
 
 import pytest
 
-from douyin4u import Douyin, loop
+from douyin4u import loop
+from douyin4u.client import Douyin
 from fakes import CDP_URL, RecordingSink
 from douyin4u.page.health import selector_health
 from douyin4u.page.scripts import JS_CHECK_SELECTORS, script_arg

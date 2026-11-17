@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from douyin4u import Douyin
+from douyin4u.client import Douyin
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
 from fakes import CDP_URL, FakePage, RecordingSink, drain, drained, msg_rows, panel, row
 

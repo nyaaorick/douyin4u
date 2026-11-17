@@ -15,9 +15,8 @@ import json
 
 import pytest
 
-from douyin4u import STATUS_FAILED, STATUS_OK, STATUS_UNCONFIRMED, Douyin, ImageLine
 from douyin4u import outbound
-from fakes import CDP_URL, RecordingSink
+from douyin4u.client import Douyin
 from douyin4u.outbound import (
     LINE_NOT_SENT,
     LINE_SENT,
@@ -28,7 +27,12 @@ from douyin4u.outbound import (
     REASON_PAGE_NOT_READY,
     REASON_REFUSED,
     REASON_WRONG_CONVERSATION,
+    STATUS_FAILED,
+    STATUS_OK,
+    STATUS_UNCONFIRMED,
+    ImageLine,
 )
+from fakes import CDP_URL, RecordingSink
 
 FAN, FAN2 = "MS4wfan1", "MS4wfan2"
 SCENARIO = {

@@ -9,8 +9,7 @@ scrolled up did not ask it, and ``_tick`` ran the scan after a send whose guard 
 
 import time
 
-from douyin4u import Douyin
-from douyin4u.client import SendHandle
+from douyin4u.client import Douyin, SendHandle
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fakes import CDP_URL, FakePage, RecordingSink, msg_rows, panel, row

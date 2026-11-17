@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from douyin4u import Douyin
+from douyin4u.client import Douyin
 from fake_douyin import fake_image
 from fakes import CDP_URL, RecordingSink
 from douyin4u.ingest import read_panel_messages

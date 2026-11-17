@@ -10,7 +10,8 @@ thread can end it is test_client_outbound's queued-sends section.)
 
 import threading
 
-from douyin4u import STATUS_CANCELLED, STATUS_EMPTY, STATUS_NOT_RUNNING, STATUS_OK, SendHandle
+from douyin4u.client import SendHandle
+from douyin4u.outbound import STATUS_CANCELLED, STATUS_EMPTY, STATUS_NOT_RUNNING, STATUS_OK
 from fakes import reported
 
 

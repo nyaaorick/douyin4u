@@ -12,7 +12,7 @@ status read never touches the page.
 
 import logging
 
-from douyin4u import Douyin
+from douyin4u.client import Douyin
 from douyin4u.status import Status
 from fakes import CDP_URL, PROFILE_URL, FakePage, RecordingSink
 

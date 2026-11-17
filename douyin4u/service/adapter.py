@@ -223,7 +223,7 @@ class _Send:
 
 # ============================================================ the channel
 class DouyinChannel:
-    """``port.Channel`` over ``douyin4u.Douyin``, made at ``start``.
+    """``port.Channel`` over ``douyin4u.client.Douyin``, made at ``start``.
 
     ``cdp_url`` and ``options`` are the client's (``chat_url``,
     ``browser_path``, ``browser_flags``, ``profile_dir``, ``active_hours``,

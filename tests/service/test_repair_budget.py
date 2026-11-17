@@ -24,7 +24,7 @@ pytest.importorskip("mcp")
 from conftest import TOKEN  # noqa: E402
 from fake_chrome import Clock  # noqa: E402
 from fakes import CDP_URL, CHAT_URL, FakePage  # noqa: E402
-from douyin4u import Douyin  # noqa: E402
+from douyin4u.client import Douyin  # noqa: E402
 from douyin4u.service.adapter import DouyinChannel  # noqa: E402
 from douyin4u.service.app import Service  # noqa: E402
 from douyin4u.service.config import Settings  # noqa: E402

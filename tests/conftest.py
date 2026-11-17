@@ -24,7 +24,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from douyin4u import Douyin  # noqa: E402
+from douyin4u.client import Douyin  # noqa: E402
 from fakes import CDP_URL, FakePage, RecordingSink  # noqa: E402
 
 CHROME_ENV = "DOUYIN4U_TEST_CHROME"

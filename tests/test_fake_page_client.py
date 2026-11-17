@@ -16,7 +16,8 @@ import time
 
 import pytest
 
-from douyin4u import STATUS_OK, Douyin
+from douyin4u.client import Douyin
+from douyin4u.outbound import STATUS_OK
 from fakes import RecordingSink
 
 FAN = "MS4wfan1"

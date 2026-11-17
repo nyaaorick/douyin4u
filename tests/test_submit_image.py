@@ -7,7 +7,8 @@ The same handle as ``submit_text`` (test_submit_text.py): an answer at once,
 itself is test_send_image.py's, on the fake page.
 """
 
-from douyin4u import STATUS_EMPTY, STATUS_NOT_RUNNING, STATUS_OK, SendHandle
+from douyin4u.client import SendHandle
+from douyin4u.outbound import STATUS_EMPTY, STATUS_NOT_RUNNING, STATUS_OK
 from fakes import reported
 
 

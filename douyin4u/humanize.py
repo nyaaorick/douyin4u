@@ -34,7 +34,7 @@ purpose. They are the behavioural core, and an operator tuning them without
 telemetry to evaluate the result is more likely to make the signature worse
 than better. What is config-facing is the coarse per-account stuff an
 operator genuinely needs to set -- the poll cadence bounds -- and those are
-constructor arguments of :class:`douyin4u.Douyin`. The send cap is the
+constructor arguments of :class:`douyin4u.client.Douyin`. The send cap is the
 service's (``service/jobs.py``), which alone knows which sends are autonomous
 replies and which a human chose.
 

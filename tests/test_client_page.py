@@ -15,10 +15,10 @@ from types import SimpleNamespace
 import pytest
 
 import douyin4u.supervisor as supervisor_module
-from douyin4u import PAGE_STATES, STATUS_OK, Douyin
 from douyin4u.browser import on_chat_page as _on_chat_page
-from douyin4u.client import SendHandle
-from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
+from douyin4u.client import Douyin, SendHandle
+from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS, PAGE_STATES
+from douyin4u.outbound import STATUS_OK
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fakes import (CDP_URL, CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, RecordingSink, reported,
                    row)

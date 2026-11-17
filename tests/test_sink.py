@@ -12,7 +12,7 @@ scanned roster is handed over before anything on it is read.
 
 import pytest
 
-from douyin4u import Douyin
+from douyin4u.client import Douyin
 from fakes import CDP_URL, FakePage, RecordingSink, msg_rows, panel, row
 
 

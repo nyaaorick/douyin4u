@@ -6,7 +6,7 @@ The MCP service (``douyin4u.service``) is the one host of this client. It names
 a sink that keeps what the page thread reads and each fan's position, says what
 a new fan's history is and when a conversation may be opened, and queues sends:
 
-    from douyin4u import Douyin
+    from douyin4u.client import Douyin
 
     dy = Douyin(cdp_url, sink=my_sink,       # ingest.Sink: position, on_roster, on_messages
                 first_start_ms=stored_first_ready, active_hours="09:00-23:30")
@@ -14,55 +14,8 @@ a new fan's history is and when a conversation may be opened, and queues sends:
         handle = dy.submit_text("收到", sec_uid)
         result = handle.wait()               # SendResult: status, sent, total, lines, reason
 
-See client.py for what the client does and why.
+Nothing is re-exported here: a name is imported from the module that defines
+it. See client.py for what the client does and why.
 """
 
-from douyin4u.browser import CHAT_URL
-from douyin4u.client import Douyin, SendHandle
-from douyin4u.loop import (
-    PAGE_CHALLENGE,
-    PAGE_CHAT_NOT_RENDERED,
-    PAGE_LOADING,
-    PAGE_LOGGED_OUT,
-    PAGE_READY,
-    PAGE_STATES,
-    PAGE_UNREADABLE,
-    PAGE_WRONG_PAGE,
-)
-from douyin4u.dymsg import TYPE_IMAGE, TYPE_TEXT, TYPE_UNKNOWN, TYPE_VOICE, DyImage, DyMsg
-from douyin4u.humanize import estimate_send_ms, in_daily_window, parse_daily_window
-from douyin4u.ingest import Sink
-from douyin4u.status import Status
-from douyin4u.outbound import (
-    alnum_only,
-    LINE_NOT_SENT,
-    LINE_SENT,
-    LINE_UNCONFIRMED,
-    STATUS_EMPTY,
-    STATUS_FAILED,
-    STATUS_NOT_RUNNING,
-    STATUS_OK,
-    STATUS_PARTIAL,
-    STATUS_CANCELLED,
-    STATUS_UNCONFIRMED,
-    ImageLine,
-    LineOutcome,
-    SendResult,
-    reply_lines,
-)
-
 __version__ = "0.1.0"
-
-__all__ = [
-    "CHAT_URL",
-    "Douyin", "Sink", "Status", "DyMsg", "DyImage", "SendHandle", "SendResult", "LineOutcome", "ImageLine",
-    "TYPE_TEXT", "TYPE_VOICE", "TYPE_IMAGE", "TYPE_UNKNOWN",
-    "LINE_SENT", "LINE_NOT_SENT", "LINE_UNCONFIRMED",
-    "PAGE_STATES", "PAGE_READY", "PAGE_LOGGED_OUT", "PAGE_CHALLENGE", "PAGE_WRONG_PAGE",
-    "PAGE_LOADING", "PAGE_CHAT_NOT_RENDERED", "PAGE_UNREADABLE",
-    "STATUS_OK", "STATUS_PARTIAL", "STATUS_UNCONFIRMED", "STATUS_FAILED", "STATUS_NOT_RUNNING",
-    "STATUS_CANCELLED",
-    "STATUS_EMPTY",
-    "estimate_send_ms", "parse_daily_window", "in_daily_window",
-    "alnum_only", "reply_lines",
-]
