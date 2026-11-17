@@ -25,15 +25,14 @@ from fakes import ClickablePage, FakePage, FakeSendPage, confirmed, msg_rows, pa
 
 
 # -------------------------------------------------------- tab to the front
-def test_send_now_brings_the_tab_to_front_even_when_already_active(client):
+def test_a_line_brings_the_tab_to_front_even_when_its_conversation_is_already_open(client):
     """Confirmed live 2026-09-16: reads keep succeeding on a background tab,
     but a real click fails with "element is not visible" the moment the
     operator switches to another tab in the same window -- and that can happen
     to a conversation that was already open, which _open_conversation never
     touches."""
-    client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
+    client._page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
     client._open_conversation = lambda index, sec_uid: pytest.fail("must not click an active row")
-    client._type_and_send_line = confirmed
 
     report = client._send_now("fan1", "hi")
 
@@ -73,9 +72,8 @@ def test_open_conversation_also_brings_the_tab_to_front(client):
 
 def test_send_now_still_works_when_bring_to_front_itself_fails(client):
     """The click that follows is still the real signal of whether it worked."""
-    client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
+    client._page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
     client._page.bring_to_front = lambda: (_ for _ in ()).throw(RuntimeError("tab gone"))
-    client._type_and_send_line = confirmed
 
     assert client._send_now("fan1", "hi").sent == 1
 
@@ -241,8 +239,8 @@ def test_every_line_raises_the_tab_not_only_the_first(client):
     client._page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)])
 
     assert client._send_now("fan1", "第一行\n第二行").sent == 2
-    # Once in _send_now, then once per line.
-    assert client._page.brought_to_front == 3
+    # Once per line, right before its click; none for the send as a whole.
+    assert client._page.brought_to_front == 2
 
 
 # ------------------------------------------------ confirmation fails closed

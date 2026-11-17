@@ -301,15 +301,10 @@ def _reach_conversation(chat, sec_uid, report, *, open_conversation, pause, read
         report.reason = REASON_ROW_NOT_ON_SCREEN
         return None
 
-    # Reads (roster/panel/page-state, all plain evaluate()) work fine on a
-    # background tab, but a real send does not: a click requires the
-    # element to be visible in the foreground tab, and fails with "element
-    # is not visible" on a tab the operator merely switched away from in
-    # the same window -- confirmed live 2026-09-16. Raised unconditionally,
-    # once per send, before either branch below: a conversation that is
-    # already open still needs this if its tab is not the active one.
-    chat.bring_to_front()
-
+    # No bring_to_front here: reads work on a background tab, and every click
+    # that follows raises the tab itself, right before it (the row's click in
+    # open_conversation, the composer's in send_line, the file input's in
+    # send_image_line).
     if not row.get("is_active"):
         if not open_conversation(row["index"], sec_uid):
             logger.error(f"[Douyin4u] send to {sec_uid} aborted: could not open the right conversation")
@@ -395,10 +390,14 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
     if reason:
         return not_sent(reason)
 
-    # Raised per line, not once per reply: send_reply's own call happens
-    # before a reading pause of up to 6s and, between lines, gaps of up to
-    # 5s. The operator shares this browser, and a tab switched away during
-    # either one leaves the click below failing on an invisible element.
+    # Reads work on a background tab, but a click requires the element to be
+    # visible in the foreground tab and fails with "element is not visible" on
+    # one a person merely switched away from in the same window (confirmed
+    # live 2026-09-16) -- a conversation that is already open included. So the
+    # tab is raised for every line, right before its click, not once per
+    # reply: the reading pause of up to 6s and the gaps of up to 5s between
+    # lines come before it, and a tab switched away during either one leaves
+    # the click failing on an invisible element.
     chat.bring_to_front()
 
     # A caret already in the composer -- the line before left it there, Enter
