@@ -241,6 +241,24 @@ def test_a_return_that_is_redirected_elsewhere_counts_as_failed(client):
     assert client._should_return_to_chat(now + 60) is False
 
 
+@pytest.mark.xfail(strict=True, reason="G-16: the landing URL's query string goes into the page history")
+def test_a_return_that_lands_on_a_login_redirect_leaves_its_query_string_out_of_the_history(client):
+    """``page_events``, the log, ``douyin_get_diagnostics`` and ``page.detail`` (which the agent's model reads) must not
+    carry a ticket or a token in a redirect's query, as ``wrong_page``'s detail does not."""
+    landed = "https://www.douyin.com/passport/web/login?ticket=SECRET123&next=/chat#access_token=SECRET456"
+    client._page = FakePage(state=_state(), url=PROFILE_URL, goto_lands_on=landed)
+    heard = []
+    client.add_page_state_listener(lambda state, detail, at: heard.append(detail))
+    client._note_page_state("wrong_page")
+    now = client._wrong_page_since + _WRONG_PAGE_GRACE_SECONDS
+
+    client._return_to_chat_page(now)
+
+    assert any("https://www.douyin.com/passport/web/login" in (detail or "") for detail in heard)
+    assert not any("SECRET" in (detail or "") for detail in heard)
+    assert "SECRET" not in client._page_detail
+
+
 def test_leaving_the_chat_page_keeps_every_fans_mark(client):
     """A mark is a server-assigned sequence that a re-render does not change."""
     client._marks.advance("fan1", tracked(5))
