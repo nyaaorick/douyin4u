@@ -26,7 +26,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Sequence
 from douyin4u.service.clock import new_id, now_ms
 from douyin4u.outbound import alnum_only
 from douyin4u.service.notify import Signal
-from douyin4u.service.port import PageMessage, RosterRow
+from douyin4u.service.port import PageMessage, RepairTimes, RosterRow
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -269,6 +269,20 @@ class Store:
         with self._write() as db:
             db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('first_start_ms', ?)", (str(int(at_ms)),))
             self._first_start_ms = int(db.execute("SELECT value FROM meta WHERE key = 'first_start_ms'").fetchone()[0])
+
+    def repair_times(self) -> RepairTimes:
+        """The repair budgets the last run left (``RepairTimes()`` for an index that has none)."""
+        raw = self._scalar("SELECT value FROM meta WHERE key = 'repair_times'")
+        if raw is None:
+            return RepairTimes()
+        kept = json.loads(raw)
+        return RepairTimes(last_reload_ms=kept["last_reload_ms"], restart_ms=tuple(kept["restart_ms"]))
+
+    def set_repair_times(self, times: RepairTimes) -> None:
+        """Keep ``times`` in ``meta``, replacing what was kept: one value, so the two halves never disagree."""
+        kept = json.dumps({"last_reload_ms": times.last_reload_ms, "restart_ms": list(times.restart_ms)})
+        with self._write() as db:
+            db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('repair_times', ?)", (kept,))
 
     def positions(self) -> Dict[str, int]:
         return {r["conversation_id"]: r["position"]

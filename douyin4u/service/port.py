@@ -11,9 +11,9 @@ meets the service only through what is defined here, in two directions:
   for the page thread and return a ``SendHandle`` (``started``, ``cancel()``,
   ``done`` + ``outcome`` with each line's result and server id);
 * ``IngestSink`` is what the page thread calls on the service: roster rows and
-  new messages to store, the persisted positions and first-sight clock to read back,
-  each page-state change (the page history), and each line it just sent (the
-  origin ledger).
+  new messages to store, the persisted positions, first-sight clock and repair
+  times to read back, each page-state change (the page history), each repair
+  budget it spends, and each line it just sent (the origin ledger).
 
 Kept narrow on purpose -- each name here is a promise the library has to
 keep, and a name nobody needs is a promise nobody can check.
@@ -40,6 +40,16 @@ class SelectorHealth:
     status: str = "unknown"
     checked_at_ms: Optional[int] = None
     failing: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RepairTimes:
+    """What the page side has spent of its repair budgets, as the service keeps it across a restart (final review 7,
+    G-17): when the tab was last reloaded (one reload an hour) and when Chrome was last restarted, the restarts still
+    inside the window of the budget (5 in 600 s). Epoch milliseconds."""
+
+    last_reload_ms: Optional[int] = None
+    restart_ms: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -233,6 +243,14 @@ class IngestSink(Protocol):
         None before it, when nothing is new."""
 
     def positions(self) -> Mapping[str, int]: ...
+
+    def repair_times(self) -> RepairTimes:
+        """The repair budgets as the last run left them, read once at start: the page side's reload and Chrome
+        restarts do not begin again because the service did."""
+
+    def on_repair_times(self, times: RepairTimes) -> None:
+        """The page side spent a budget (a reload, or a restart of Chrome): keep ``times``, before it acts. A raise
+        is logged by the page side and changes nothing there."""
 
     def on_roster(self, rows: Sequence[RosterRow]) -> None: ...
 

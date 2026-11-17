@@ -266,7 +266,6 @@ def _unreadable(clock, page=None, **options):
     return dy, page, heard
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the hour's reload is kept in memory, so a restart resets it")
 def test_a_restart_within_the_hour_does_not_get_a_fresh_reload():
     """The service restarts (a crash loop, a container restart) ten minutes after the last reload and its host hands
     that time back: the stuck tab is not reloaded until an hour after it, and until then no reload is available."""
@@ -276,13 +275,12 @@ def test_a_restart_within_the_hour_does_not_get_a_fresh_reload():
     _tick_at(dy, clock, 60)
     assert page.reloads == [] and dy.status().reload_available is False
 
-    _tick_at(dy, clock, 2999)    # 3659 s after the last reload
+    _tick_at(dy, clock, 2939)    # 3599 s after the last reload
     assert page.reloads == []
     _tick_at(dy, clock, 1)       # an hour after it
     assert page.reloads == ["load"]
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: a reload is not reported to the host, so nothing keeps its time")
 def test_a_reload_tells_the_host_when_it_was_made_before_it_is_done():
     clock = Clock()
     page = ChangingPage(READY)
@@ -296,7 +294,6 @@ def test_a_reload_tells_the_host_when_it_was_made_before_it_is_done():
     assert page.reloads == ["load"]
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: no hook for the host to hear the budget from")
 def test_a_host_that_cannot_keep_the_time_does_not_stop_the_reload():
     clock = Clock()
 
@@ -309,7 +306,6 @@ def test_a_host_that_cannot_keep_the_time_does_not_stop_the_reload():
     assert page.reloads == ["load"] and dy.status().browser.reload_count == 1
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the hour's reload is kept in memory")
 def test_a_recorded_reload_time_ahead_of_the_clock_counts_as_now():
     """A clock set back must not hold the reload off for as long as it stays behind."""
     clock = Clock()

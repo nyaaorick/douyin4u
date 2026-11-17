@@ -96,7 +96,7 @@ from douyin4u.outbound import (
 )
 from douyin4u.page.chat_page import ChatPage
 from douyin4u.status import STATE_STARTING, SelectorHealth, Status
-from douyin4u.supervisor import BrowserSupervisor
+from douyin4u.supervisor import BrowserSupervisor, RepairTimesListener
 
 logger = logging.getLogger(__name__)
 
@@ -268,7 +268,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
                  sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
                  active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None,
                  selector_check_seconds: float = _DEFAULT_SELECTOR_CHECK_SECONDS,
-                 reload_uncovered_not_rendered: bool = False):
+                 reload_uncovered_not_rendered: bool = False,
+                 last_reload_ms: Optional[int] = None, restart_times_ms: Sequence[int] = (),
+                 on_repair_times: Optional[RepairTimesListener] = None):
         """``cdp_url`` is the debug browser's address, ``http://host:port``,
         always the caller's: there is no default (browser.py), and one that
         names no browser raises ValueError here.
@@ -310,6 +312,13 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         a reload there would be under the person logging in. A chat that
         something covers is never reloaded.
 
+        ``last_reload_ms`` and ``restart_times_ms`` are the times (epoch ms, the ``clock``'s) of the tab's last
+        reload and of the restarts of Chrome this client made, as a host that outlives it kept them: the repair
+        budgets (one reload an hour, 5 restarts in 600 s) start from them, so a host that restarts, a crash loop
+        included, does not hand a fresh budget to each new client. ``on_repair_times(last_reload_ms,
+        restart_times_ms)`` is called, on the page thread, each time one is spent, before the reload or the
+        restart it counts; it must be quick, and a raise is logged and changes nothing.
+
         When nothing answers at ``cdp_url`` and ``launch_browser`` is on, the
         client starts Chrome itself, as its child: ``browser_path`` is the
         executable, ``browser_flags`` its flag list (the image's flags file,
@@ -338,7 +347,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._tick_max_seconds = tick_max_seconds
         self._clock = clock or _wall_ms
         self._reload_uncovered_not_rendered = reload_uncovered_not_rendered
-        self._init_supervision()
+        self._init_supervision(last_reload_ms, restart_times_ms, on_repair_times)
         self._selector_check_seconds = selector_check_seconds
         self._selector_check_due = 0.0  # time.monotonic() of the next one
         self._selector_health = SelectorHealth()

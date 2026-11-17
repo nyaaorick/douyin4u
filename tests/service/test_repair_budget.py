@@ -85,7 +85,6 @@ def _stick(client, page, clock, seconds):
     client._tick()
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the hour's reload is kept in memory, so a restart resets it")
 def test_a_restart_within_the_hour_does_not_get_a_fresh_reload(tmp_path):
     clock = Clock()
     first, client, page = _serve(tmp_path, clock)
@@ -107,7 +106,6 @@ def test_a_restart_within_the_hour_does_not_get_a_fresh_reload(tmp_path):
         _stop(second)
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the hour's reload is kept in memory, so a restart resets it")
 def test_a_service_started_on_a_fresh_index_has_its_reload_of_the_hour(tmp_path):
     clock = Clock()
     service, client, page = _serve(tmp_path, clock)
@@ -119,7 +117,6 @@ def test_a_service_started_on_a_fresh_index_has_its_reload_of_the_hour(tmp_path)
         _stop(service)
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the index keeps no repair times")
 def test_a_repair_time_the_index_cannot_write_is_not_the_indexs_failure(tmp_path, monkeypatch):
     clock = Clock()
     service, client, page = _serve(tmp_path, clock)

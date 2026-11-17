@@ -57,7 +57,6 @@ def test_first_start_is_the_first_ready_read_stored_once_and_kept_across_restart
     assert again.first_start_ms() == 2000
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the index keeps no repair times")
 def test_the_times_of_the_last_reload_and_restarts_are_kept_across_restarts(db_path):
     """Final review 7, G-17: the hour's reload and the restart budget of 5 in 600 s must outlive the service."""
     from douyin4u.service.port import RepairTimes
@@ -74,7 +73,6 @@ def test_the_times_of_the_last_reload_and_restarts_are_kept_across_restarts(db_p
     assert again.repair_times() == RepairTimes()
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the index keeps no repair times")
 def test_the_repair_times_do_not_disturb_the_index_of_the_chat_page_they_are_kept_beside(db_path):
     from douyin4u.service.port import RepairTimes
 

@@ -81,6 +81,14 @@ class Sink:
     def positions(self):
         return self._service.store.positions()
 
+    def repair_times(self):
+        return self._service.store.repair_times()
+
+    def on_repair_times(self, times) -> None:
+        # Not through _write: a time that cannot be kept is not the index's "failed" (a roster or message write that
+        # cannot be made is), and only a later repair would clear it. The page side logs the raise.
+        self._service.store.set_repair_times(times)
+
     def on_roster(self, rows) -> None:
         self._write("on_roster", self._service.store.on_roster, rows)
 

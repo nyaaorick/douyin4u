@@ -13,6 +13,9 @@ reports means for a job.
   nothing, and the library offers the same messages again. Roster rows
   become ``RosterRow``, each ``DyMsg`` a ``PageMessage`` (image and
   ``gap_before`` included).
+* **The repair budgets.** The client spends them (one reload an hour, 5 Chrome restarts in 600 s) and has no store:
+  it is made with the times the index kept and reports each spend back (``on_repair_times``), so a restart of the
+  service does not begin them again.
 * **A send.** The service splits a reply into lines; the library is handed
   them joined, and refuses nothing it would split otherwise (``submit_text``
   checks that it splits them back the same). The library's handle tells
@@ -66,6 +69,7 @@ from douyin4u.service.port import (
     PageImage,
     PageMessage,
     PageStatus,
+    RepairTimes,
     RosterRow,
     SelectorHealth,
     SendOutcome,
@@ -223,7 +227,7 @@ class DouyinChannel:
 
     ``cdp_url`` and ``options`` are the client's (``chat_url``,
     ``browser_path``, ``browser_flags``, ``profile_dir``, ``active_hours``,
-    ...); ``first_start_ms`` and the sink come from the service at start.
+    ...); ``first_start_ms``, the repair times and the sink come from the service at start.
     ``client`` makes it: ``Douyin`` unless a test names a stand-in.
     """
 
@@ -242,7 +246,11 @@ class DouyinChannel:
     # -------------------------------------------------------- lifecycle
     def start(self, sink: IngestSink) -> None:
         self._sink = sink
+        spent = sink.repair_times()
         client = self._make(self._cdp_url, sink=LibrarySink(sink), first_start_ms=sink.first_start_ms(),
+                            last_reload_ms=spent.last_reload_ms, restart_times_ms=spent.restart_ms,
+                            on_repair_times=lambda reload, restarts: sink.on_repair_times(
+                                RepairTimes(last_reload_ms=reload, restart_ms=tuple(restarts))),
                             **self._options)
         client.add_sent_listener(self._on_sent)
         client.add_page_state_listener(sink.on_page_state)

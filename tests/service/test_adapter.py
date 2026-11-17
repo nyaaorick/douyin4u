@@ -41,7 +41,7 @@ from douyin4u.service.app import Service, ToolCtx  # noqa: E402
 from douyin4u.service.clock import now_ms  # noqa: E402
 from douyin4u.service.jobs import normalize_text  # noqa: E402
 from douyin4u.service.port import (BrowserStatus, LineResult, PageImage, PageMessage, PageStatus,  # noqa: E402
-                                   RosterRow, SelectorHealth, SentLine)
+                                   RepairTimes, RosterRow, SelectorHealth, SentLine)
 from douyin4u.service.tools import SendTextInput, send_text  # noqa: E402
 from douyin4u.status import BrowserStatus as LibraryBrowser  # noqa: E402
 from douyin4u.status import SelectorHealth as LibraryHealth  # noqa: E402
@@ -56,8 +56,11 @@ class FakeDouyin:
 
     made = []
 
-    def __init__(self, cdp_url, *, sink, first_start_ms, **options):
+    def __init__(self, cdp_url, *, sink, first_start_ms, last_reload_ms, restart_times_ms, on_repair_times,
+                 **options):
         self.cdp_url, self.sink, self.first_start_ms, self.options = cdp_url, sink, first_start_ms, options
+        self.last_reload_ms, self.restart_times_ms, self.on_repair_times = (
+            last_reload_ms, restart_times_ms, on_repair_times)
         self.sent_listeners, self.state_listeners, self.handles = [], [], []
         self.start_answer, self.last_error, self.cleaned = True, "", []
         self.state = "ready"
@@ -98,9 +101,10 @@ class FakeDouyin:
 class RecordingIngest:
     """The service's IngestSink, in memory."""
 
-    def __init__(self, positions=None, fail=False):
+    def __init__(self, positions=None, fail=False, repair_times=RepairTimes()):
         self._positions = dict(positions or {})
         self.fail = fail
+        self._repair_times = repair_times
         self.calls = []
         self.position_reads = 0
 
@@ -110,6 +114,12 @@ class RecordingIngest:
     def positions(self):
         self.position_reads += 1
         return dict(self._positions)
+
+    def repair_times(self):
+        return self._repair_times
+
+    def on_repair_times(self, times):
+        self.calls.append(("repair", times))
 
     def on_roster(self, rows):
         self.calls.append(("roster", list(rows)))
@@ -291,26 +301,18 @@ def test_start_makes_the_client_with_the_services_first_start_and_its_own_option
     assert isinstance(client.sink, LibrarySink)
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the client is not seeded with the repair times the index kept")
 def test_start_seeds_the_client_with_the_repair_times_the_index_kept_and_reports_each_spend_back():
     """Final review 7, G-17: the hour's reload and the restart budget outlive the service; the adapter is the way."""
-    from douyin4u.service.port import RepairTimes
-
-    class Ingest(RecordingIngest):
-        def repair_times(self):
-            return RepairTimes(last_reload_ms=1_700_000_100_000, restart_ms=(1_700_000_200_000, 1_700_000_300_000))
-
-        def on_repair_times(self, times):
-            self.calls.append(("repair", times))
-
-    ingest = Ingest({FAN: 60})
+    kept = RepairTimes(last_reload_ms=1_700_000_100_000, restart_ms=(1_700_000_200_000, 1_700_000_300_000))
+    ingest = RecordingIngest({FAN: 60}, repair_times=kept)
     DouyinChannel(CDP, client=FakeDouyin, chat_url="http://127.0.0.1:8765/chat").start(ingest)
-    options = FakeDouyin.made[-1].options
+    client = FakeDouyin.made[-1]
 
-    assert options["last_reload_ms"] == 1_700_000_100_000
-    assert tuple(options["restart_times_ms"]) == (1_700_000_200_000, 1_700_000_300_000)
-    options["on_repair_times"](1_700_000_400_000, [1_700_000_200_000])
-    assert ("repair", RepairTimes(last_reload_ms=1_700_000_400_000, restart_ms=(1_700_000_200_000,))) in ingest.calls
+    assert client.last_reload_ms == 1_700_000_100_000
+    assert tuple(client.restart_times_ms) == (1_700_000_200_000, 1_700_000_300_000)
+    client.on_repair_times(1_700_000_400_000, (1_700_000_200_000,))
+    assert ingest.calls == [("repair", RepairTimes(last_reload_ms=1_700_000_400_000,
+                                                   restart_ms=(1_700_000_200_000,)))]
 
 
 def test_every_page_state_event_reaches_the_page_history(started):

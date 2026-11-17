@@ -28,6 +28,10 @@ stuck -- ``page_unreadable`` for 60 s -- is reloaded, at most once an hour
 (``_reload_if_stuck``); a logged-out or challenged page is never touched, and
 neither is ``chat_not_rendered``, which a logout or a challenge this page's
 markers miss can read as (``_reload_allowed``).
+Both budgets outlive this client: a host that restarts (a crash loop included) must not hand a fresh one to the
+next, so ``Douyin`` takes the time of the last reload and the times of the last restarts in at construction and
+reports them out, through ``on_repair_times``, each time one is spent, before the page is touched or Chrome is
+started again. The library keeps no store of its own (``_init_supervision``).
 Every action and its outcome reaches the page-state listeners as the state
 ``starting`` (the contract's state while the service repairs) with what was
 done in ``detail``; a repair that worked is followed by the tab's own state.
@@ -37,7 +41,7 @@ import dataclasses
 import logging
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 from douyin4u.browser import CHAT_URL, ChromeProcess, debug_port_answers, on_douyin_site
@@ -83,6 +87,11 @@ _PORT_SILENT_MS = 10_000
 STUCK_STATES = ("chat_not_rendered", "page_unreadable")
 RELOAD_AFTER_STUCK_MS = 60_000
 RELOAD_INTERVAL_MS = 3_600_000
+
+
+# (the time of the last reload or None, the times of the restarts still in RESTART_WINDOW_MS): what a host keeps so
+# that a restart of its own does not reset the budgets.
+RepairTimesListener = Callable[[Optional[int], Tuple[int, ...]], None]
 
 
 def _sync_playwright():
@@ -136,9 +145,16 @@ class Supervision:
 class BrowserSupervisor:
     """The page thread's hold on the browser, mixed into ``Douyin``. See the module docstring."""
 
-    def _init_supervision(self) -> None:
-        """The supervisor's own fields; called by ``Douyin.__init__``."""
-        self._supervision = Supervision()
+    def _init_supervision(self, last_reload_ms: Optional[int] = None, restart_times_ms: Sequence[int] = (),
+                          on_repair_times: Optional[RepairTimesListener] = None) -> None:
+        """The supervisor's own fields; called by ``Douyin.__init__``, which has set ``_clock``.
+
+        The budgets start from what the host kept (see the module docstring). A time ahead of the clock, which was
+        set back since, counts as now: the budget is then spent for the hour or the window from now, not for as
+        long as the clock stays behind."""
+        now = self._clock()
+        self._supervision = Supervision(last_reload_ms=None if last_reload_ms is None else min(last_reload_ms, now))
+        self._on_repair_times = on_repair_times
         # Repair steps taken since the last pass that held, and when the
         # next may run (the client's clock).
         self._repair_steps = 0
@@ -147,7 +163,7 @@ class BrowserSupervisor:
         # When this client restarted its Chrome, within RESTART_WINDOW_MS;
         # since when that Chrome's debug port has been silent; and whether
         # the next attach is to a Chrome that is still opening its first tab.
-        self._restarts = []
+        self._restarts = sorted(min(at, now) for at in restart_times_ms)
         self._port_silent_since = None
         self._just_restarted = False
         # Since when the tab has been stuck (STUCK_STATES), by the client's clock.
@@ -272,6 +288,17 @@ class BrowserSupervisor:
     @staticmethod
     def _reload_unspent(published: Supervision, now: int) -> bool:
         return published.last_reload_ms is None or now - published.last_reload_ms >= RELOAD_INTERVAL_MS
+
+    def _report_repair_times(self) -> None:
+        """Tell the host the budgets as they now stand. Called before the reload or the restart it counts: a crash in
+        the middle of one must not leave it free. A host that cannot keep them is logged and does not stop the
+        repair: the budget still holds in this process, and the page is stuck or Chrome dead now."""
+        if self._on_repair_times is None:
+            return
+        try:
+            self._on_repair_times(self._supervision.last_reload_ms, tuple(self._restarts))
+        except Exception as e:
+            logger.error(f"[Douyin4u] the host could not keep the repair times: {e}")
 
     def _launch_chrome(self) -> str:
         """Start Chrome as this client's child and wait for its debug port:
@@ -407,6 +434,7 @@ class BrowserSupervisor:
                           "the one reload of this hour")
         self._stuck_since_ms = None
         self._publish(last_reload_ms=now)
+        self._report_repair_times()
         self._publish_browser(reload_count=self._supervision.browser.reload_count + 1)
         try:
             self._chat.reload(_NAVIGATE_TIMEOUT_MS)
@@ -489,6 +517,7 @@ class BrowserSupervisor:
         chrome.stop()  # a wedged one does not go on SIGTERM; stop() kills it after the grace
         self._teardown()  # the connection was to the browser that died
         self._restarts.append(now)
+        self._report_repair_times()
         self._publish_browser(restart_count=self._supervision.browser.restart_count + 1)
         refused = chrome.start()
         if refused:

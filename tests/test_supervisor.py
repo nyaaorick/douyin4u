@@ -671,7 +671,6 @@ def test_restarts_older_than_600_s_no_longer_count(managed, chromes):
 
 
 # ---------------------- the restart budget survives a restart of the service (G-17, final review 7)
-@pytest.mark.xfail(strict=True, reason="G-17: the restarts of the window are kept in memory")
 def test_restarts_made_before_the_service_restarted_still_count(monkeypatch, tmp_path, exe, chromes):
     """A crash loop that takes the service down with it must not get five more restarts every time it comes back:
     the host hands over the times of the last restarts, and with five of them inside 600 s Chrome is left dead."""
@@ -687,7 +686,6 @@ def test_restarts_made_before_the_service_restarted_still_count(monkeypatch, tmp
     assert "restarted 5 times in the last 600 s" in dy.last_error
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the restarts of the window are kept in memory")
 def test_restarts_that_are_older_than_the_window_when_the_service_comes_back_do_not_count(monkeypatch, tmp_path, exe,
                                                                                          chromes):
     clock = Clock()
@@ -700,7 +698,6 @@ def test_restarts_that_are_older_than_the_window_when_the_service_comes_back_do_
     assert len(chromes.procs) == 2 and dy.is_running is True
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: a restart is not reported to the host, so nothing keeps its time")
 def test_each_restart_tells_the_host_the_restarts_of_the_window_before_chrome_is_started_again(monkeypatch, tmp_path,
                                                                                                 exe, chromes):
     clock = Clock()
@@ -720,7 +717,6 @@ def test_each_restart_tells_the_host_the_restarts_of_the_window_before_chrome_is
     assert told == [(None, (first,), 1), (None, (first, second), 2)]
 
 
-@pytest.mark.xfail(strict=True, reason="G-17: the restarts of the window are kept in memory")
 def test_restart_times_ahead_of_the_clock_count_as_now(monkeypatch, tmp_path, exe, chromes):
     """A clock set back: five restarts 'in the future' hold the budget spent for 600 s from now, not for as long as the
     clock stays behind them."""
