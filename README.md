@@ -36,10 +36,14 @@ is still ahead (`spec/ROADMAP.md`, row 10, says what is left).
 | `douyin_get_diagnostics` | Runtime health, the page-state history, the browser and the selector check |
 
 Every result is an envelope `{ok, data, error, meta}`. Beside `/mcp` the
-service has a few HTTP routes: `/healthz` and `/readyz` (no token), an upload
-route for the images `douyin_send_media` sends (`POST
-/v1/accounts/default/uploads`, the file as the body and its name in
-`X-Heron-Filename`), and the downloads a media or screenshot result points at.
+service has a few HTTP routes: `/healthz` and `/readyz` (no token), the
+downloads a media or screenshot result points at, and an upload route for the
+images `douyin_send_media` sends, with the file as the body and its name in
+`X-Heron-Filename`:
+
+```
+POST /v1/accounts/default/uploads
+```
 
 ## Running it
 
@@ -218,20 +222,25 @@ skip otherwise:
   page scripts, the real key presses and the whole service against the fake
   chat page in a headless Chromium. Nothing is downloaded, and no real Douyin
   page is opened.
-- **Container.** `DOUYIN4U_TEST_IMAGE=douyin4u:dev .venv/bin/python -m pytest
-  tests/container` runs the built image: what a page can read of the browser,
-  the ports, the secrets, and the service against the fake page from `docker
-  compose up`. If your Docker VM shares only your home folder, set
+- **Container.** `DOUYIN4U_TEST_IMAGE` names an image built by
+  `docker/build.sh`, and the tests then run it: what a page can read of the
+  browser, the ports, the secrets, and the service against the fake page from
+  a clean start. If your Docker VM shares only your home folder, set
   `DOUYIN4U_TEST_TMPDIR` to a directory under it. The tests of what the
   Compose files render need only the Compose CLI.
+
+  ```bash
+  docker/build.sh
+  DOUYIN4U_TEST_IMAGE=douyin4u:dev .venv/bin/python -m pytest tests/container -v
+  ```
 
 On a development Mac, build and run the image on a Docker VM of its own, never
 on one that hosts other live services: a build writes many layers and much
 cache to the VM's disk, and a full disk breaks whatever else writes there. On
 Apple Silicon, run the amd64 image under Rosetta: under QEMU emulation amd64
-Chrome aborted when it was tried (2026-11-16). `docker/build.sh --platform
-linux/arm64` builds a native image for development only, whose fingerprint is
-not production's.
+Chrome aborted when it was tried (2026-11-16). With `--platform linux/arm64`,
+`docker/build.sh` builds a native image for development only, whose
+fingerprint is not production's.
 
 `tools/smoke_test.py` is a read-only diagnostic for a live page: it attaches
 to a browser you name (`--cdp-url`, never a default) and prints what the
