@@ -29,7 +29,7 @@ from conftest import TOKEN, http_client, running  # noqa: E402
 from douyin4u.service.app import Service, ToolCtx, create_app  # noqa: E402
 from douyin4u.service.clock import now_ms  # noqa: E402
 from douyin4u.service.errors import ServiceError  # noqa: E402
-from douyin4u.service.port import PageImage, PageMessage, RosterRow  # noqa: E402
+from douyin4u.service.port import PageImage, PageMessage, RosterRow, SentLine  # noqa: E402
 from douyin4u.service.tools import SendMediaInput, send_media  # noqa: E402
 from fake_channel import lines_outcome  # noqa: E402
 
@@ -233,3 +233,109 @@ def test_an_upload_whose_file_is_gone_is_media_expired(service):
     with pytest.raises(ServiceError) as err:
         asyncio.run(service.media.get(media_id, "original"))
     assert err.value.code == "MEDIA_EXPIRED"
+
+
+# --------------------------------------- the image's own message (review 7, G-06)
+class Clock:
+    """The service's clock, movable by a test."""
+
+    def __init__(self):
+        self.offset = 0
+
+    def __call__(self):
+        return now_ms() + self.offset
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def timed(settings, channel, clock):
+    """A started service on a clock the test moves; the clock is already 10 s on, so a message stamped a few seconds
+    before a click still counts as made while this process recorded every line it sent (origin ``other_device``,
+    not ``unknown``)."""
+    svc = Service(settings, channel, clock=clock)
+    svc.store.on_roster([RosterRow(FAN, "Fan One")])
+    svc.start()
+    clock.offset = 10_000
+    yield svc
+    svc.stop()
+    svc.store.close()
+
+
+def own_image(server_id, seq, at):
+    return PageMessage(server_id=server_id, seq=seq, is_self=True, type="image", raw_type=27,
+                       image=PageImage(skey="00" * 32, urls={}), created_at_ms=at)
+
+
+def origins(service):
+    return [m["origin"] for m in service.store.messages_after(0, limit=10)]
+
+
+@pytest.mark.xfail(strict=True, reason="G-06: an image's line matches only a message stamped within 5 s of the click")
+@pytest.mark.parametrize("after_ms", [30_000, 119_000], ids=["30s", "119s"])
+def test_an_image_stamped_long_after_its_click_is_still_the_apis(timed, clock, after_ms):
+    """Douyin may stamp an upload when it completes. The confirmation gives up at 2.7 s and is not lengthened (only
+    the page thread reads the page): the message is matched when it comes, up to 120 s after the click."""
+    clicked = clock()
+    timed.sink.on_line_sent(SentLine(FAN, 0, "", image=True))
+    timed.sink.on_messages(FAN, [own_image("img-1", 1, clicked + after_ms)], position=1)
+    assert origins(timed) == ["api"]
+
+
+@pytest.mark.parametrize("offset_ms, origin", [(-4_000, "api"), (0, "api"), (-6_000, "other_device"),
+                                               (121_000, "other_device")],
+                         ids=["4s_before", "at_the_click", "6s_before", "121s_after"])
+def test_an_image_message_outside_5_s_before_to_120_s_after_the_click_is_not_the_apis(timed, clock, offset_ms, origin):
+    """The creator's own image typed on the phone to the same fan, long after, is theirs: the accepted cost is the
+    creator's own image within the 120 s while the service's upload fails (it then reads ``api``)."""
+    clicked = clock()
+    timed.sink.on_line_sent(SentLine(FAN, 0, "", image=True))
+    timed.sink.on_messages(FAN, [own_image("img-1", 1, clicked + offset_ms)], position=1)
+    assert origins(timed) == [origin]
+
+
+@pytest.mark.parametrize("text_at, origin", [(4_000, "api"), (30_000, "other_device")], ids=["4s", "30s"])
+def test_a_text_line_keeps_its_5_s_either_side(timed, clock, text_at, origin):
+    clicked = clock()
+    timed.sink.on_line_sent(SentLine(FAN, 0, "收到"))
+    message = PageMessage(server_id="txt-1", seq=1, is_self=True, type="text", text="收到",
+                          created_at_ms=clicked + text_at)
+    timed.sink.on_messages(FAN, [message], position=1)
+    assert origins(timed) == [origin]
+
+
+@pytest.mark.xfail(strict=True, reason="G-06: an image's line matches only a message stamped within 5 s of the click")
+def test_two_images_sent_ten_seconds_apart_claim_their_messages_in_order(timed, clock):
+    first = clock()
+    timed.sink.on_line_sent(SentLine(FAN, 0, "", image=True))
+    clock.offset += 10_000
+    timed.sink.on_line_sent(SentLine(FAN, 0, "", image=True))
+    timed.sink.on_messages(FAN, [own_image("img-1", 1, first + 30_000), own_image("img-2", 2, first + 40_000)],
+                           position=2)
+    rows = {r["server_id"]: r for r in timed.store._rows("SELECT * FROM messages")}
+    lines = timed.store._rows("SELECT * FROM sent_lines ORDER BY id")
+    assert [line["matched_message_id"] for line in lines] == [rows["img-1"]["message_id"], rows["img-2"]["message_id"]]
+
+
+@pytest.mark.xfail(strict=True, reason="G-06: an image's line matches only a message stamped within 5 s of the click")
+def test_an_image_job_left_unknown_is_confirmed_when_its_message_arrives_late(timed, channel, clock):
+    """No bubble inside the 2.7 s: the job is ``unknown``, and its reconciliation runs out ``inconclusive``. The
+    message that comes later still settles it, as any own message of an ``unknown`` job does."""
+    channel.on_submit = lambda h: channel.play(h, lines_outcome(1, ("unconfirmed",)))
+    job = send(timed, uploaded(timed))["job"]
+    wait_for(timed, job["job_id"], "unknown")
+    for _ in range(timed.settings.reconcile_max_attempts):
+        timed.jobs._reconcile(job["job_id"], count=True)
+    assert timed.store.job(job["job_id"])["reconciliation"]["status"] == "inconclusive"
+    clicked = timed.store.sent_lines_of(job["job_id"])[0]["at_ms"]
+
+    timed.sink.on_messages(FAN, [own_image("img-late", 1, clicked + 30_000)], position=1)
+
+    done = timed.store.job(job["job_id"])
+    (row,) = timed.store.messages_after(0, limit=5)
+    assert (row["origin"], row["job_id"]) == ("api", job["job_id"])
+    assert done["state"] == "locally_confirmed" and done["reconciliation"]["status"] == "confirmed"
+    assert done["result"]["confirmation"]["message_id"] == row["message_id"]
