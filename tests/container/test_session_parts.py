@@ -79,7 +79,6 @@ await_runs() { local i; for i in $(seq $(($2 * 20))); do [ "$(grep -c '^run' "$L
 
 
 @needs_bash
-@pytest.mark.xfail(strict=True, reason="G-17: session.sh has no keep_alive: a crashed x11vnc or websockify ends the container")
 def test_a_part_that_exits_is_started_again_with_a_pause_that_doubles_to_a_cap_and_starts_over_once_it_has_run(tmp_path):
     settings = "keep_pause_s=1; keep_pause_max_s=2; keep_stable_s=2"
     drive = WAIT_RUNS + '''await_runs 4 14 || true
@@ -94,7 +93,6 @@ kill -TERM "$wrapper"; wait "$wrapper" || true
 
 
 @needs_bash
-@pytest.mark.xfail(strict=True, reason="G-17: session.sh has no keep_alive: a crashed x11vnc or websockify ends the container")
 def test_a_pause_never_grows_past_its_cap(tmp_path):
     settings = "keep_pause_s=1; keep_pause_max_s=1; keep_stable_s=100"
     drive = WAIT_RUNS + 'await_runs 3 8 || true\nkill -TERM "$wrapper"; wait "$wrapper" || true\n'
@@ -106,7 +104,6 @@ def test_a_pause_never_grows_past_its_cap(tmp_path):
 
 
 @needs_bash
-@pytest.mark.xfail(strict=True, reason="G-17: session.sh has no keep_alive: a crashed x11vnc or websockify ends the container")
 def test_a_term_stops_the_part_and_the_loop_at_once(tmp_path):
     settings = "keep_pause_s=1; keep_pause_max_s=2; keep_stable_s=100"
     drive = WAIT_RUNS + 'await_runs 1 5\nkill -TERM "$wrapper"; wait "$wrapper" || true\nsleep 0.3\n'
@@ -118,7 +115,6 @@ def test_a_term_stops_the_part_and_the_loop_at_once(tmp_path):
 
 
 @needs_bash
-@pytest.mark.xfail(strict=True, reason="G-17: session.sh has no keep_alive: a crashed x11vnc or websockify ends the container")
 def test_a_term_in_the_middle_of_a_pause_does_not_wait_the_pause_out(tmp_path):
     settings = "keep_pause_s=10; keep_pause_max_s=10; keep_stable_s=100"
     drive = WAIT_RUNS + 'await_runs 1 5\nsleep 0.5\nkill -TERM "$wrapper"; wait "$wrapper" || true\n'
@@ -205,7 +201,6 @@ def idle_stack():
 
 
 @requires_image
-@pytest.mark.xfail(strict=True, reason="G-17: session.sh has no keep_alive: a crashed x11vnc or websockify ends the container")
 def test_a_crashed_x11vnc_or_websockify_is_started_again_in_place_and_nothing_else_is_touched(idle_stack):
     stack = idle_stack
     pytest.importorskip("cryptography")

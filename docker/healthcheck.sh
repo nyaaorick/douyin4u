@@ -1,7 +1,8 @@
 #!/bin/sh
 # Healthy while the X display's socket exists, with noVNC on its page answers on its port, and the MCP service
 # answers /healthz (liveness only: no token, no Chrome; the page's own state is douyin_account_status's). The session
-# exits (and the container with it) when any part of the stack dies; this catches one that hangs.
+# exits (and the container with it) when Xvfb, openbox, pulseaudio or the service dies, and starts x11vnc and websockify
+# again in place when they do; this catches one that hangs.
 # DOUYIN4U_HEALTH_SERVICE=off is for a container whose command replaces the service (tests/container's idle stack).
 set -eu
 display=${DISPLAY:-:99}

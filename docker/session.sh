@@ -1,7 +1,10 @@
 #!/bin/bash
-# douyin4u session, uid 1000: the display stack, then the command (CMD: the service) as a child. When any of them
-# exits the rest are stopped and the container exits, so `restart: unless-stopped` brings the whole stack back
-# together; a browser on a dead display, or a display nobody can reach, is not left running.
+# douyin4u session, uid 1000: the display stack, then the command (CMD: the service) as a child. When Xvfb, openbox,
+# pulseaudio or the service exits the rest are stopped and the container exits, so `restart: unless-stopped` brings
+# the whole stack back together; a browser on a dead display, or a display nobody can reach, is not left running.
+# x11vnc and websockify only carry the display to a person at noVNC and never touch the page: one that exits is
+# started again in place (keep_alive) and nothing else is stopped. Taking the container down for it restarted Chrome
+# and loaded the chat page again, at Docker's restart backoff, for as long as the crash repeated (review 7, G-17).
 #
 #   Xvfb        screen 0 at $DOUYIN4U_SCREEN (1920x1080x24), no TCP listener
 #   openbox     window manager; its bottom margin makes the work area 40 px shorter than the screen
@@ -65,6 +68,35 @@ stop_all() {
 }
 trap 'log "stopping"; stop_all; exit 0' TERM INT
 
+# keep_alive NAME COMMAND...: run COMMAND, and again each time it exits. A part that dies again within keep_stable_s of
+# its start waits twice as long as the time before (keep_pause_s, doubling to keep_pause_max_s); one that ran for
+# longer starts the pauses over. It is the one process the session tracks for the part, so the TERM of stop_all ends
+# the loop and the command with it, in the middle of a pause too (the pause is waited on, not slept through).
+keep_pause_s=1
+keep_pause_max_s=30
+keep_stable_s=30
+keep_alive() {
+  local name=$1 pause=$keep_pause_s began lived status job=
+  shift
+  trap '[ -z "$job" ] || kill -TERM "$job" 2>/dev/null || true; exit 0' TERM INT
+  while :; do
+    began=$SECONDS
+    "$@" &
+    job=$!
+    status=0
+    wait "$job" || status=$?
+    lived=$((SECONDS - began))
+    if [ "$lived" -ge "$keep_stable_s" ]; then pause=$keep_pause_s; fi
+    log "$name exited with status $status after ${lived}s; starting it again in ${pause}s, nothing else is stopped"
+    sleep "$pause" &
+    job=$!
+    wait "$job" || true
+    pause=$((pause * 2))
+    if [ "$pause" -gt "$keep_pause_max_s" ]; then pause=$keep_pause_max_s; fi
+  done
+}
+start_kept() { local name=$1; shift; start "$name" keep_alive "$name" "$@"; }
+
 # Wait up to 10 s for a socket to appear, or stop everything: a later part must not start against a missing one.
 await_socket() {
   local path=$1 what=$2
@@ -87,8 +119,18 @@ await_socket "${XDG_RUNTIME_DIR:?}/pulse/native" pulseaudio
 
 if [ "${DOUYIN4U_VNC:-on}" = "on" ]; then
   # -localhost: the raw VNC port is reachable from inside the container only; websockify is the way in.
-  start x11vnc x11vnc -display "$display" -localhost -rfbport "$vnc_port" -forever -shared -xkb -quiet \
-    -passwdfile rm:/run/douyin4u/vnc-password
+  # x11vnc deletes its password file once it has read it (rm:), so a start again needs the file again: the password is
+  # read here, before the first start, and held by the one subshell that keeps x11vnc alive (this shell lets go of it
+  # at once), which writes the file back, private to this uid, for each start. It is in no environment and no argument.
+  vnc_password_file=/run/douyin4u/vnc-password
+  vnc_password=$(head -n 1 "$vnc_password_file")
+  run_x11vnc() {
+    (umask 077; printf '%s\n' "$vnc_password" > "$vnc_password_file")
+    exec x11vnc -display "$display" -localhost -rfbport "$vnc_port" -forever -shared -xkb -quiet \
+      -passwdfile "rm:$vnc_password_file"
+  }
+  start_kept x11vnc run_x11vnc
+  unset vnc_password
   # 0.0.0.0 inside the container's own network namespace: Docker forwards the published port to the container's
   # interface, not to its loopback. Compose publishes it on the host's 127.0.0.1 only (an SSH tunnel's end).
   # What that leaves open (review 7, G-19): every other container on the Compose network reaches this port too
@@ -96,7 +138,7 @@ if [ "${DOUYIN4U_VNC:-on}" = "on" ]; then
   # tell a published-port forward from a peer, and there is no firewall here to tell them apart (no NET_ADMIN).
   # What stands between them and the browser is the VNC password (8 characters, entrypoint.sh). So a route set on
   # the Cloudflare side must point at port 8080 and nothing else (compose.tunnel.yaml).
-  start websockify websockify --web /usr/share/novnc "0.0.0.0:$novnc_port" "127.0.0.1:$vnc_port"
+  start_kept websockify websockify --web /usr/share/novnc "0.0.0.0:$novnc_port" "127.0.0.1:$vnc_port"
 else
   log "noVNC is off (DOUYIN4U_VNC=off): nobody can see or touch this display"
 fi

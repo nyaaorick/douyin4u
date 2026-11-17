@@ -19,7 +19,6 @@ The fingerprint itself is read by tools/fingerprint.py inside the container:
 Chrome launched with the image's flags, read on a secure blank page.
 """
 
-import importlib.util
 import json
 import subprocess
 import urllib.request
@@ -28,16 +27,9 @@ from pathlib import Path
 
 import pytest
 
-from container_support import IMAGE, ROOT, lock, requires_image, running_stack
+from container_support import IMAGE, ROOT, load_fingerprint_module, lock, requires_image, running_stack
 
 pytestmark = requires_image
-
-
-def _load_fingerprint_module():
-    spec = importlib.util.spec_from_file_location("douyin4u_fingerprint_tool", ROOT / "tools" / "fingerprint.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.fixture(scope="module")
@@ -153,7 +145,7 @@ def test_novnc_answers_on_host_loopback_and_requires_the_password(stack):
         assert resp.status == 200
         assert b"noVNC" in resp.read()
     # Through websockify to x11vnc: the RFB greeting, then the security types offered.
-    ws = _load_fingerprint_module().WebSocket.connect(
+    ws = load_fingerprint_module().WebSocket.connect(
         f"ws://127.0.0.1:{stack.novnc_port}/websockify", timeout=10, protocols=("binary",))
     try:
         greeting = ws.recv()
