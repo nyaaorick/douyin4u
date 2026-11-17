@@ -321,3 +321,16 @@ def test_sigterm_stops_chrome_and_exits_within_composes_grace(env, tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(5)
+
+
+@pytest.mark.xfail(strict=True, reason="red: main() returns with the index's SQLite connection still open")
+def test_main_closes_the_index_once_serving_ends(env, monkeypatch):
+    """When serving ends (uvicorn returns after SIGTERM and the lifespan's stop), the process closes the
+    one connection the index holds, so SQLite checkpoints its WAL rather than leaving it to the next start's
+    replay. A Service is not closed by its own stop(), which tests run more than once on one Service."""
+    import sqlite3
+
+    code, served = _run(env, monkeypatch)
+    assert code == 0 and served.service is not None
+    with pytest.raises(sqlite3.ProgrammingError):
+        served.service.store._conn.execute("SELECT 1")
