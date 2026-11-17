@@ -19,7 +19,7 @@ Clauses proven here:
 - a douyin_send_text job reaches locally_confirmed, and the line's own
   message comes back with origin "api";
 - douyin_fetch_media decrypts an encrypted image the fake page serves
-  (skipped until the fake page serves one: tests/fake_douyin/fake_image.py);
+  (tests/fake_douyin/fake_image.py is its picture, server.py serves it);
 - a douyin_send_media job walks the send-file dialog to locally_confirmed.
 
 They skip unless DOUYIN4U_TEST_CHROME names a browser binary.
@@ -40,6 +40,7 @@ import pytest
 pytest.importorskip("mcp")
 
 from conftest import TOKEN, envelope_of, http_client, mcp_client  # noqa: E402
+from fake_douyin import fake_image  # noqa: E402
 from douyin4u.service.adapter import DouyinChannel  # noqa: E402
 from douyin4u.service.app import Service, create_app  # noqa: E402
 from douyin4u.service.config import Settings  # noqa: E402
@@ -307,20 +308,16 @@ def test_a_send_text_job_is_locally_confirmed_and_its_message_reads_api(agent):
 
 
 def test_fetch_media_decrypts_an_encrypted_image_from_the_fake_page(agent):
-    try:
-        from fake_douyin import fake_image
-    except ImportError:
-        pytest.skip("the fake page serves no encrypted image yet: tests/fake_douyin has no fake_image.py "
-                    "(owned by the container work; ROADMAP row 10's image clause waits for it)")
     agent, page = agent
     agent.ready_with(FAN)
     plain = fake_image.png()
     cursor = agent.latest_cursor()
 
-    # The image URLs name the fake page's own origin, which a fake-page service
-    # fetches from; the key is the page's default, the one it encrypts under.
-    page.evaluate("(a) => { window.__fake.config.imageBase = location.origin;"
-                  " window.__fake.receive(a.fan, {type: 27, dataSize: a.size}); }", {"fan": FAN, "size": len(plain)})
+    # The image's URLs name the fake page's own origin, which a fake-page
+    # service fetches from; its key is the page's default, the one the served
+    # ciphertext opens with.
+    page.evaluate("(a) => window.__fake.receive(a.fan, {type: 27, dataSize: a.size})",
+                  {"fan": FAN, "size": len(plain)})
     seen = agent.next_messages(cursor, until=lambda seen: any(m["type"] == "image" for m in seen))
 
     (attachment,) = [m for m in seen if m["type"] == "image"][0]["attachments"]

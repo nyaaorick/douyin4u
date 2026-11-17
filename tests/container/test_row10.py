@@ -33,6 +33,7 @@ import zlib
 import pytest
 
 from container_support import ROOT, requires_image, running_stack
+from fake_douyin import fake_image
 
 pytestmark = requires_image
 pytest.importorskip("mcp")
@@ -252,19 +253,14 @@ def test_a_send_text_job_reaches_locally_confirmed_against_the_same_fake_page(ag
 
 
 def test_an_encrypted_image_on_the_fake_page_comes_out_of_fetch_media_decrypted(agent, fake):
-    try:
-        from fake_douyin import fake_image
-    except ImportError:
-        pytest.fail("the fake page cannot serve an encrypted image yet: tests/fake_douyin has no fake_image.py, no "
-                    "`__fake.config.imageBase` and no /large/<id> route. ROADMAP row 10 says it does; see the report "
-                    "of the build that wrote this test for the patch")
     plain = fake_image.png()
     before = agent.settled_cursor()
 
-    # The image URLs name the fake page's own origin, which the service fetches from in fake-page mode and nowhere
-    # but Douyin's CDN otherwise; the key is the page's default, the one the served bytes are encrypted under.
-    fake.evaluate("(size) => { window.__fake.config.imageBase = location.origin;"
-                  " window.__fake.receive('%s', {type: 27, dataSize: size}); return true; }" % FAN, len(plain))
+    # The image's URLs name the fake page's own origin (http://fakepage:8765), which the service fetches from in
+    # fake-page mode and nowhere but Douyin's CDN otherwise; the key is the page's default, the one the served
+    # ciphertext (tests/fake_douyin/image.enc, from the sidecar) opens with.
+    fake.evaluate("(size) => { window.__fake.receive('%s', {type: 27, dataSize: size}); return true; }" % FAN,
+                  len(plain))
     got = agent.data("douyin_list_messages", cursor=before, wait_ms=20000)
 
     (image_message,) = got["messages"]
