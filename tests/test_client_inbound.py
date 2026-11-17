@@ -424,7 +424,6 @@ def test_a_message_whose_ids_cannot_be_read_is_skipped_and_warned_about_once(cli
     assert len([r for r in caplog.records if "could not read message ids" in r.getMessage()]) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="G-09: a bubble that never gets ids holds back every message after it")
 def test_a_failed_bubble_does_not_hold_back_the_fans_messages_after_it(client, caplog):
     """A send the page marked 发送失败 leaves an own bubble with no ids, for as long as it stays on the panel. The
     fan's next messages are on the panel with theirs, and are handed out: 50 reads used to deliver nothing."""

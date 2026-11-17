@@ -6,7 +6,7 @@ A mixin rather than free functions because every step reads the live page
 through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
-``_reopen_after``, ``_ids_unreadable_warned``, ``_gap_reads``, ``_unflagged``,
+``_reopen_after``, ``_ids_unreadable_warned``, ``_failed_bubbles``, ``_gap_reads``, ``_unflagged``,
 ``_behind_since``, ``_voice_waits``, ``_send_target`` -- and on the client's
 ``_open_conversation``, ``_note_roster`` and ``_guard``.
 
@@ -310,6 +310,7 @@ class InboundScanMixin:
                 self._warn_ids_unreadable(sec_uid)
             return False
 
+        self._note_failed_bubbles(sec_uid, read.failed_own)
         row = next((r for r in roster if r.get("sec_uid") == sec_uid), None) or {}
         if not self._offer_flips(sec_uid, row, read.messages):
             return False
@@ -547,6 +548,17 @@ class InboundScanMixin:
                     "older one sent since the first start is not on screen and is not handed out"
                 )
         return position
+
+    def _note_failed_bubbles(self, sec_uid: str, failed: int):
+        """Say, when it grows, how many of the account's own bubbles on
+        *sec_uid*'s panel Douyin marked 发送失败: they are skipped (ingest.py),
+        and nobody else would know a reply did not go out."""
+        if failed <= self._failed_bubbles.get(sec_uid, 0):
+            return
+        self._failed_bubbles[sec_uid] = failed
+        logger.warning(f"[Douyin4u] {failed} of the account's own bubbles in {sec_uid}'s open conversation are "
+                       "marked 发送失败: they have no ids, so they are skipped, and the messages after them are "
+                       "read as usual")
 
     def _warn_ids_unreadable(self, sec_uid: str):
         if sec_uid in self._ids_unreadable_warned:

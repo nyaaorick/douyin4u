@@ -97,7 +97,6 @@ def _failed_bubble():
     return dict(_row(0, is_me=True), server_id="", seq="", created_at_ms=None, marker="failed")
 
 
-@pytest.mark.xfail(strict=True, reason="G-09: a bubble that never gets ids holds back every message after it")
 def test_an_own_bubble_marked_failed_is_skipped_and_counted_not_waited_for():
     """It will never have ids, so stopping at it would hold back every message after it for as long as it stays on
     the panel (review 7, G-09)."""

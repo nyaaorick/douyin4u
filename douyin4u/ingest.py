@@ -35,7 +35,9 @@ JS_READ_PANEL). So the rules here are:
 - The mark is kept across a restart (marks.py), so a restart resumes where
   it stopped instead of re-baselining.
 - A just-sent bubble has no ids yet; the read stops before it rather than
-  letting the mark jump past it.
+  letting the mark jump past it. One Douyin marked 发送失败 never will, so
+  it is skipped (and counted): stopping there would hold back every message
+  after it for as long as it stays on the panel.
 
 Everything here is pure and fails closed toward *not* processing: an
 unreadable read is skipped.
@@ -85,11 +87,14 @@ class PanelRead(NamedTuple):
     ``complete``: False when the read stopped early at a row without ids (a
     bubble not yet acknowledged by the server, or a page shape this code no
     longer recognises); the messages before that row are still good.
+    ``failed_own``: how many of the account's own bubbles wearing the failed
+    marker were skipped; they have no ids and never will.
     """
 
     messages: List[PanelMessage]
     complete: bool
     foreign: bool
+    failed_own: int = 0
 
 
 def parse_seq(value) -> Optional[int]:
@@ -171,12 +176,16 @@ def read_panel_messages(items: list, active_short_id: str) -> PanelRead:
     messages = []
     seen = set()
     complete = True
+    failed_own = 0
     for item in items or []:
         short_id = str(item.get("short_id") or "")
         if short_id and short_id != active_short_id:
             return PanelRead([], complete=False, foreign=True)
         message = parse_message(item)
         if message is None:
+            if item.get("is_me") and item.get("marker") == "failed":
+                failed_own += 1
+                continue
             complete = False
             break
         if message.server_id in seen:
@@ -184,7 +193,7 @@ def read_panel_messages(items: list, active_short_id: str) -> PanelRead:
         seen.add(message.server_id)
         messages.append(message)
     messages.sort(key=lambda m: m.seq)
-    return PanelRead(messages, complete=complete, foreign=False)
+    return PanelRead(messages, complete=complete, foreign=False, failed_own=failed_own)
 
 
 def messages_after(messages: List[PanelMessage], mark_seq: int) -> List[PanelMessage]:
