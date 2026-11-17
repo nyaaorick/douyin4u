@@ -133,8 +133,8 @@ class SendHandle:
     ``on_change(handle)``, when given, hears each of these as it happens, on
     the thread that made it: taken (``started``), given back (``started``
     False again) and ended (``done``), a cancel included. So a host that
-    owns sends (the MCP service's job queue) follows
-    them without a thread polling each one. It must be quick; it may call
+    owns sends (the MCP service's job queue) follows them without a thread
+    polling each one. It must be quick; it may call
     ``cancel()`` on the handle, and nothing else of the client. One that
     raises is logged and changes nothing.
     """
