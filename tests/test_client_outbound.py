@@ -202,6 +202,27 @@ def test_an_identical_bubble_sent_earlier_does_not_confirm_a_new_line(client):
     assert client._type_and_send_line("你好呀").reason == "confirm_timeout"
 
 
+@pytest.mark.xfail(strict=True, reason="S27/F32: the first keystroke follows the composer click by milliseconds")
+def test_the_first_key_waits_a_sampled_pause_after_the_composer_click():
+    """Nobody types the instant their click lands (review 2026-11-16, M1)."""
+    from douyin4u.outbound import send_line
+    from douyin4u.page.chat_page import ChatPage
+
+    page = FakeSendPage()
+    order = []
+    click = page.click_element
+    page.click_element = lambda: (order.append("click"), click())[1]
+    page.on_input = lambda: order.append("key")
+
+    def pause(ms):
+        order.append(ms)
+        page.wait_for_timeout(ms)
+
+    assert send_line(ChatPage(page), "好的", pause=pause).outcome == LINE_SENT
+    after = order[order.index("click") + 1:]
+    assert isinstance(after[0], int) and after[0] >= 200
+
+
 def test_typing_never_starts_when_the_composer_does_not_hold_the_caret(client):
     client._page = FakeSendPage(focus_after_click=False)
 

@@ -187,9 +187,11 @@ class _FakeKeyboard:
         self._page = page
 
     def type(self, char):
+        self._page.on_input()
         self._page.press_key(char)
 
     def press(self, key):
+        self._page.on_input()
         self._page.press_key(key)
 
 
@@ -248,6 +250,9 @@ class FakeSendPage(FakePage):
 
     def click_element(self):
         self.focused = self.focus_after_click
+
+    def on_input(self):
+        """Called on every key the keyboard is handed, before it acts: a test's hook."""
 
     def press_key(self, key):
         if key == "Backspace":
