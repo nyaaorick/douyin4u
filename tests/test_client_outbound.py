@@ -626,3 +626,110 @@ def test_several_queued_sends_go_out_in_order_in_one_pass(client):
 
     assert order == ["一", "二", "三"]
     assert [r.status for r in results] == [STATUS_OK] * 3
+
+
+# ------------------------------------------------ the send-file dialog (G-12)
+class _DialogChat:
+    """``send_image_line``'s view of the page: a file input that opens the
+    send-file dialog, which stays open until its 取消 or 发送 is clicked.
+    ``set_file_raises``: the dialog opens and then the call raises."""
+
+    def __init__(self, open_with=None, set_file_raises=False):
+        self.files = [open_with] if open_with else []
+        self.cancelled, self.sent, self.sets_with_dialog_open = 0, [], 0
+        self.set_file_raises = set_file_raises
+
+    def bring_to_front(self):
+        pass
+
+    def read_panel(self):
+        from douyin4u.page.chat_page import Read
+        return Read(True, {"items": []})
+
+    def set_file(self, path):
+        if self.files:
+            self.sets_with_dialog_open += 1
+        self.files.append(path)
+        if self.set_file_raises:
+            raise RuntimeError("Target closed")
+
+    def read_file_modal(self):
+        from douyin4u.page.chat_page import Read
+        return Read(True, {"open": bool(self.files), "title": "小明" if self.files else None,
+                           "can_send": bool(self.files)})
+
+    def wait(self, ms):
+        pass
+
+    def wait_until(self, check, budget_ms, interval_ms):
+        return check()
+
+    def cancel_file_modal(self, timeout_ms):
+        self.cancelled += 1
+        self.files = []
+
+    def send_file_modal(self, timeout_ms):
+        self.sent.append(list(self.files))
+        self.files = []
+
+
+IMAGE = "/data/uploads/abc.jpg"
+
+
+@pytest.mark.xfail(strict=True, reason="G-12: an image line sets its file into a dialog left open")
+def test_an_image_line_closes_a_send_file_dialog_left_open_before_it_sets_its_file():
+    """A send stopped on a page that was not ready left its dialog up: the
+    retry never sets the file a second time into it (review 7, G-12)."""
+    from douyin4u.outbound import ImageLine, send_image_line
+
+    chat = _DialogChat(open_with=ImageLine(IMAGE))
+    line = ImageLine(IMAGE)
+
+    send_image_line(chat, line, "小明", guard=lambda: "")
+
+    assert (chat.cancelled, chat.sets_with_dialog_open) == (1, 0) and chat.sent == [[line]]
+
+
+@pytest.mark.xfail(strict=True, reason="G-12: a beat that finds another conversation open leaves the dialog up")
+def test_an_image_the_beat_stops_for_another_conversation_closes_its_dialog_at_once():
+    from douyin4u.outbound import REASON_WRONG_CONVERSATION, ImageLine, SendStopped, send_image_line
+
+    def stopping(ms):
+        raise SendStopped(REASON_WRONG_CONVERSATION)
+    chat = _DialogChat()
+
+    outcome = send_image_line(chat, ImageLine(IMAGE), "小明", guard=lambda: "", pause=stopping)
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_NOT_SENT, REASON_WRONG_CONVERSATION, False)
+    assert (chat.cancelled, chat.files, chat.sent) == (1, [], [])
+
+
+@pytest.mark.xfail(strict=True, reason="G-12: an image whose file call raises leaves the dialog it opened")
+def test_an_image_whose_file_could_not_be_set_closes_the_dialog_it_may_have_opened():
+    from douyin4u.outbound import REASON_FILE_DIALOG, ImageLine, send_image_line
+
+    chat = _DialogChat(set_file_raises=True)
+
+    outcome = send_image_line(chat, ImageLine(IMAGE), "小明", guard=lambda: "")
+
+    assert (outcome.outcome, outcome.reason) == (LINE_NOT_SENT, REASON_FILE_DIALOG)
+    assert (chat.cancelled, chat.files) == (1, [])
+
+
+@pytest.mark.parametrize("stop", ["guard", pytest.param("beat", marks=pytest.mark.xfail(
+    strict=True, reason="G-12: a stop from the beat before the click escapes send_image_line"))])
+def test_an_image_stopped_because_the_page_is_not_ready_clicks_nothing(stop):
+    """A logout or a challenge: not even 取消 is clicked on that page."""
+    from douyin4u.outbound import REASON_PAGE_NOT_READY, ImageLine, SendStopped, send_image_line
+
+    answers = iter(["", REASON_PAGE_NOT_READY if stop == "guard" else ""])
+
+    def pause(ms):
+        if stop == "beat":
+            raise SendStopped(REASON_PAGE_NOT_READY)
+    chat = _DialogChat()
+
+    outcome = send_image_line(chat, ImageLine(IMAGE), "小明", guard=lambda: next(answers), pause=pause)
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_NOT_SENT, REASON_PAGE_NOT_READY, False)
+    assert (chat.cancelled, chat.sent, len(chat.files)) == (0, [], 1)

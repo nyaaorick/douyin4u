@@ -168,6 +168,29 @@ def test_a_challenge_under_the_dialog_stops_the_send_and_leaves_the_page_alone(d
     assert _images(fake_page) == [] and _state(fake_page)["modal"] is not None
 
 
+@pytest.mark.xfail(strict=True, reason="G-12: a dialog left up by a challenge blocks every send after it")
+def test_the_dialog_a_challenge_left_up_is_closed_once_the_page_reads_ready_before_anything_else(
+        dy, fake_page, picture):
+    """G-12: the dialog a send left on a challenged page is not touched there;
+    once the page reads ready again it is closed before anything else is
+    clicked or typed, so the next send is not stuck behind it."""
+    from douyin4u.client import SendHandle
+
+    _after_the_dialog_opens(fake_page, "window.__fake.cover('verifycenter-mask')")
+    dy._send_image_now(FAN, picture)
+    assert _state(fake_page)["modal"] is not None
+    _configure(fake_page, afterModalOpen=None)
+    fake_page.evaluate("() => window.__fake.uncover()")      # a person cleared it
+    handle = SendHandle(FAN, "收到", 1)
+    dy._commands.put(handle)
+    dy._running = True
+
+    dy._tick()
+
+    assert _state(fake_page)["modal"] is None
+    assert handle.result.status == STATUS_OK and [m["text"] for m in _messages(fake_page)][-1] == "收到"
+
+
 def test_a_page_that_is_not_ready_is_not_handed_the_file_at_all(dy, fake_page, picture):
     fake_page.evaluate("() => window.__fake.cover('verifycenter-mask')")
 
