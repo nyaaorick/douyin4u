@@ -407,6 +407,70 @@ def test_the_accounts_own_voice_note_is_transcribed_too(client):
     assert (msg.is_self, msg.content) == (True, "语音2。")
 
 
+F33 = "S27/F33: 转文字 is scripted events at once, on every note including the account's own, with one guard"
+
+
+def _clocked(monkeypatch, delay_ms):
+    """The inbound side's clock, moved by hand, and the human delay before a voice note's right click."""
+    from types import SimpleNamespace
+
+    import douyin4u.inbound as inbound
+
+    now = [1000.0]
+    monkeypatch.setattr(inbound, "time", SimpleNamespace(time=lambda: now[0], localtime=time.localtime))
+    monkeypatch.setattr(inbound, "sample_voice_delay_ms", lambda rng=None: delay_ms, raising=False)
+    return now
+
+
+@pytest.mark.xfail(strict=True, reason=F33)
+def test_a_fans_voice_note_is_right_clicked_only_after_a_sampled_human_delay(client, monkeypatch):
+    """A person sees the note arrive, then reaches for it: never within the read that first showed it."""
+    now = _clocked(monkeypatch, 1500)
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
+
+    held, _ = drain(client)
+    assert (held, client._page.voice_converts) == ([], [])
+    now[0] += 1.4
+    drain(client)
+    assert client._page.voice_converts == []
+
+    now[0] += 0.2
+    drain(client)
+    assert client._page.voice_converts == ["sid1"]
+
+
+@pytest.mark.xfail(strict=True, reason=F33)
+def test_the_accounts_own_voice_note_is_never_clicked_and_goes_out_at_once_without_text(client):
+    """Transcribing one's own note is no person's habit, and it costs a recognition request the server sees."""
+    client._marks.advance("fan1", tracked(0))
+    client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice", is_me=True), msg_rows(2, "在吗")))
+
+    out, trusted = drain(client)
+
+    assert [(m.type, m.content, m.is_self) for m in out] == [("voice", None, True), ("text", "在吗", False)]
+    assert trusted is True and client._page.voice_converts == []
+
+
+@pytest.mark.xfail(strict=True, reason=F33)
+@pytest.mark.parametrize("change", [
+    lambda page: page.state.update(challenge=True),
+    lambda page: setattr(page, "active_sec_uid", "fan2"),
+], ids=["a challenge", "another conversation"])
+def test_the_menu_item_is_not_clicked_when_the_page_changed_after_the_right_click(client, monkeypatch, change):
+    """The guard is asked before each of the two clicks: a challenge, or the operator opening another fan, between
+    them leaves 转文字 unclicked and the page alone."""
+    _clocked(monkeypatch, 0)
+    client._marks.advance("fan1", tracked(0))
+    page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
+    page.on_menu = lambda: change(page)
+    client._page = page
+
+    drain(client)
+
+    assert page.voice_converts == []
+
+
 def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(client):
     client._marks.advance("fan1", tracked(0))
     client._marks.advance("fan2", tracked(10))

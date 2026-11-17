@@ -15,6 +15,7 @@ a button and the steps of a pointer path are the page's own and run at full leng
 import json
 import math
 import random
+import time
 
 import pytest
 
@@ -216,3 +217,56 @@ def test_the_composer_is_clicked_once_for_a_two_line_reply(sent):
     _report, events, _boxes, _messages = sent
 
     assert [e["on"] for e in _of(events, "click")] == ["row", "composer"]
+
+
+# ---------------------------------------------------------------- 转文字 (F33)
+F33 = "S27/F33: 转文字 is a scripted contextmenu and a scripted click, at once, on the account's own notes too"
+VOICE = {
+    "conversations": [{"secUid": FAN, "nickname": "小明", "shortId": "1", "messages": [
+        {"text": "在吗"},
+        {"type": 17, "fromMe": True, "transcript": "我自己说的"},
+        {"type": 17, "transcript": "听得到吗"},
+    ]}],
+    "active": FAN,
+}
+
+
+@pytest.mark.xfail(strict=True, reason=F33)
+def test_a_fans_voice_note_is_transcribed_with_a_real_right_click_and_click_after_a_delay_never_an_own_one(
+        fake_page, fake_site, monkeypatch):
+    """The page thread reads the open conversation as it does between ticks; the fan's note is held for its
+    transcript, which takes the bubble's menu: a right click a human delay after the note was first seen, a look
+    at the menu, a click on 转文字. The account's own note is handed out at once, untouched."""
+    import douyin4u.inbound as inbound
+    from douyin4u import Douyin
+    from fakes import CDP_URL, drained, tracked
+
+    monkeypatch.setattr(inbound, "sample_voice_delay_ms", lambda rng=None: 600, raising=False)
+    fake_page.evaluate("s => window.__fake.load(s)", VOICE)
+    dy = Douyin(CDP_URL, chat_url=f"{fake_site}/chat")
+    dy._page = fake_page
+    dy.enable_receiving_msg()
+    dy._marks.advance(FAN, tracked(1))
+    roster = dy._chat.read_roster().value.rows
+    fake_page.evaluate("() => window.__fake.clearInputEvents()")
+    first_seen = fake_page.evaluate("() => performance.now()")
+
+    out, deadline = [], time.monotonic() + 15
+    while time.monotonic() < deadline and not any(m.type == "voice" and not m.is_self for m in out):
+        dy._drain_open_panel(FAN, roster)
+        out += drained(dy)
+        fake_page.wait_for_timeout(100)
+    events = json.loads(fake_page.evaluate("() => window.__fake.inputEvents()"))
+
+    own = next(m for m in out if m.is_self)
+    fan = next(m for m in out if not m.is_self)
+    assert (own.type, own.content, fan.type, fan.content) == ("voice", None, "voice", "听得到吗")
+    menus = _of(events, "contextmenu")
+    picks = [e for e in _of(events, "click") if e["on"] == "menu:转文字"]
+    assert [(e["on"], e["server_id"], e["trusted"]) for e in menus] == [("voice", fan.id, True)]
+    assert [e["trusted"] for e in picks] == [True]
+    assert menus[0]["t"] - first_seen >= 600
+    assert picks[0]["t"] - menus[0]["t"] >= 200
+    clicks = _clicks(events)
+    assert [down["button"] for _moves, down, _up, _pointer in clicks] == [2, 0]
+    assert all(len(moves) >= 3 and up["t"] - down["t"] >= 40 for moves, down, up, _pointer in clicks)
