@@ -98,17 +98,8 @@ def test_reading_the_status_never_touches_the_page():
     dy._page.evaluated.clear()
 
     dy.status()
-    dy.get_status()
 
     assert dy._page.evaluated == []
-
-
-def test_get_status_is_the_status_under_its_first_names():
-    dy = _client(Clock(), url=PROFILE_URL, state={"chat_ready": True, "ready_state": "complete"})
-    _check(dy)
-
-    assert dy.get_status() == {"running": False, "page_state": "wrong_page",
-                               "page_detail": dy.status().detail}
 
 
 # ------------------------------------------------- the heartbeat during a send

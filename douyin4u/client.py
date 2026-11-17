@@ -443,7 +443,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         raises: a browser that cannot be started or attached to is reported
         through ``last_error`` and ``False``, and the host keeps running.
         ``True`` means the page thread is up and owns a Douyin tab -- not that
-        the tab is logged in; that is what ``get_status()`` keeps reporting.
+        the tab is logged in; that is what ``status()`` keeps reporting.
 
         ``False`` is not always the end: a first attach that failed is
         repaired by the bounded steps of a lost connection (supervisor.py),
@@ -487,13 +487,6 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
             selector_health=self._selector_health,
             **self._supervision_fields(reload_allowed),
         )
-
-    def get_status(self) -> dict:
-        """``status()`` as the three keys a host of the first API reads:
-        ``running``, ``page_state`` (one of ``PAGE_STATES``, or
-        ``"starting"`` before the first check), ``page_detail``."""
-        status = self.status()
-        return {"running": self._running, "page_state": status.state, "page_detail": status.detail or ""}
 
     def add_page_state_listener(self, callback: PageStateListener) -> None:
         """Be told of every change of what the tab shows, as ``(state,

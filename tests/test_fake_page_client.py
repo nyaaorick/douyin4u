@@ -85,7 +85,7 @@ def _fake_state(page):
 def test_the_client_attaches_to_the_configured_chat_page_and_reads_it_as_ready(attached):
     dy, _ = attached
 
-    _until(lambda: dy.get_status()["page_state"] == "ready", what="page_state ready")
+    _until(lambda: dy.status().state == "ready", what="page_state ready")
     _until(lambda: {c["sec_uid"] for c in dy.get_contacts()} == {FAN, "MS4wfan2"}, what="the roster")
 
 
@@ -116,7 +116,7 @@ def test_a_fan_message_written_after_first_sight_is_handed_out(attached):
 
 def test_a_reply_is_typed_into_the_fake_page_and_confirmed(attached):
     dy, page = attached
-    _until(lambda: dy.get_status()["page_state"] == "ready", what="page_state ready")
+    _until(lambda: dy.status().state == "ready", what="page_state ready")
 
     result = dy.submit_text("收到", FAN).wait(30)
 

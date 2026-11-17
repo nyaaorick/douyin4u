@@ -156,19 +156,15 @@ def test_every_state_change_is_logged_by_name(client, caplog):
         assert f"page state {state}" in caplog.text
 
 
-def test_status_reads_starting_before_the_first_tick(client):
-    assert client.get_status() == {"running": False, "page_state": "starting", "page_detail": ""}
-
-
 def test_status_names_the_state_and_where_the_tab_went(client):
     client._running = True
     client._page = FakePage(state=_state(), url=PROFILE_URL)
     client._note_page_state(client._detect_page_state())
 
-    status = client.get_status()
+    status = client.status()
 
-    assert status["page_state"] == "wrong_page"
-    assert "/user/self" in status["page_detail"]
+    assert status.state == "wrong_page"
+    assert "/user/self" in status.detail
 
 
 def test_a_client_pointed_at_another_chat_url_reads_that_page_as_the_chat_page(client):
