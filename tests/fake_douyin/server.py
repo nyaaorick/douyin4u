@@ -6,7 +6,10 @@ The page has to come from an http(s) URL with a host, port and path, because
 that is what the client decides "the chat page" by (``Douyin(chat_url=...)``);
 a ``file://`` URL has no host to compare. ``/chat`` is the chat page and
 ``/user/self`` stands in for another page on the same site, where an operator
-may click the tab away to. Everything else is a 404.
+may click the tab away to. ``/origin/<id>``, ``/large/<id>`` and ``/thumb/<id>`` are the three renditions of an
+image message, the paths the page's image URLs name (page.html, ``config.imageBase``); ``<id>`` is a message's numeric
+server id. Each answers with the one encrypted test image of ``image.enc`` (fake_image.py, which writes it: this
+server runs on a bare standard-library Python and cannot encrypt). Everything else is a 404.
 
 Bound to 127.0.0.1 unless ``--host`` says otherwise. Run alone for a manual
 look or for ROADMAP row 10's fake-page mode (the Compose sidecar passes
@@ -18,26 +21,37 @@ nothing publishes its port)::
 
 import argparse
 import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page.html")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_PAGE = os.path.join(_HERE, "page.html")
+_IMAGE = os.path.join(_HERE, "image.enc")
+_IMAGE_PATH = re.compile(r"/(?:origin|large|thumb)/[0-9]+")
 _OTHER_PAGE = b"<!doctype html><title>fake douyin profile</title><p>not the chat page</p>"
+
+
+def _read(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
 
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - the name http.server dispatches on
         path = self.path.split("?", 1)[0].rstrip("/")
+        content_type = "text/html; charset=utf-8"
         if path == "/chat":
-            with open(_PAGE, "rb") as f:
-                body = f.read()
+            body = _read(_PAGE)
         elif path == "/user/self":
             body = _OTHER_PAGE
+        elif _IMAGE_PATH.fullmatch(path):
+            body, content_type = _read(_IMAGE), "application/octet-stream"
         else:
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
