@@ -7,7 +7,7 @@ through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
 ``_reopen_after``, ``_ids_unreadable_warned``, ``_failed_bubbles``, ``_gap_reads``, ``_own_flags``,
-``_behind_since``, ``_voice_waits``, ``_send_target`` -- and on the client's
+``_behind_since``, ``_voice_due``, ``_voice_waits``, ``_send_target`` -- and on the client's
 ``_open_conversation``, ``_note_roster`` and ``_guard``.
 
 What counts as *new* is decided in ingest.py, by message id; this module is
@@ -35,11 +35,13 @@ the order of operations around it:
    (Douyin kept it to its sender) is handed out once more with the flag, in a
    call that leaves the position where it is (``_offer_flips``): the open
    conversation's panel, or the roster's newest message of any other.
-4. A voice note is held until its transcript is on the page: the first
-   read clicks its 转文字 and stops there, and a later read hands it out with
-   the text (``_hold_for_voice_text``). The one click per note is a person's
-   action, not a read, but it needs no conversation opened -- the note is
-   already on screen. Never during a send: the note waits for it to end.
+4. A fan's voice note is held until its transcript is on the page: a read
+   a human delay after the one that first showed it right-clicks the note
+   and clicks 转文字 in its menu, and a later read hands it out with the text
+   (``_hold_for_voice_text``). The clicks per note are a person's action, not
+   a read, but they need no conversation opened -- the note is already on
+   screen. Never during a send: the note waits for it to end. The account's
+   own notes are never clicked; they go out at once, without text.
 5. While a send types into the open conversation, that conversation is read
    in the send's waits and nothing is touched (loop._send_pause).
 
@@ -52,7 +54,7 @@ import logging
 import time
 
 from douyin4u.dymsg import TYPE_VOICE, DyMsg
-from douyin4u.humanize import in_daily_window
+from douyin4u.humanize import in_daily_window, sample_menu_pause_ms, sample_voice_delay_ms
 from douyin4u.ingest import (
     STEP_BASELINE,
     STEP_DELIVER,
@@ -90,9 +92,11 @@ _SCROLL_BACK_AFTER_SECONDS = 20.0
 # rendering must not set where a fan's history "begins".
 _BASELINE_RECHECK_MS = 800
 
-# How long a fan's voice note is held for its transcript after 转文字 was
-# clicked. Live it took about a second (2026-10-07); past this the note is
-# handed out without text rather than holding up every message behind it.
+# How long a fan's voice note is held for its transcript after the right click
+# that asks for it. Live it took about a second (2026-10-07); past this the
+# note is handed out without text rather than holding up every message
+# behind it. The human delay before that click (humanize.sample_voice_delay_ms,
+# 0.9-4 s) comes first.
 _VOICE_TEXT_WAIT_SECONDS = 10.0
 
 # How many complete reads of an open conversation that show a gap before what
@@ -400,27 +404,39 @@ class InboundScanMixin:
         """``(ready, holding)``: the messages that may be handed out now, and
         whether a fan's voice note stopped the rest until its transcript is in.
 
-        Order is kept: nothing behind a held note goes out ahead of it. The
-        account's own notes are transcribed too, so the console's mirror of
-        them reads as what was said.
+        Order is kept: nothing behind a held note goes out ahead of it. A
+        fan's note is transcribed the way a person asks for it: a human delay
+        after the first read that showed it on a page that may be touched
+        (``_voice_due``), then the right click and 转文字 (``_convert_voice``),
+        and its wait for the transcript starts at that click
+        (``_voice_waits``). The account's own notes are never clicked: they go
+        out at once, without text (review 2026-11-16, M2).
         """
         ready = []
         for message in new:
-            if message.kind != TYPE_VOICE or message.text:
+            if message.kind != TYPE_VOICE or message.text or message.is_me:
                 self._voice_waits.pop(message.server_id, None)
+                self._voice_due.pop(message.server_id, None)
                 ready.append(message)
                 continue
-            first_try = self._voice_waits.get(message.server_id)
-            if first_try is None:
-                if self._send_target is not None or self._guard():
+            clicked = self._voice_waits.get(message.server_id)
+            if clicked is None:
+                if self._send_target is not None or self._guard(sec_uid):
                     # 转文字 is never clicked during a send, nor on a page that
-                    # is not ready (a challenge has come up since the tick read
-                    # it): the note waits, and its clock starts at the click.
+                    # is not ready or shows another conversation (a challenge
+                    # has come up since the tick read it): the note waits, and
+                    # its delay starts once it may be clicked.
                     return ready, True
-                self._voice_waits[message.server_id] = (sec_uid, time.time())
+                now = time.time()
+                _owner, due = self._voice_due.setdefault(
+                    message.server_id, (sec_uid, now + sample_voice_delay_ms() / 1000.0))
+                if now < due:
+                    return ready, True
+                del self._voice_due[message.server_id]
+                self._voice_waits[message.server_id] = (sec_uid, now)
                 self._convert_voice(sec_uid, message.server_id)
                 return ready, True
-            if time.time() - first_try[1] < _VOICE_TEXT_WAIT_SECONDS:
+            if time.time() - clicked[1] < _VOICE_TEXT_WAIT_SECONDS:
                 return ready, True
             self._voice_waits.pop(message.server_id, None)
             logger.warning(
@@ -436,23 +452,38 @@ class InboundScanMixin:
         entry used to leave only when its note showed again). Only a complete
         read that reached the newest message can say a note is gone."""
         present = {message.server_id for message in new}
-        for server_id, (owner, _since) in list(self._voice_waits.items()):
-            if owner == sec_uid and server_id not in present:
-                del self._voice_waits[server_id]
+        for held in (self._voice_due, self._voice_waits):
+            for server_id, (owner, _at) in list(held.items()):
+                if owner == sec_uid and server_id not in present:
+                    del held[server_id]
 
     def _waiting_for_voice_text(self, sec_uid: str) -> bool:
+        """Is a note of *sec_uid*'s waiting for its click or its transcript, so that its conversation must stay
+        on screen?"""
         now = time.time()
         return any(
-            owner == sec_uid and now - since < _VOICE_TEXT_WAIT_SECONDS
-            for owner, since in self._voice_waits.values()
+            owner == sec_uid and now - at < _VOICE_TEXT_WAIT_SECONDS
+            for held in (self._voice_due, self._voice_waits)
+            for owner, at in held.values()
         )
 
     def _convert_voice(self, sec_uid: str, server_id: str):
-        """Click one voice note's 转文字 (see JS_CONVERT_VOICE). A failure is
-        only logged: the note is then handed out without text once the wait
-        is over, like any note Douyin could not transcribe."""
+        """Ask Douyin to transcribe *sec_uid*'s voice note as a person does:
+        a right click on the note, a look at the menu it opens, a click on its
+        转文字 (ChatPage.open_voice_menu and click_transcribe), each the
+        browser's own input. The guard -- the page ready, this conversation
+        open -- is asked again before the second click; the caller asked it
+        before the first. A failure is only logged: the note is then handed
+        out without text once its wait is over, like any note Douyin could
+        not transcribe."""
         try:
-            status = self._chat.convert_voice(server_id)
+            status = self._chat.open_voice_menu(server_id)
+            if status == "menu":
+                self._chat.wait(sample_menu_pause_ms())
+                stop = self._guard(sec_uid)
+                # Nothing more is done to a page that is not ready, or to
+                # another fan's conversation: the menu is left where it is.
+                status = f"stopped at the menu: {stop}" if stop else self._chat.click_transcribe()
         except Exception as e:
             logger.warning(f"[Douyin4u] could not ask Douyin to transcribe {sec_uid}'s voice note: {e}")
             return

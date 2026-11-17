@@ -145,6 +145,17 @@ _SETTLE_MEAN_MS = 110.0
 _SETTLE_STDDEV_MS = 40.0
 _SETTLE_MIN_MS = 40
 _SETTLE_MAX_MS = 300
+# A fan's voice note, first seen on the panel, to the right click on it that asks for its transcript: a person
+# notices it and reaches for it, never within the read that showed it (review 2026-11-16, M2). Then the menu that
+# click opens is looked at before 转文字 is clicked.
+_VOICE_DELAY_MEAN_MS = 2000.0
+_VOICE_DELAY_STDDEV_MS = 700.0
+_VOICE_DELAY_MIN_MS = 900
+_VOICE_DELAY_MAX_MS = 4000
+_MENU_MEAN_MS = 450.0
+_MENU_STDDEV_MS = 150.0
+_MENU_MIN_MS = 200
+_MENU_MAX_MS = 1000
 # What estimate_send_ms counts a click's move as: the roster or the dialog to the composer, about.
 _TYPICAL_MOVE_PX = 500
 _TYPICAL_TARGET_PX = 40
@@ -227,6 +238,16 @@ def sample_click_to_type_ms(rng=None) -> int:
 def sample_settle_ms(rng=None) -> int:
     """The beat between the pointer arriving on its target and the button going down."""
     return _gauss(rng, _SETTLE_MEAN_MS, _SETTLE_STDDEV_MS, _SETTLE_MIN_MS, _SETTLE_MAX_MS)
+
+
+def sample_voice_delay_ms(rng=None) -> int:
+    """From a fan's voice note first showing on the panel to the right click on it."""
+    return _gauss(rng, _VOICE_DELAY_MEAN_MS, _VOICE_DELAY_STDDEV_MS, _VOICE_DELAY_MIN_MS, _VOICE_DELAY_MAX_MS)
+
+
+def sample_menu_pause_ms(rng=None) -> int:
+    """From a voice note's menu opening to the click on its 转文字."""
+    return _gauss(rng, _MENU_MEAN_MS, _MENU_STDDEV_MS, _MENU_MIN_MS, _MENU_MAX_MS)
 
 
 def sample_point_in(box, rng=None) -> Tuple[int, int]:

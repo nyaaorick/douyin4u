@@ -38,19 +38,24 @@ from douyin4u.humanize import (
 from douyin4u.page.scripts import (
     JS_CHECK_SELECTORS,
     JS_COMPOSER_STATE,
-    JS_CONVERT_VOICE,
     JS_DETECT_STATE,
     JS_HITS,
     JS_READ_FILE_MODAL,
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
+    JS_TRANSCRIBE_ITEM,
     JS_VIEWPORT,
+    JS_VOICE_NOTE,
     script_arg,
 )
 from douyin4u.page.selectors import HEALTH_CHECKS, SELECTORS
 
 logger = logging.getLogger(__name__)
+
+# After the right click on a voice note, its menu is polled for 转文字 this often, and for this long at most.
+_MENU_POLL_MS = 100
+_MENU_BUDGET_MS = 1500
 
 
 class Read(NamedTuple):
@@ -151,10 +156,46 @@ class ChatPage:
         return self._read(JS_READ_FILE_MODAL, "the send-file dialog script")
 
     # ----------------------------------------------------------- actions
-    def convert_voice(self, server_id: str) -> str:
-        """Click one voice note's 转文字; JS_CONVERT_VOICE's status. Raises
-        when the script could not run."""
-        return self._run(JS_CONVERT_VOICE, serverId=server_id).get("voice_convert")
+    def open_voice_menu(self, server_id: str) -> str:
+        """Right-click the voice note *server_id* as a hand does (``_point_at``, the right button held) and wait
+        for its menu to offer 转文字. The status: "menu" when it does, once; "no_menu_item" when it did not, the
+        menu then closed with Escape; or, nothing pressed, why there was nothing to click (JS_VOICE_NOTE: "own",
+        "already", "not_voice", "not_on_screen") or "missed" (something else lay over the point). The right click
+        is the browser's own, so its contextmenu is trusted, where a scripted one was not (review 2026-11-16,
+        M2). Raises when the page could not be read or pressed."""
+        note = self._run(JS_VOICE_NOTE, serverId=server_id)
+        if note.get("status") != "ok":
+            return note.get("status") or "not_on_screen"
+        rect = note["rect"]
+        x, y = sample_point_in(rect)
+        self._point_at(x, y, min(rect["width"], rect["height"]))
+        if not self._run(JS_VOICE_NOTE, serverId=server_id, x=x, y=y).get("hit"):
+            return "missed"
+        self._press_button("right")
+        if self.wait_until(self._transcribe_item, _MENU_BUDGET_MS, _MENU_POLL_MS):
+            return "menu"
+        self.press("Escape")  # no menu left open over the conversation
+        return "no_menu_item"
+
+    def click_transcribe(self) -> str:
+        """Click 转文字 in the open menu, as a hand does: "clicked"; "no_menu_item" when the menu offers no single
+        转文字 (撤回 and 删除 sit in the same menu); "missed" when something else lay over the point, the menu
+        then closed with Escape. Raises when the page could not be read or pressed."""
+        item = self._transcribe_item()
+        if not item:
+            return "no_menu_item"
+        rect = item["rect"]
+        x, y = sample_point_in(rect)
+        self._point_at(x, y, min(rect["width"], rect["height"]))
+        if not self._run(JS_TRANSCRIBE_ITEM, x=x, y=y).get("hit"):
+            self.press("Escape")
+            return "missed"
+        self._press_button("left")
+        return "clicked"
+
+    def _transcribe_item(self):
+        item = self._run(JS_TRANSCRIBE_ITEM)
+        return item if item.get("count") == 1 else None
 
     def scroll_to_newest(self) -> dict:
         """JS_SCROLL_TO_NEWEST's answer. Raises when the script could not run."""

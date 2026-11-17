@@ -406,6 +406,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # A voice note held for its transcript: serverId -> (sec_uid,
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}
+        # A fan's voice note seen and not clicked yet: serverId -> (sec_uid,
+        # when its human delay ends).
+        self._voice_due = {}
         # The fan a send is typing to, while it does, and how long the send
         # has waited since it last read their conversation (loop._send_pause).
         self._send_target = None

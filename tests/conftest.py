@@ -43,6 +43,15 @@ def client():
     return dy
 
 
+@pytest.fixture
+def no_voice_delay(monkeypatch):
+    """A fan's voice note is right-clicked in the first read that may click it, with no human delay before it
+    (inbound._hold_for_voice_text): for a test about holding and ordering, not about that delay."""
+    import douyin4u.inbound as inbound
+
+    monkeypatch.setattr(inbound, "sample_voice_delay_ms", lambda rng=None: 0)
+
+
 @pytest.fixture(autouse=True)
 def never_port_9222(monkeypatch):
     """No test ever reaches port 9222, where a developer's own browser

@@ -99,7 +99,7 @@ def test_no_read_comes_between_a_lines_enter_and_the_host_hearing_it_was_sent():
             assert events.index(("heard", line)) < events.index(("indexed", line))
 
 
-def test_a_voice_note_that_arrives_during_a_reply_waits_unclicked_for_the_reply_to_end():
+def test_a_voice_note_that_arrives_during_a_reply_waits_unclicked_for_the_reply_to_end(no_voice_delay):
     """Owner, 2026-11-16: 转文字 is never clicked mid-send; the note waits,
     nothing behind it goes first, and its 10 s clock starts when reading
     resumes."""

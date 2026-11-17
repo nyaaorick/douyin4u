@@ -220,7 +220,6 @@ def test_the_composer_is_clicked_once_for_a_two_line_reply(sent):
 
 
 # ---------------------------------------------------------------- 转文字 (F33)
-F33 = "S27/F33: 转文字 is a scripted contextmenu and a scripted click, at once, on the account's own notes too"
 VOICE = {
     "conversations": [{"secUid": FAN, "nickname": "小明", "shortId": "1", "messages": [
         {"text": "在吗"},
@@ -231,7 +230,6 @@ VOICE = {
 }
 
 
-@pytest.mark.xfail(strict=True, reason=F33)
 def test_a_fans_voice_note_is_transcribed_with_a_real_right_click_and_click_after_a_delay_never_an_own_one(
         fake_page, fake_site, monkeypatch):
     """The page thread reads the open conversation as it does between ticks; the fan's note is held for its

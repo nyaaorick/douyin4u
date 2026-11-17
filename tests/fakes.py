@@ -12,12 +12,13 @@ import time
 from douyin4u.outbound import LINE_NOT_SENT, LINE_SENT, LineOutcome, SendReport, reply_lines
 from douyin4u.page.scripts import (
     JS_COMPOSER_STATE,
-    JS_CONVERT_VOICE,
     JS_DETECT_STATE,
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
+    JS_TRANSCRIBE_ITEM,
     JS_VIEWPORT,
+    JS_VOICE_NOTE,
 )
 from douyin4u.ingest import PanelMessage
 
@@ -79,11 +80,54 @@ class FakePage:
         # Every wait asked for, in order -- how the idle wait's own shape (one
         # long sleep vs. sliced) is asserted.
         self.waits = []
-        # serverIds JS_CONVERT_VOICE was run on.
+        # serverIds whose 转文字 was clicked: a right click on the note opened
+        # its menu (``menu_for``), and the menu's item was clicked.
         self.voice_converts = []
+        self.menu_for = None
         self.mouse = _FakeMouse(self)
+        self.keyboard = _FakeKeyboard(self)
         # The click a hit test armed, landing when the mouse button comes up.
         self.armed = None
+
+    def on_menu(self):
+        """Called when a right click opens a voice note's menu: a test's hook."""
+
+    def on_input(self):
+        """Called on every key the keyboard is handed, before it acts: a test's hook."""
+
+    def press_key(self, key):
+        if key == "Escape":
+            self.menu_for = None
+
+    def _voice_note(self, arg):
+        """JS_VOICE_NOTE on the panel as it stands (a sequence of panels is not moved on by it)."""
+        current = self.panels[0] if self.panels else self.panel
+        item = next((i for i in current.get("items") or [] if i.get("server_id") == arg["serverId"]), None)
+        if item is None:
+            return {"status": "not_on_screen"}
+        if item.get("is_me"):
+            return {"status": "own"}
+        if item.get("transcript"):
+            return {"status": "already"}
+        if item.get("raw_type") != 17:
+            return {"status": "not_voice"}
+        if "x" in arg:
+            self.armed = lambda button: button == "right" and self._open_menu(arg["serverId"])
+        return {"status": "ok", "rect": {"x": 300.0, "y": 300.0, "width": 80.0, "height": 30.0}, "hit": True}
+
+    def _open_menu(self, server_id):
+        self.menu_for = server_id
+        self.on_menu()
+
+    def _transcribe_item(self, arg):
+        if self.menu_for is None:
+            return {"count": 0}
+        if "x" in arg:
+            def pick(button, server_id=self.menu_for):
+                self.menu_for = None
+                self.voice_converts.append(server_id)
+            self.armed = pick
+        return {"count": 1, "rect": {"x": 310.0, "y": 340.0, "width": 60.0, "height": 24.0}, "hit": True}
 
     def bring_to_front(self):
         self.brought_to_front += 1
@@ -102,9 +146,10 @@ class FakePage:
 
     def evaluate(self, js, *args, **kwargs):
         self.evaluated.append(js)
-        if js is JS_CONVERT_VOICE:
-            self.voice_converts.append(args[0]["serverId"])
-            return json.dumps({"voice_convert": "clicked"})
+        if js is JS_VOICE_NOTE:
+            return json.dumps(self._voice_note(args[0]))
+        if js is JS_TRANSCRIBE_ITEM:
+            return json.dumps(self._transcribe_item(args[0]))
         if js is JS_VIEWPORT:
             return json.dumps({"width": 1280, "height": 800})
         if js is JS_SCROLL_TO_NEWEST:
@@ -345,11 +390,10 @@ class FakeSendPage(FakePage):
     def click_element(self):
         self.focused = self.focus_after_click
 
-    def on_input(self):
-        """Called on every key the keyboard is handed, before it acts: a test's hook."""
-
     def press_key(self, key):
-        if key == "Backspace":
+        if key == "Escape":
+            super().press_key(key)
+        elif key == "Backspace":
             self.composer = ""
         elif key == "Enter":
             if self.enter_behaviour == "keep":
