@@ -6,8 +6,8 @@ Contract clauses proven here (spec/contracts/douyin-mcp.md):
 - Provider invariants: "a message is stored before its conversation's
   position moves, in one durable write"; "'new' is decided by message id";
   "positions survive a restart".
-- douyin_list_messages, first sight: the service's first start "is a time it
-  stores once and keeps across restarts".
+- douyin_list_messages, first sight: the first-sight clock, the first ready
+  read, is "stored once ... and is never moved".
 """
 
 import sqlite3
@@ -45,12 +45,16 @@ def test_the_index_is_in_wal_mode(db_path):
     assert mode == "wal"
 
 
-def test_first_start_is_stored_once_and_kept_across_restarts(db_path):
+def test_first_start_is_the_first_ready_read_stored_once_and_kept_across_restarts(db_path):
     first = Store(db_path, clock=lambda: 1000)
-    assert first.first_start_ms() == 1000
+    assert first.first_start_ms() is None
+    first.note_ready(2000)
+    first.note_ready(3000)
+    assert first.first_start_ms() == 2000
     first.close()
     again = Store(db_path, clock=lambda: 9999)
-    assert again.first_start_ms() == 1000
+    again.note_ready(4000)
+    assert again.first_start_ms() == 2000
 
 
 def test_ingest_stores_messages_and_moves_the_position(db_path):

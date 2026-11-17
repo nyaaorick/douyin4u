@@ -574,6 +574,11 @@ class PageLoop:
         if state == PAGE_READY and self._failed_passes >= _FAILED_PASSES_UNREADABLE:
             state, self._page_detail = PAGE_UNREADABLE, self._failing_detail
         at_ms = self._clock()
+        if state == PAGE_READY and self._first_start_ms is None:
+            # The first ready read starts the first-sight clock (owner,
+            # 2026-11-16): nothing before it is new. The listeners hear this
+            # read at the same time, which is how a host stores it.
+            self._first_start_ms = at_ms
         self._reading = (state, self._page_detail, at_ms)
         if state == self._page_state and not event:
             return state

@@ -62,7 +62,6 @@ def test_a_new_fans_messages_since_the_first_start_are_delivered_and_their_histo
     assert dy._marks.seq("fan1") == 62
 
 
-@pytest.mark.xfail(strict=True, reason="G-01: with no first start, the first ready read does not start the clock")
 def test_with_no_first_start_yet_the_first_ready_read_starts_the_clock():
     """G-01, owner 2026-11-16 ("First logged-in read"): the first-sight clock
     is the first time the page reads ready, not the first process start.

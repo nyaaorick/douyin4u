@@ -68,11 +68,16 @@ class Settings:
             raise ConfigError("DOUYIN4U_MCP_TOKEN is unset or empty: the service never runs without authentication")
 
     @property
+    def chat_host(self) -> str:
+        """The chat URL's host: what an index is made for (douyin-mcp.md, The index's page)."""
+        return urlparse(self.chat_url).hostname or ""
+
+    @property
     def fake_page_mode(self) -> bool:
         """A chat URL on any host but ``www.douyin.com`` (douyin-mcp.md,
         Configuration): the host decides, never the port or the path, so no
         URL on Douyin's own host can open the fake page's media source."""
-        return urlparse(self.chat_url).hostname != DOUYIN_HOST
+        return self.chat_host != DOUYIN_HOST
 
     @property
     def adapter(self) -> str:

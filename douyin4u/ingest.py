@@ -194,10 +194,10 @@ def messages_after(messages: List[PanelMessage], mark_seq: int) -> List[PanelMes
 
 def is_history(message: PanelMessage, first_start_ms: Optional[int]) -> bool:
     """Is *message* history to a fan seen for the first time (Q3, owner,
-    2026-11-16)? What was created before the service's first start is, and so
-    is a message with no time, and everything when there is no first start:
-    history is never handed out. What was created at or after it is new,
-    including what arrived while the service was down."""
+    2026-11-16)? What was created before the first-sight clock (the page's
+    first ready read) is, and so is a message with no time, and everything
+    before the clock exists: history is never handed out. What was created
+    at or after it is new, including what arrived while the service was down."""
     return first_start_ms is None or message.created_at_ms is None or message.created_at_ms < first_start_ms
 
 

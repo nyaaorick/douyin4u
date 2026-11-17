@@ -11,7 +11,7 @@ meets the service only through what is defined here, in two directions:
   for the page thread and return a ``SendHandle`` (``started``, ``cancel()``,
   ``done`` + ``outcome`` with each line's result and server id);
 * ``IngestSink`` is what the page thread calls on the service: roster rows and
-  new messages to store, the persisted positions and first start to read back,
+  new messages to store, the persisted positions and first-sight clock to read back,
   each page-state change (the page history), and each line it just sent (the
   origin ledger).
 
@@ -221,7 +221,10 @@ class IngestSink(Protocol):
     repeated ``starting`` -- which is the page history.
     """
 
-    def first_start_ms(self) -> int: ...
+    def first_start_ms(self) -> Optional[int]:
+        """The first-sight clock: the first ready read of the chat page ever,
+        which the service stores from the ``ready`` event of ``on_page_state``;
+        None before it, when nothing is new."""
 
     def positions(self) -> Mapping[str, int]: ...
 

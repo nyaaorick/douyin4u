@@ -75,7 +75,7 @@ class Sink:
         self._lock = threading.Lock()
         self._failing = set()
 
-    def first_start_ms(self) -> int:
+    def first_start_ms(self) -> Optional[int]:
         return self._service.store.first_start_ms()
 
     def positions(self):
@@ -90,6 +90,9 @@ class Sink:
 
     def on_page_state(self, state, detail, at_ms) -> None:
         self._service.monitor.on_page_state(state, detail, at_ms)
+        if state == "ready":
+            # The page thread starts its own clock at the same read.
+            self._service.store.note_ready(at_ms)
 
     def on_line_sent(self, line) -> None:
         self._write("on_line_sent", self._service.jobs.on_line_sent, line)
@@ -117,7 +120,8 @@ class Service:
         self.clock = clock
         self.version = __version__
         os.makedirs(settings.data_dir, exist_ok=True)
-        self.store = store or Store(os.path.join(settings.data_dir, "index.sqlite3"), clock=clock)
+        self.store = store or Store(os.path.join(settings.data_dir, "index.sqlite3"), clock=clock,
+                                    chat_host=settings.chat_host)
         self.monitor = PageMonitor(self.store, clock)
         self.jobs = Jobs(self)
         self.media = Media(self.store, timeout_s=settings.media_timeout_s, fetch=fetch,

@@ -279,12 +279,13 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         to ``get_msg``'s queue, positions to the file at ``marks_path`` (or to
         memory), and nothing is read until ``enable_receiving_msg()``.
 
-        ``first_start_ms`` is the host's first start ever, in epoch ms: the
-        host stores it once and passes the same value on every start; this
-        client never decides it. A fan seen for the first time has every
-        message created at or after it handed out, and nothing older or
-        without a time. None: everything on screen at a fan's first sight is
-        history.
+        ``first_start_ms`` is the first-sight clock, in epoch ms: the time of
+        the page's first ready read ever (owner, 2026-11-16), which the host
+        stores once and passes the same on every start. A fan seen for the
+        first time has every message created at or after it handed out, and
+        nothing older or without a time. None: no ready read yet. Until the
+        first one nothing on screen is new, and that read starts the clock at
+        its own time, the ``at_ms`` the page-state listeners hear it with.
 
         ``active_hours`` is the creator's active hours, ``"HH:MM-HH:MM"`` in
         this process's local time (a window may wrap past midnight), and the

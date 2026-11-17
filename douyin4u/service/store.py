@@ -160,10 +160,18 @@ _MESSAGE_SELECT = (
 )
 
 
+class IndexMadeElsewhere(ValueError):
+    """The index was made for another chat page's host (douyin-mcp.md, The index's page)."""
+
+
 class Store:
     """The index. Safe from any thread; see the module docstring."""
 
-    def __init__(self, path: str, *, clock: Callable[[], int] = now_ms):
+    def __init__(self, path: str, *, clock: Callable[[], int] = now_ms, chat_host: Optional[str] = None):
+        """``chat_host``: the host of the chat page the service drives. The
+        first open writes it into ``meta``, and an index made for another
+        host raises ``IndexMadeElsewhere``: its fans, ledger and first-sight
+        clock mean nothing on this page. None checks nothing (a test's index)."""
         self._clock = clock
         self._lock = threading.RLock()
         # Bumped after every write that added a message (douyin_list_messages' wait_ms).
@@ -174,17 +182,22 @@ class Store:
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
-        with self._write() as db:
-            for table, columns in _ADDED_COLUMNS.items():
-                have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
-                for name, kind in columns:
-                    if name not in have:
-                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
-            # On screen means at a roster read of this run: the last run's does not count.
-            db.execute("UPDATE chats SET on_screen = 0 WHERE on_screen = 1")
-            db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('first_start_ms', ?)",
-                       (str(self._clock()),))
-        self._first_start_ms = int(self._scalar("SELECT value FROM meta WHERE key = 'first_start_ms'"))
+        try:
+            with self._write() as db:
+                if chat_host is not None:
+                    self._bind_chat_host(db, chat_host)
+                for table, columns in _ADDED_COLUMNS.items():
+                    have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                    for name, kind in columns:
+                        if name not in have:
+                            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                # On screen means at a roster read of this run: the last run's does not count.
+                db.execute("UPDATE chats SET on_screen = 0 WHERE on_screen = 1")
+        except IndexMadeElsewhere:
+            self._conn.close()
+            raise
+        first_start = self._scalar("SELECT value FROM meta WHERE key = 'first_start_ms'")
+        self._first_start_ms = None if first_start is None else int(first_start)
         # Since when this process has been recording every line it sends: an
         # own message from before then cannot be told apart (origin unknown).
         self._opened_ms = self._clock()
@@ -192,6 +205,18 @@ class Store:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    @staticmethod
+    def _bind_chat_host(db, chat_host: str) -> None:
+        made_for = db.execute("SELECT value FROM meta WHERE key = 'chat_host'").fetchone()
+        if made_for is None:
+            # A first open; or an index from before the page was recorded, whose
+            # first start is the first process start, not a first ready read.
+            db.execute("DELETE FROM meta WHERE key = 'first_start_ms'")
+            db.execute("INSERT INTO meta (key, value) VALUES ('chat_host', ?)", (chat_host,))
+        elif made_for["value"] != chat_host:
+            raise IndexMadeElsewhere(f"was made for the chat page on {made_for['value']}, and DOUYIN4U_CHAT_URL "
+                                     f"is on {chat_host}: give this service a data directory of its own")
 
     # ------------------------------------------------------------ plumbing
     @contextmanager
@@ -216,8 +241,19 @@ class Store:
             return [dict(r) for r in self._conn.execute(sql, args).fetchall()]
 
     # -------------------------------------------------------- the ingest side
-    def first_start_ms(self) -> int:
+    def first_start_ms(self) -> Optional[int]:
+        """The first-sight clock: the first ready read of the chat page, or None before it."""
         return self._first_start_ms
+
+    def note_ready(self, at_ms: int) -> None:
+        """A ready read of the chat page at ``at_ms``: the first one starts the
+        first-sight clock, stored once and never moved (douyin_list_messages,
+        first sight)."""
+        if self._first_start_ms is not None:
+            return
+        with self._write() as db:
+            db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('first_start_ms', ?)", (str(int(at_ms)),))
+            self._first_start_ms = int(db.execute("SELECT value FROM meta WHERE key = 'first_start_ms'").fetchone()[0])
 
     def positions(self) -> Dict[str, int]:
         return {r["conversation_id"]: r["position"]

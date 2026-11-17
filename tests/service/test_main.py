@@ -11,7 +11,10 @@ Clauses proven here:
 - the flags file: one flag per line, blanks and "#" comments dropped;
 - the bearer token leaves the process environment once it is read, and the
   Chrome the service starts never sees it;
-- first_start_ms is the index's, set at the first start and never moved;
+- first_start_ms is the index's: the first ready read of the chat page,
+  None before it, set once and never moved; an index from before the page
+  was recorded forgets the process start it held;
+- an index made for another chat page's host is refused, one line on stderr;
 - SIGTERM: the process stops Chrome and exits within compose's 30 s.
 """
 
@@ -156,17 +159,6 @@ def test_the_token_leaves_the_environment_once_it_is_read(env, monkeypatch):
     served.service.store.close()
 
 
-def test_first_start_is_the_indexs_set_once_and_never_moved(env, monkeypatch):
-    code, first = _run(env, monkeypatch)
-    at = first.service.sink.first_start_ms()
-    first.service.store.close()
-    time.sleep(0.01)
-    code, second = _run(env, monkeypatch)
-    assert second.service.sink.first_start_ms() == at
-    second.service.store.close()
-
-
-@pytest.mark.xfail(strict=True, reason="G-01: first_start_ms is the first process start, not the first ready read")
 def test_first_start_is_the_first_ready_read_stored_once_and_never_moved(env, monkeypatch):
     """G-01, owner 2026-11-16: the first-sight clock starts at the first time
     the page reads ready; until then nothing is new. A logout, a later login
@@ -188,8 +180,6 @@ def test_first_start_is_the_first_ready_read_stored_once_and_never_moved(env, mo
     second.service.store.close()
 
 
-@pytest.mark.xfail(strict=True, reason="G-01: an index made before the host was recorded keeps a process start "
-                                       "as its first start")
 def test_an_index_from_before_the_page_was_recorded_forgets_its_process_start(env, monkeypatch):
     """Such an index holds the first process start as its first start, not a
     first ready read: a container deployed days before its first login would
@@ -207,7 +197,6 @@ def test_an_index_from_before_the_page_was_recorded_forgets_its_process_start(en
     served.service.store.close()
 
 
-@pytest.mark.xfail(strict=True, reason="G-01: an index made for another chat page is taken")
 def test_an_index_made_for_another_chat_page_is_refused(env, monkeypatch, capsys):
     """G-01: the fake-page run's index (its fans, its ledger, its first-sight
     clock) never serves the real page."""

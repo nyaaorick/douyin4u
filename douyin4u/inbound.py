@@ -509,11 +509,11 @@ class InboundScanMixin:
         """First sight of a fan, ever: the position they start from, or None
         while their list is still changing.
 
-        What they sent since the service's first start is handed out, what
-        arrived while it was down included; everything older is history and
-        is not (``ingest.first_sight_position``; the first start is the
-        host's, ``Douyin(first_start_ms=...)``, and without one everything
-        on screen is history). Handing out the backlog of a fan never seen
+        What they sent since the first-sight clock (the page's first ready
+        read) is handed out, what arrived while it was down included;
+        everything older is history and is not (``ingest.first_sight_position``;
+        ``Douyin(first_start_ms=...)``, and before the clock everything on
+        screen is history). Handing out the backlog of a fan never seen
         before would have a host answer history as if it were new.
 
         Confirmed by a second read first, so a list that was still filling

@@ -5,8 +5,8 @@
 It reads its environment and nothing else (config.py: the contract's
 Configuration variables, and the image's browser, flags file, profile,
 debug port and active hours), refuses a configuration it cannot run with --
-one line on stderr, a non-zero exit, nothing started -- and then serves
-until it is stopped.
+one line on stderr, a non-zero exit, nothing started; an index made for
+another chat page among them -- and then serves until it is stopped.
 
 The bearer token leaves the process environment once it is read: the Chrome
 the service starts, and anything else it might start, never inherits it
@@ -27,6 +27,7 @@ import sys
 from douyin4u.service import app
 from douyin4u.service.adapter import DouyinChannel
 from douyin4u.service.config import ConfigError, load_settings, page_options
+from douyin4u.service.store import IndexMadeElsewhere
 
 
 def _refuse(why: str) -> int:
@@ -47,6 +48,8 @@ def main(serve=None) -> int:
     channel = DouyinChannel(options.pop("cdp_url"), chat_url=settings.chat_url, **options)
     try:
         service = app.Service(settings, channel)
+    except IndexMadeElsewhere as e:
+        return _refuse(f"the index in DOUYIN4U_DATA_DIR ({settings.data_dir}) {e}")
     except (OSError, sqlite3.Error) as e:
         return _refuse(f"the index in DOUYIN4U_DATA_DIR ({settings.data_dir}) cannot be opened: {e}")
     (serve or app.serve)(service)
