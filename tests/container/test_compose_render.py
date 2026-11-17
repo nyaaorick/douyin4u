@@ -175,7 +175,6 @@ def test_fake_override_opens_a_full_day_window_and_small_send_caps(render):
     assert 0 < int(env["DOUYIN4U_MAX_SENDS_PER_HOUR"]) <= int(env["DOUYIN4U_MAX_SENDS_PER_DAY"]) <= 100
 
 
-@pytest.mark.xfail(strict=True, reason="G-01: the fake-page run shares the real service's profile and data volumes")
 def test_fake_override_runs_the_service_on_volumes_of_its_own(render):
     """A fake-page run on the real service's volumes leaves its first start, its fake fans and its ledger in the index
     the real service later opens (G-01), and a Chrome profile that has seen the fake page."""
