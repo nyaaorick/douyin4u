@@ -228,7 +228,6 @@ def test_self_only_turning_true_updates_the_message_in_place(ctx, store):
     assert call_messages(ctx, direction="backward")["messages"][0]["self_only"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="a self_only re-offer of a message the index never held is inserted, late")
 def test_a_self_only_flip_of_a_message_the_index_never_held_is_not_delivered_late(ctx, store):
     """A gap that does not close leaves what sat in it behind the position, "not delivered later" (douyin-mcp.md,
     a gap). An own message there that the panel shows later flagged self_only is offered again, as a flip, and

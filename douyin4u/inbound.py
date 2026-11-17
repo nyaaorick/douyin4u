@@ -650,7 +650,9 @@ class InboundScanMixin:
         did not hand out, below the position, if it was made since the host's
         first start: the index holds it from before a restart, with whatever
         flag it had then (history before the first start was never stored, so
-        it is not offered). False when the sink refused it, and the same flip
+        it is not offered). Whether the sink holds it is the sink's to know: one
+        that sat in a gap given up is offered too, and the sink stores nothing
+        it does not hold. False when the sink refused it, and the same flip
         is offered again on a later read."""
         position = self._sink.position(sec_uid)
         if position is None:

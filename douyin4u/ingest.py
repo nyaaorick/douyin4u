@@ -335,5 +335,7 @@ class Sink(Protocol):
         A message already handed out can come again, once, with ``self_only``
         now True (Douyin kept it to its sender): the same ``id``, the same
         ``seq``, and the fan's *current* position, which has not moved. The
-        sink updates the stored message in place."""
+        sink updates the stored message in place, and stores none it does not
+        hold: what sat below the position was never delivered, and is not
+        later."""
 

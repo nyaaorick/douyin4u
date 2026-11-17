@@ -295,19 +295,28 @@ class Store:
         skipped, so a redelivery after a failed write changes nothing -- except
         ``self_only`` turning true, the one delivery signal there is, which is
         recorded in place: no new seq, so a forward cursor does not show it
-        again; a backward read does. It never turns false again. Returns the
-        rows inserted. Raises, with nothing written, when any part fails.
+        again; a backward read does. It never turns false again. A message
+        not held that is at or below the position is not inserted: it is
+        history, or sat in a gap that was given up, and that is "not delivered
+        later" (douyin-mcp.md, a gap) -- which is all a ``self_only`` flip of
+        one is, offered again by the page side. Returns the rows inserted.
+        Raises, with nothing written, when any part fails.
         """
         at = self._clock()
         inserted = []
         with self._write() as db:
             self._ensure_chat(db, conversation_id, at)
+            kept = db.execute("SELECT position FROM positions WHERE conversation_id = ?",
+                              (conversation_id,)).fetchone()
+            behind = kept["position"] if kept else None
             for msg in messages:
                 if db.execute("SELECT 1 FROM messages WHERE conversation_id = ? AND server_id = ?",
                               (conversation_id, msg.server_id)).fetchone():
                     if msg.self_only:
                         db.execute("UPDATE messages SET self_only = 1 WHERE conversation_id = ? AND server_id = ?",
                                    (conversation_id, msg.server_id))
+                    continue
+                if behind is not None and msg.seq <= behind:
                     continue
                 inserted.append(self._insert_message(db, conversation_id, msg, at))
             db.execute(
