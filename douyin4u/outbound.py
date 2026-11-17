@@ -48,10 +48,8 @@ STATUS_PARTIAL = 1
 STATUS_UNCONFIRMED = 2
 STATUS_FAILED = -1
 STATUS_NOT_RUNNING = -2
-# Withdrawn before it started because its caller's timeout ran out, or
-# cancelled by its caller: either way no key was pressed and none will be.
-STATUS_TIMEOUT = -3
 STATUS_EMPTY = -4
+# Cancelled by its caller before it started: no key was pressed and none will be.
 STATUS_CANCELLED = -5
 
 # After Enter, the panel is polled for the line's own new bubble this often,
@@ -180,8 +178,8 @@ class SendResult(NamedTuple):
     ``lines`` holds each attempted line's ``LineOutcome`` in order, and
     ``reason`` says why the send stopped short (empty when it did not).
 
-    ``STATUS_TIMEOUT`` promises more than "no answer in time": the send was
-    withdrawn before a single key was pressed, so it will never go out later.
+    ``STATUS_CANCELLED`` promises more than "no answer": the send was withdrawn
+    before a single key was pressed, so it will never go out later.
     """
 
     status: int
@@ -256,7 +254,7 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
     ``type_line(line, before_enter)`` sends one line and answers its
     ``LineOutcome``, and ``notify_sent(sec_uid, line)`` hears of each line
     that was sent. ``before_enter(sec_uid, index, line)``, when given, runs
-    right before each line's Enter (see Douyin.send_text). ``guard()``, when
+    right before each line's Enter (see Douyin.submit_text). ``guard()``, when
     given, is asked before each line's first key and again before its Enter
     (see send_line). ``pause(ms)``, when given, waits out the reading pause
     and the gaps between lines (the client's, which reads the conversation

@@ -2,11 +2,10 @@
 
 """submit_text: a send handed to the page thread, and a handle to follow it.
 
-send_text is submit_text and a wait (its own tests are test_client_outbound's
-send_text section, unchanged). These cover what only the handle gives: an
-answer at once, ``started`` and ``done`` while it runs, and ``cancel()``
-before it starts -- what a job queue needs to own a send without a thread
-blocked on each one.
+The handle is what a job queue needs to own a send without a thread blocked on
+each one: an answer at once, ``started`` and ``done`` while it runs, and
+``cancel()`` before it starts. (What a send's outcome is for each way the page
+thread can end it is test_client_outbound's queued-sends section.)
 """
 
 import threading

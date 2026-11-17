@@ -2,13 +2,10 @@
 
 """Sending: humanized typing, proof on the page, and the cross-thread contract.
 
-The typing tests were CowAgent's; the ``send_text`` tests are new with
-douyin4u, which is the first place a send can be withdrawn for certain rather
-than "may still go out once the loop recovers".
+The typing tests were CowAgent's; the queue tests are new with douyin4u, which
+is the first place a send can be withdrawn for certain rather than "may still
+go out once the loop recovers".
 """
-
-import threading
-import time
 
 import pytest
 
@@ -21,7 +18,6 @@ from douyin4u import (
     STATUS_NOT_RUNNING,
     STATUS_OK,
     STATUS_PARTIAL,
-    STATUS_TIMEOUT,
     STATUS_UNCONFIRMED,
 )
 from douyin4u.outbound import LineOutcome, composer_holds
@@ -385,7 +381,7 @@ def test_a_line_whose_hook_raises_is_not_sent_and_the_send_stops(client):
     assert page.delivered == [] and page.composer == ""
 
 
-def test_send_text_hands_its_hook_to_the_page_thread(client):
+def test_a_send_hands_its_hook_to_the_page_thread(client):
     client._running = True
     seen = []
     client._send_now = lambda sec_uid, text, before_enter=None: seen.append(before_enter) or reported(text, 1)
@@ -393,8 +389,7 @@ def test_send_text_hands_its_hook_to_the_page_thread(client):
     def hook(sec_uid, index, line):
         pass
 
-    threading.Timer(0.05, client._run_sends).start()
-    client.send_text("你好", "fan1", timeout=5, before_enter=hook)
+    _send(client, "你好", before_enter=hook)
 
     assert seen == [hook]
 
@@ -418,9 +413,8 @@ def test_a_send_that_raised_after_two_of_three_lines_reports_the_two(client):
     client._running = True
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True)])
     client._type_and_send_line = _raising_on("三")
-    threading.Timer(0.05, client._run_sends).start()
 
-    result = client.send_text("一\n二\n三", "fan1", timeout=5)
+    result = _send(client, "一\n二\n三")
 
     assert result[:3] == (STATUS_PARTIAL, 2, 3)
     assert [(o.outcome, o.reason) for o in result.lines] == [
@@ -443,9 +437,8 @@ def test_a_line_entered_with_no_bubble_is_unconfirmed_not_failed(client):
     it. Enter was pressed: the line may be on the fan's screen."""
     client._running = True
     client._page = FakeSendPage(roster=[row("fan1", index=0, is_active=True)], enter_behaviour="empty_only")
-    threading.Timer(0.05, client._run_sends).start()
 
-    result = client.send_text("你好呀", "fan1", timeout=5)
+    result = _send(client, "你好呀")
 
     assert result.status >= 0 and result.status not in (STATUS_OK, STATUS_PARTIAL)
     assert result.status == STATUS_UNCONFIRMED
@@ -531,36 +524,20 @@ def test_a_click_that_opened_another_conversation_is_refused(client):
     assert page.clicked == ["fan2"]
 
 
-# --------------------------------------------------------------- send_text
-def _serve(client, sent_lines, delay=0.0):
-    """Run the page thread's send pass once a command is queued."""
-    client._send_now = lambda sec_uid, text, before_enter=None: (time.sleep(delay), reported(text, sent_lines))[1]
-
-    def _pump():
-        deadline = time.monotonic() + 5
-        while client._commands.empty() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        client._run_sends()
-
-    thread = threading.Thread(target=_pump, daemon=True)
-    thread.start()
-    return thread
-
-
-def test_send_text_waits_for_the_page_thread_and_reports_in_full(client):
+# --------------------------------------------------------------- queued sends
+def _send(client, text, receiver="fan1", **kw):
+    """A send handed to the page thread and run by its send pass, here on the
+    test's own thread: the handle's result."""
     client._running = True
-    _serve(client, 2)
-
-    result = client.send_text("一\n二", "fan1", timeout=5)
-
-    assert result[:3] == (STATUS_OK, 2, 2)
+    handle = client.submit_text(text, receiver, **kw)
+    client._run_sends()
+    return handle.result
 
 
 def test_a_send_that_stopped_partway_says_how_far_it_got(client):
-    client._running = True
-    _serve(client, 1)
+    client._send_now = lambda sec_uid, text, before_enter=None: reported(text, 1)
 
-    result = client.send_text("一\n二\n三", "fan1", timeout=5)
+    result = _send(client, "一\n二\n三")
 
     assert result[:3] == (STATUS_PARTIAL, 1, 3)
     assert [line.outcome for line in result.lines] == [LINE_SENT, LINE_NOT_SENT]
@@ -568,85 +545,44 @@ def test_a_send_that_stopped_partway_says_how_far_it_got(client):
 
 
 def test_a_send_where_nothing_went_out_is_failed(client):
-    client._running = True
-    _serve(client, 0)
+    client._send_now = lambda sec_uid, text, before_enter=None: reported(text, 0)
 
-    assert client.send_text("一", "fan1", timeout=5).status == STATUS_FAILED
-
-
-def test_a_send_nobody_picked_up_is_withdrawn_and_never_goes_out_later(client):
-    """The old queue could only warn that a timed-out send "may still go out
-    once the loop recovers". A withdrawn command is skipped for certain."""
-    client._running = True
-    client._send_now = lambda sec_uid, text, before_enter=None: pytest.fail("a withdrawn send must never run")
-
-    result = client.send_text("你好", "fan1", timeout=0.05)
-    client._run_sends()  # the page recovers after the caller gave up
-
-    assert result[:3] == (STATUS_TIMEOUT, 0, 1)
-
-
-def test_a_send_already_typing_is_waited_out_rather_than_cut_off(client):
-    client._running = True
-    _serve(client, 1, delay=0.3)
-
-    result = client.send_text("你好", "fan1", timeout=0.1)
-
-    assert result.status == STATUS_OK
-
-
-def test_a_stopped_client_refuses_rather_than_hanging(client):
-    assert client.send_text("你好", "fan1", timeout=5).status == STATUS_NOT_RUNNING
+    assert _send(client, "一").status == STATUS_FAILED
 
 
 @pytest.mark.parametrize("text, receiver", [("", "fan1"), ("  \n ", "fan1"), ("你好", ""), ("你好", "  ")])
 def test_an_empty_message_or_receiver_is_refused(client, text, receiver):
     client._running = True
-    assert client.send_text(text, receiver, timeout=5).status == STATUS_EMPTY
+
+    assert client.submit_text(text, receiver).result.status == STATUS_EMPTY
     assert client._commands.empty()
 
 
 def test_a_send_that_raised_still_answers_its_caller(client):
-    client._running = True
     client._send_now = lambda sec_uid, text, before_enter=None: (_ for _ in ()).throw(RuntimeError("page gone"))
-    threading.Timer(0.05, client._run_sends).start()
 
-    assert client.send_text("你好", "fan1", timeout=5).status == STATUS_FAILED
+    assert _send(client, "你好").status == STATUS_FAILED
 
 
 def test_sends_still_queued_when_the_loop_ends_are_answered(client):
     client._running = True
-    threading.Timer(0.05, client._fail_pending_sends).start()
+    handle = client.submit_text("你好", "fan1")
 
-    assert client.send_text("你好", "fan1", timeout=5).status == STATUS_NOT_RUNNING
+    client._fail_pending_sends()
 
-
-def test_a_client_that_stops_while_a_send_waits_answers_it(client):
-    """Even with no timeout: a send nobody will ever run must not block forever."""
-    client._running = True
-    threading.Timer(0.05, client.cleanup).start()
-
-    assert client.send_text("你好", "fan1").status == STATUS_NOT_RUNNING
+    assert handle.result.status == STATUS_NOT_RUNNING
 
 
 def test_several_queued_sends_go_out_in_order_in_one_pass(client):
     client._running = True
     order = []
     client._send_now = lambda sec_uid, text, before_enter=None: order.append(text) or reported(text, 1)
-    results = []
-    threads = [
-        threading.Thread(target=lambda t=t: results.append(client.send_text(t, "fan1", timeout=5)))
-        for t in ("一", "二", "三")
-    ]
-    for thread in threads:
-        thread.start()
-        time.sleep(0.02)
+    handles = [client.submit_text(text, "fan1") for text in ("一", "二", "三")]
+
     client._run_sends()
-    for thread in threads:
-        thread.join(2)
 
     assert order == ["一", "二", "三"]
-    assert [r.status for r in results] == [STATUS_OK] * 3
+    assert [handle.result.status for handle in handles] == [STATUS_OK] * 3
 
 
 # ------------------------------------------------ the send-file dialog (G-12)

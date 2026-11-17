@@ -15,9 +15,9 @@ as a small client:
   (``Douyin(sink=...)``, see ``ingest.Sink``) that keeps the messages and
   each fan's position itself, with ``first_start_ms`` and ``active_hours``
   saying what a new fan's history is and when a conversation may be opened,
-* ``submit_text()`` queues a reply from any thread and returns a handle;
-  ``send_text()`` submits and waits for its ``SendResult``; ``submit_image()``
-  queues a picture the same way,
+* ``submit_text()`` queues a reply from any thread and returns a handle that
+  says how it ended (a ``SendResult``); ``submit_image()`` queues a picture
+  the same way,
 * ``get_contacts()`` is the conversation roster last seen on screen,
 * ``cleanup()`` detaches, and stops Chrome only if this client started it.
 
@@ -53,8 +53,7 @@ probe that established them):
 **Threading.** Playwright's sync API is bound to the thread that started it,
 so this client runs one dedicated thread for its whole life and that thread is
 the *only* one that ever touches ``self._page``. Everything public is safe
-from any other thread: ``submit_text`` queues a send for the page thread, and
-``send_text`` waits for its result.
+from any other thread: ``submit_text`` queues a send for the page thread.
 
 **Pacing is not decoration.** On 2026-09-15 the test account was logged out
 by risk control, a bot-verification widget having appeared first. The
@@ -90,7 +89,6 @@ from douyin4u.outbound import (
     STATUS_CANCELLED,
     STATUS_EMPTY,
     STATUS_NOT_RUNNING,
-    STATUS_TIMEOUT,
     SendResult,
     reply_lines,
 )
@@ -105,10 +103,6 @@ _DEFAULT_TICK_MAX_SECONDS = 5.0
 # How often the page thread checks that the page still offers every handle the
 # scripts read (page/health.py): one read-only evaluate().
 _DEFAULT_SELECTOR_CHECK_SECONDS = 60.0
-
-# How often a caller blocked in send_text() looks up to check the page thread
-# is still there to answer it.
-_SEND_WAIT_SLICE_SECONDS = 0.5
 
 SentListener = Callable[[str, str], None]
 # (state, detail, at_ms): see Douyin.add_page_state_listener.
@@ -629,38 +623,6 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         else:
             self._commands.put(handle)
         return handle
-
-    def send_text(self, msg: str, receiver: str, timeout: Optional[float] = None, *,
-                  before_enter: Optional[Callable[[str, int, str], None]] = None) -> SendResult:
-        """``submit_text``, then wait for the outcome.
-
-        After ``timeout`` seconds a send that has not started is withdrawn
-        (``STATUS_TIMEOUT``: nothing went out, and nothing will). One that is
-        already typing is waited out instead: cutting it off would leave half
-        a reply on the fan's screen and a composer full of the rest.
-        """
-        handle = self.submit_text(msg, receiver, before_enter=before_enter)
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            slice_seconds = _SEND_WAIT_SLICE_SECONDS
-            if deadline is not None:
-                slice_seconds = max(0.0, min(slice_seconds, deadline - time.monotonic()))
-            if handle.wait(slice_seconds) is not None:
-                return handle.result
-            # A page thread that stopped after the check in submit_text never
-            # runs this send, and nothing else would ever answer it.
-            if not self._running and handle._withdraw(STATUS_NOT_RUNNING):
-                return handle.result
-            if deadline is not None and time.monotonic() >= deadline:
-                break
-        if handle._withdraw(STATUS_TIMEOUT):
-            logger.warning(
-                f"[Douyin4u] send to {handle.receiver} withdrawn after {timeout:.0f}s waiting for "
-                "the page -- it may be logged out or challenged; nothing was sent"
-            )
-            return handle.result
-        # Already typing: the page thread finishes every send it takes.
-        return handle.wait()
 
     def cleanup(self, wait_seconds: Optional[float] = None) -> bool:
         """Ask the page thread to stop, and stop the Chrome this client started.

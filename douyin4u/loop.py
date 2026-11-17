@@ -323,8 +323,8 @@ class PageLoop:
         it reached the page, so it goes back to the front of the queue
         (contract, douyin_send_text: "before the first line nothing is typed
         and the job is queued again"). Every other command that is taken is
-        finished whatever happens to it -- a caller blocked in ``send_text``
-        must never be left waiting on one that raised.
+        finished whatever happens to it -- a caller waiting on its handle must
+        never be left waiting on one that raised.
 
         False when it stopped because the page is not ready, True otherwise.
         """
