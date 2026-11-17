@@ -43,7 +43,8 @@ NEXT_ACTION_MESSAGES = {
     "none": "Nothing to do.",
     "wait": "Wait; the service is starting or recovering by itself.",
     "scan_qr": "Douyin is logged out: a person logs in on the chat page through noVNC (QR code).",
-    "complete_security_verification": "Douyin shows a bot-verification challenge: a person clears it through noVNC.",
+    "complete_security_verification": ("Douyin shows a verification (a bot check, or the face or SMS check "
+                                       "after a login): a person clears it through noVNC."),
     "check_runtime": "The browser, the page thread or the index needs a person: see douyin_get_diagnostics.",
     "upgrade_adapter": "Douyin's page no longer reads as expected: the selectors need updating.",
 }

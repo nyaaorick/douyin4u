@@ -658,7 +658,8 @@ class PageLoop:
             logger.info(f"{prefix} chat page is ready")
         elif state == PAGE_CHALLENGE:
             logger.error(
-                f"{prefix} a bot-verification challenge is on screen -- sending is "
+                f"{prefix} a verification is on screen (a bot check, or the face or SMS check after "
+                "a login) -- sending is "
                 "suspended. Solve it by hand in the attached browser; do not "
                 "restart at it."
             )
