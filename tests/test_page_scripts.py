@@ -15,7 +15,7 @@ import pytest
 
 from douyin4u import Douyin
 from fake_douyin import fake_image
-from fakes import CDP_URL
+from fakes import CDP_URL, RecordingSink
 from douyin4u.ingest import read_panel_messages
 from douyin4u.page.chat_page import ChatPage
 from douyin4u.page.scripts import (
@@ -264,7 +264,7 @@ def test_a_modal_of_unknown_markup_over_the_chat_reads_as_covered(fake_page):
 def test_a_renamed_fiber_prop_is_not_ready_for_the_client(fake_page, fake_site):
     """The plan's red test for F04, on the real script: the conversation
     prop renamed by a front-end deploy."""
-    dy = Douyin(CDP_URL, chat_url=f"{fake_site}/chat")
+    dy = Douyin(CDP_URL, sink=RecordingSink(), chat_url=f"{fake_site}/chat")
     dy._page = fake_page
     load(fake_page)
     assert dy._detect_page_state() == "ready"

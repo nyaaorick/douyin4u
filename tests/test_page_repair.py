@@ -13,7 +13,7 @@ import pytest
 from douyin4u import Douyin
 from douyin4u.page.scripts import JS_DETECT_STATE
 from fake_chrome import Clock
-from fakes import CDP_URL, CHAT_URL, FakePage
+from fakes import CDP_URL, CHAT_URL, FakePage, RecordingSink
 
 READY = {"challenge": False, "logged_out": False, "chat_ready": True, "ready_state": "complete"}
 LOADING = dict(READY, chat_ready=False, ready_state="interactive")
@@ -51,7 +51,7 @@ class ChangingPage(FakePage):
 
 
 def _client(page, clock=None, **options):
-    dy = Douyin(CDP_URL, clock=clock or Clock(), **options)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), clock=clock or Clock(), **options)
     dy._page = page
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
@@ -243,7 +243,7 @@ def test_with_its_switch_on_an_uncovered_chat_not_rendered_tab_is_reloaded_and_a
     clock = Clock()
     for state, reloaded in ((NOT_RENDERED, ["load"]), (UNPARSED, ["load"]), (COVERED, [])):
         page = ChangingPage(READY, state)
-        dy = Douyin(CDP_URL, clock=clock, reload_uncovered_not_rendered=True)
+        dy = Douyin(CDP_URL, sink=RecordingSink(), clock=clock, reload_uncovered_not_rendered=True)
         dy._page = page
         dy._running = True
         dy._tick()
@@ -319,7 +319,7 @@ def test_a_recorded_reload_time_ahead_of_the_clock_counts_as_now():
 
 def test_nothing_to_reload_is_no_reload_available():
     """The page side cannot reload without a page thread and a tab."""
-    assert Douyin(CDP_URL).status().reload_available is False
+    assert Douyin(CDP_URL, sink=RecordingSink()).status().reload_available is False
 
 
 # ------------------------------------- persistent failures escalate (F28)
@@ -341,7 +341,6 @@ def _passes(dy, n):
 def test_a_pass_that_fails_every_time_is_not_reported_ready():
     """A tick error used to be logged every 2-5 s with the status ready."""
     dy, heard = _client(FakePage())
-    dy.enable_receiving_msg()
     dy._scan_inbound = lambda: (_ for _ in ()).throw(RuntimeError("roster walk blew up"))
 
     _passes(dy, 3)
@@ -369,7 +368,6 @@ def test_each_return_from_a_wrong_page_and_its_failure_is_counted_and_told():
 
 def test_a_pass_that_goes_through_again_reads_ready_at_once():
     dy, heard = _client(FakePage())
-    dy.enable_receiving_msg()
     scans = []
 
     def scan():
@@ -389,7 +387,6 @@ def test_a_pass_that_keeps_failing_gets_the_hours_reload_after_60_s():
     clock = Clock()
     page = ChangingPage(READY)
     dy, _ = _client(page, clock)
-    dy.enable_receiving_msg()
     dy._scan_inbound = lambda: (_ for _ in ()).throw(RuntimeError("roster walk blew up"))
     left = [20]
 

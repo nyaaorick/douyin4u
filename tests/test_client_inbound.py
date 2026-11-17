@@ -4,7 +4,7 @@
 
 Every test here pins an incident from CowAgent's Douyin channel, which owned
 this logic before it moved into douyin4u; the dates say which. What used to be
-asserted as "produced to the agent" is now "handed out by get_msg", because
+asserted as "produced to the agent" is now "handed to the sink", because
 who gets answered is the host's decision, not the client's.
 """
 
@@ -14,11 +14,9 @@ import time
 
 import pytest
 
-import douyin4u.marks as marks_module
 from douyin4u import Douyin
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
-from douyin4u.marks import InboundMarks
-from fakes import CDP_URL, FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
+from fakes import CDP_URL, FakePage, RecordingSink, drain, drained, msg_rows, panel, row
 
 
 # ------------------------------------------------------------ first sight
@@ -30,15 +28,14 @@ def test_first_sight_of_a_fan_starts_after_the_newest_message_and_hands_out_noth
 
     assert trusted is True
     assert out == []
-    assert client._marks.seq("fan1") == 60
+    assert client._sink.position("fan1") == 60
 
 
 FIRST_START = 1_789_000_000_000
 
 
 def _first_start_client(**page):
-    dy = Douyin(CDP_URL, first_start_ms=FIRST_START)
-    dy.enable_receiving_msg()
+    dy = Douyin(CDP_URL, sink=RecordingSink(), first_start_ms=FIRST_START)
     dy._page = FakePage(**page)
     return dy
 
@@ -59,7 +56,7 @@ def test_a_new_fans_messages_since_the_first_start_are_delivered_and_their_histo
     out, trusted = drain(dy)
 
     assert ([m.content for m in out], trusted) == (["在吗", "人呢"], True)
-    assert dy._marks.seq("fan1") == 62
+    assert dy._sink.position("fan1") == 62
 
 
 def test_with_no_first_start_yet_the_first_ready_read_starts_the_clock():
@@ -67,8 +64,7 @@ def test_with_no_first_start_yet_the_first_ready_read_starts_the_clock():
     is the first time the page reads ready, not the first process start.
     Before it nothing is new; what a fan first seen after it sent since then
     is delivered, and the listeners hear that read at the clock's time."""
-    dy = Douyin(CDP_URL, clock=lambda: FIRST_START)
-    dy.enable_receiving_msg()
+    dy = Douyin(CDP_URL, sink=RecordingSink(), clock=lambda: FIRST_START)
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event))
     dy._page = page = FakePage(roster=[row("fan1", last_seq=59, index=0, is_active=True)],
@@ -82,7 +78,7 @@ def test_with_no_first_start_yet_the_first_ready_read_starts_the_clock():
 
     assert heard[0] == ("ready", None, FIRST_START)
     assert [m.content for m in drained(dy)] == ["登录后"]
-    assert (dy._marks.seq("fan1"), dy._marks.seq("fan2")) == (59, 1)
+    assert (dy._sink.position("fan1"), dy._sink.position("fan2")) == (59, 1)
 
 
 def test_a_message_with_no_time_is_history_on_first_sight():
@@ -93,7 +89,7 @@ def test_a_message_with_no_time_is_history_on_first_sight():
     out, trusted = drain(dy)
 
     assert (out, trusted) == ([], True)
-    assert dy._marks.seq("fan1") == 60
+    assert dy._sink.position("fan1") == 60
 
 
 def test_first_sight_waits_while_the_list_is_still_filling_in(client):
@@ -106,7 +102,7 @@ def test_first_sight_waits_while_the_list_is_still_filling_in(client):
 
     assert trusted is False
     assert out == []
-    assert client._marks.seq("fan1") is None
+    assert client._sink.position("fan1") is None
 
 
 def test_first_sight_never_starts_from_an_empty_list(client):
@@ -117,7 +113,7 @@ def test_first_sight_never_starts_from_an_empty_list(client):
     _, trusted = drain(client)
 
     assert trusted is False
-    assert client._marks.seq("fan1") is None
+    assert client._sink.position("fan1") is None
 
 
 def test_a_fan_first_seen_through_a_scrolled_up_panel_is_not_baselined_there(client):
@@ -126,12 +122,12 @@ def test_a_fan_first_seen_through_a_scrolled_up_panel_is_not_baselined_there(cli
     client._page = FakePage(panel=dict(panel(msg_rows(63)), scrolled_px=1400))
 
     assert client._drain_open_panel("fan1", [row("fan1", last_seq="86")]) is False
-    assert client._marks.seq("fan1") is None
+    assert client._sink.position("fan1") is None
 
 
 # ------------------------------------------------------------- past the mark
 def test_a_message_past_the_mark_is_handed_out_exactly_once(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(59), msg_rows(60), msg_rows(61, "新消息")))
 
     first, _ = drain(client)
@@ -139,11 +135,11 @@ def test_a_message_past_the_mark_is_handed_out_exactly_once(client):
 
     assert [m.content for m in first] == ["新消息"]
     assert second == []
-    assert client._marks.seq("fan1") == 61
+    assert client._sink.position("fan1") == 61
 
 
 def test_a_handed_out_message_carries_its_ids_its_fan_and_its_time(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(61, "在吗", created_at_ms=1789653186726)))
 
     (msg,), _ = drain(client)
@@ -152,36 +148,12 @@ def test_a_handed_out_message_carries_its_ids_its_fan_and_its_time(client):
     assert (msg.peer, msg.is_self, msg.created_at_ms) == ("fan1", False, 1789653186726)
 
 
-def test_a_position_that_cannot_be_saved_stays_and_its_message_is_handed_out_once(client, tmp_path, monkeypatch):
-    """F05: a failed save was logged and ignored, so the position ran ahead of
-    anything durable and a restart replayed the message. Now the position
-    stays until it is saved; meanwhile the message is offered again, and
-    still reaches get_msg once."""
-    path = str(tmp_path / "inbound_marks.json")
-    client._marks.path = path
-    client._marks.advance("fan1", tracked(60))
-    client._page = FakePage(panel=panel(msg_rows(60), msg_rows(61, "新消息")))
-
-    def disk_full(*args, **kwargs):
-        raise OSError(28, "No space left on device")
-    monkeypatch.setattr(marks_module.os, "replace", disk_full)
-    first, _ = drain(client)
-    again, _ = drain(client)
-
-    assert client._marks.seq("fan1") == 60 and InboundMarks(path).seq("fan1") == 60
-    monkeypatch.undo()
-    saved, _ = drain(client)
-
-    assert client._marks.seq("fan1") == 61 and InboundMarks(path).seq("fan1") == 61
-    assert [m.content for m in first + again + saved] == ["新消息"]
-
-
 def test_the_2026_09_17_empty_read_replay_cannot_happen(client):
     """06:52:42 live: a read caught the list empty while it reloaded, the old
     position cursor dropped to 0, and the next read replayed seq 59-78 -- the
     whole window -- answering old messages again on the real account and
     filing old replies as typed by hand."""
-    client._marks.advance("fan1", tracked(78))
+    client._sink.positions["fan1"] = 78
     window = panel(*[msg_rows(seq, f"old {seq}", is_me=seq % 2 == 0) for seq in range(59, 79)])
     client._page = FakePage(panels=[panel(), window])
 
@@ -189,20 +161,20 @@ def test_the_2026_09_17_empty_read_replay_cannot_happen(client):
     loaded, _ = drain(client)
 
     assert loading == [] and loaded == []
-    assert client._marks.seq("fan1") == 78
+    assert client._sink.position("fan1") == 78
 
 
 def test_rows_still_belonging_to_the_previous_conversation_are_ignored(client):
     """Right after a switch the roster highlight can already say fan1 while
     the list still shows someone else's messages."""
-    client._marks.advance("fan1", tracked(10))
+    client._sink.positions["fan1"] = 10
     client._page = FakePage(panel=panel(msg_rows(11, "别人的消息", short_id="someone_else")))
 
     out, trusted = drain(client)
 
     assert trusted is False
     assert out == []
-    assert client._marks.seq("fan1") == 10
+    assert client._sink.position("fan1") == 10
 
 
 def test_a_read_stopped_at_an_unacknowledged_bubble_is_not_up_to_date(client):
@@ -210,7 +182,7 @@ def test_a_read_stopped_at_an_unacknowledged_bubble_is_not_up_to_date(client):
     stops before the bubble, which has no ids yet, so #61 is not read; the
     drain must not report the conversation as read up to date, or a caller
     would take #61 as seen."""
-    client._marks.advance("fan1", tracked(58))
+    client._sink.positions["fan1"] = 58
     sending = [dict(msg_rows(60, "收到", is_me=True)[0], server_id="", seq="")]
     client._page = FakePage(panels=[
         panel(msg_rows(59, "在吗"), sending, msg_rows(61, "人呢")),
@@ -227,7 +199,7 @@ def test_a_read_stopped_at_an_unacknowledged_bubble_is_not_up_to_date(client):
 
 
 def test_older_history_loaded_by_scrolling_up_is_not_new(client):
-    client._marks.advance("fan1", tracked(78))
+    client._sink.positions["fan1"] = 78
     client._page = FakePage(panel=panel(*[msg_rows(seq) for seq in range(20, 79)]))
 
     out, _ = drain(client)
@@ -236,7 +208,7 @@ def test_older_history_loaded_by_scrolling_up_is_not_new(client):
 
 
 def test_two_identical_messages_in_a_row_are_both_handed_out(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(61, "dd"), msg_rows(62, "dd")))
 
     out, _ = drain(client)
@@ -248,31 +220,31 @@ def test_rows_are_dropped_when_the_panel_switched_conversation_mid_read(client):
     """The operator shares this browser and can click away at any moment.
     Rows read after such a switch belong to a different fan and must never be
     filed under the expected fan's id."""
-    client._marks.advance("fan1", tracked(10))
+    client._sink.positions["fan1"] = 10
     client._page = FakePage(active_sec_uid="fan2", panel=panel(msg_rows(11, "另一个人的消息")))
 
     out, trusted = drain(client)
 
     assert trusted is False
     assert out == []
-    assert client._marks.seq("fan1") == 10
+    assert client._sink.position("fan1") == 10
 
 
 def test_a_failed_panel_read_leaves_the_mark_alone(client):
-    client._marks.advance("fan1", tracked(5))
+    client._sink.positions["fan1"] = 5
     client._page = FakePage(panel_raises=True)
 
     out, trusted = drain(client)
 
     assert trusted is False
     assert out == []
-    assert client._marks.seq("fan1") == 5
+    assert client._sink.position("fan1") == 5
 
 
 def test_the_accounts_own_messages_are_handed_out_flagged_as_self(client):
     """Only the host knows which of them it sent and which a person typed on
     the real page -- so the client hands both out and says which side wrote it."""
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "我来接一下", is_me=True)))
 
     (msg,), _ = drain(client)
@@ -284,7 +256,7 @@ def test_the_accounts_own_messages_are_handed_out_flagged_as_self(client):
 def test_an_own_message_douyin_kept_to_this_account_says_so(client):
     """2026-09-21: every message sent from the creator-center chat was stored
     as visible to its sender only, and nothing on this side said otherwise."""
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     rows = [dict(r, self_only=True, callback_code="8101") for r in msg_rows(1, "在的", is_me=True)]
     client._page = FakePage(panel=panel(rows))
 
@@ -295,7 +267,7 @@ def test_an_own_message_douyin_kept_to_this_account_says_so(client):
 
 def test_a_non_text_message_is_handed_out_with_its_type(client):
     """Classified in the browser; what to do with a picture is the host's call."""
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "", kind="image")))
 
     (msg,), _ = drain(client)
@@ -309,7 +281,7 @@ def test_an_image_is_handed_out_with_its_pictures_key_and_urls(client):
     content = json.dumps({"resource_url": {
         "skey": "ab" * 32, "data_size": 99, "origin_url_list": ["https://o/1", "https://o/2"],
         "large_url_list": ["https://l/1"], "thumb_url_list": ["https://t/1"]}})
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "", kind="image", content=content)))
 
     (msg,), _ = drain(client)
@@ -321,7 +293,7 @@ def test_an_image_is_handed_out_with_its_pictures_key_and_urls(client):
 
 # ---------------------------------------------------------------- voice notes
 def test_a_voice_note_with_its_transcript_is_handed_out_as_voice_with_the_text(client):
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "语音语音语音。", kind="voice")))
 
     (msg,), trusted = drain(client)
@@ -333,7 +305,7 @@ def test_a_voice_note_with_its_transcript_is_handed_out_as_voice_with_the_text(c
 def test_a_voice_note_without_text_is_held_and_its_transcript_asked_for_once(client, no_voice_delay):
     """Nothing behind it goes out first, the mark stays before it, and a
     second read inside the wait does not click 转文字 again."""
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "在吗"), msg_rows(2, "", kind="voice"), msg_rows(3, "听到没")))
 
     first, trusted = drain(client)
@@ -342,11 +314,11 @@ def test_a_voice_note_without_text_is_held_and_its_transcript_asked_for_once(cli
     assert [m.content for m in first] == ["在吗"] and second == []
     assert trusted is False
     assert client._page.voice_converts == ["sid2"]
-    assert client._marks.seq("fan1") == 1
+    assert client._sink.position("fan1") == 1
 
 
 def test_a_held_voice_note_goes_out_with_its_text_once_the_transcript_appears(client):
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panels=[
         panel(msg_rows(1, "", kind="voice"), msg_rows(2, "听到没")),
         panel(msg_rows(1, "为什么抖音可以发语音消息？", kind="voice"), msg_rows(2, "听到没")),
@@ -362,7 +334,7 @@ def test_a_held_voice_note_goes_out_with_its_text_once_the_transcript_appears(cl
 
 def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(client, caplog, no_voice_delay):
     """No transcript is not an empty one: the contract's text is null."""
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
     drain(client)
     sec_uid, _since = client._voice_waits["sid1"]
@@ -378,7 +350,7 @@ def test_a_voice_note_still_without_text_after_the_wait_goes_out_with_no_text(cl
 def test_a_held_voice_note_that_was_recalled_is_forgotten(client, no_voice_delay):
     """Addendum bug 3: an entry left only when its note came back, so a note
     recalled while held stayed in _voice_waits for the client's life."""
-    client._marks.advance("fan1", tracked(1))
+    client._sink.positions["fan1"] = 1
     client._page = FakePage(panels=[
         panel(msg_rows(1), msg_rows(2, "", kind="voice")),
         panel(msg_rows(1), msg_rows(3, "算了不说了")),
@@ -407,7 +379,7 @@ def _clocked(monkeypatch, delay_ms):
 def test_a_fans_voice_note_is_right_clicked_only_after_a_sampled_human_delay(client, monkeypatch):
     """A person sees the note arrive, then reaches for it: never within the read that first showed it."""
     now = _clocked(monkeypatch, 1500)
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
 
     held, _ = drain(client)
@@ -423,7 +395,7 @@ def test_a_fans_voice_note_is_right_clicked_only_after_a_sampled_human_delay(cli
 
 def test_the_accounts_own_voice_note_is_never_clicked_and_goes_out_at_once_without_text(client):
     """Transcribing one's own note is no person's habit, and it costs a recognition request the server sees."""
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     client._page = FakePage(panel=panel(msg_rows(1, "", kind="voice", is_me=True), msg_rows(2, "在吗")))
 
     out, trusted = drain(client)
@@ -440,7 +412,7 @@ def test_the_menu_item_is_not_clicked_when_the_page_changed_after_the_right_clic
     """The guard is asked before each of the two clicks: a challenge, or the operator opening another fan, between
     them leaves 转文字 unclicked and the page alone."""
     _clocked(monkeypatch, 0)
-    client._marks.advance("fan1", tracked(0))
+    client._sink.positions["fan1"] = 0
     page = FakePage(panel=panel(msg_rows(1, "", kind="voice")))
     page.on_menu = lambda: change(page)
     client._page = page
@@ -451,8 +423,8 @@ def test_the_menu_item_is_not_clicked_when_the_page_changed_after_the_right_clic
 
 
 def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(client, no_voice_delay):
-    client._marks.advance("fan1", tracked(0))
-    client._marks.advance("fan2", tracked(10))
+    client._sink.positions["fan1"] = 0
+    client._sink.positions["fan2"] = 10
     client._page = FakePage(
         roster=[row("fan1", is_active=True, index=0), row("fan2", index=1, last_seq=15)],
         panel=panel(msg_rows(1, "", kind="voice")),
@@ -467,7 +439,7 @@ def test_no_other_conversation_is_opened_while_a_voice_note_waits_for_its_text(c
 
 
 def test_the_roster_row_names_the_fan_on_every_message(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(61, "hi")))
 
     client._drain_open_panel("fan1", [row("fan1", nickname="小明", is_stranger=True)])
@@ -477,7 +449,7 @@ def test_the_roster_row_names_the_fan_on_every_message(client):
 
 
 def test_a_message_whose_ids_cannot_be_read_is_skipped_and_warned_about_once(client, caplog):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     rows = [{"index": 0, "kind": "text", "is_me": False, "text": "hi", "server_id": "", "seq": "",
              "created_at_ms": None, "short_id": "short1"}]
     client._page = FakePage(panel={"header_text": "小明", "items": rows})
@@ -493,7 +465,7 @@ def test_a_message_whose_ids_cannot_be_read_is_skipped_and_warned_about_once(cli
 def test_a_failed_bubble_does_not_hold_back_the_fans_messages_after_it(client, caplog):
     """A send the page marked 发送失败 leaves an own bubble with no ids, for as long as it stays on the panel. The
     fan's next messages are on the panel with theirs, and are handed out: 50 reads used to deliver nothing."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     failed = {"index": 1, "raw_type": 7, "is_me": True, "text": "发不出去", "transcript": "", "server_id": "",
               "seq": "", "created_at_ms": None, "short_id": "short1", "marker": "failed"}
     client._page = FakePage(panel={"header_text": "小明",
@@ -505,7 +477,7 @@ def test_a_failed_bubble_does_not_hold_back_the_fans_messages_after_it(client, c
         drain(client)
 
     assert ([m.content for m in first], trusted) == (["人呢", "还在吗"], True)
-    assert client._marks.seq("fan1") == 62
+    assert client._sink.position("fan1") == 62
     assert len([r for r in caplog.records if "marked 发送失败" in r.getMessage()]) == 1  # told once, not per read
 
 
@@ -514,7 +486,7 @@ def test_a_panel_scrolled_away_from_the_newest_message_is_not_remembered_as_read
     """What is on screen is handed out, but the conversation is not recorded
     as read up to date: its newest messages are not on the page at all, and
     recording it would mean they are never looked at again."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=dict(panel(msg_rows(61, "在吗")), scrolled_px=1400))
     roster = [row("fan1", last_seq="86")]
 
@@ -530,7 +502,7 @@ def test_a_panel_scrolled_away_from_the_newest_message_is_not_remembered_as_read
 def test_a_panel_left_scrolled_up_is_scrolled_back_after_the_grace_period(client):
     """A person glancing back through history gets the grace period; past it
     the client scrolls back itself, once per episode rather than every pass."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=dict(panel(msg_rows(61)), scrolled_px=1400))
     roster = [row("fan1", last_seq="86")]
 
@@ -545,7 +517,7 @@ def test_a_panel_left_scrolled_up_is_scrolled_back_after_the_grace_period(client
 
 
 def test_a_panel_at_its_newest_message_is_never_scrolled(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=dict(panel(msg_rows(86)), scrolled_px=0))
     client._behind_since["fan1"] = time.time() - 3600
 
@@ -562,13 +534,13 @@ def test_scan_drains_the_open_conversation(client):
 
     client._scan_inbound()
 
-    assert client._marks.seq("fan1") == 60
+    assert client._sink.position("fan1") == 60
 
 
 def _a_burst(client):
     """fan1 has written five messages past their position: a burst, which
     only opening the conversation can read."""
-    client._marks.advance("fan1", tracked(10))
+    client._sink.positions["fan1"] = 10
     _hours_open(client)
     return [row("fan1", index=0, last_seq=15)]
 
@@ -631,15 +603,6 @@ def test_every_scan_publishes_the_one_to_one_roster_as_contacts(client):
     assert client.roster_version == before + 1
 
 
-def test_a_client_that_is_not_receiving_never_scans():
-    """Nobody reading means no mark may move past a message."""
-    dy = Douyin(CDP_URL)  # receiving never enabled
-    dy._page = FakePage()
-    dy._scan_inbound = lambda: pytest.fail("must not scan while not receiving")
-
-    dy._tick()
-
-
 # ----------------------------------------------------- roster first (S15b)
 def _hours_open(dy):
     """Inside the creator's active hours, whatever the clock says."""
@@ -651,7 +614,7 @@ def test_a_single_new_message_is_read_from_the_roster_without_opening_its_conver
     """Q4, the plan's measure: clicks per single inbound message 1 -> 0. The
     roster's newest message is the fan's position plus one, so nothing sits
     before it (measured: the number rises by exactly 1 per message)."""
-    client._marks.advance("fan2", tracked(60))
+    client._sink.positions["fan2"] = 60
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True),
                                     row("fan2", index=1, last_seq=61, last_text="在吗", nickname="小红")])
     clicks = []
@@ -663,13 +626,13 @@ def test_a_single_new_message_is_read_from_the_roster_without_opening_its_conver
     assert clicks == []
     (msg,) = [m for m in drained(client) if m.peer == "fan2"]
     assert (msg.id, msg.seq, msg.content, msg.peer_nickname) == ("fan2-61", 61, "在吗", "小红")
-    assert client._marks.seq("fan2") == 61
+    assert client._sink.position("fan2") == 61
 
 
 def test_the_conversation_waiting_longest_is_opened_first(client):
     """F29: the roster lists the newest first, so the first writer was read last."""
-    client._marks.advance("fan1", tracked(10))
-    client._marks.advance("fan2", tracked(10))
+    client._sink.positions["fan1"] = 10
+    client._sink.positions["fan2"] = 10
     roster = [row("fan1", index=0, last_seq=15, last_at_ms=2_000),
               row("fan2", index=1, last_seq=15, last_at_ms=1_000)]
 
@@ -680,7 +643,7 @@ def test_a_conversation_read_successfully_is_not_held_off_from_its_next_open(cli
     """F07: the cooldown is a backoff after a failure. After a good read the
     position already says what was read, and a fan who writes again 10 s
     later was made to wait out the rest of a minute."""
-    client._marks.advance("fan2", tracked(10))
+    client._sink.positions["fan2"] = 10
     client._page = FakePage(roster=[row("fan1", index=0, is_active=True), row("fan2", index=1, last_seq=15)],
                             panel=panel(*[msg_rows(seq) for seq in range(10, 16)]), active_sec_uid="fan2")
     client._open_conversation = lambda index, sec_uid: True
@@ -688,7 +651,7 @@ def test_a_conversation_read_successfully_is_not_held_off_from_its_next_open(cli
 
     client._scan_inbound()
 
-    assert client._marks.seq("fan2") == 15
+    assert client._sink.position("fan2") == 15
     assert "fan2" not in client._reopen_after
 
 
@@ -697,18 +660,18 @@ def test_one_read_of_a_gap_hands_nothing_out(client):
     position there would lose them for good if the panel is only still
     loading. A gap is waited out for two complete reads (test_gap_tolerance.py)
     and only then given up."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(70), msg_rows(71)))
 
     out, trusted = drain(client)
 
     assert (out, trusted) == ([], False)
-    assert client._marks.seq("fan1") == 60
+    assert client._sink.position("fan1") == 60
 
 
 def test_with_no_active_hours_no_conversation_is_ever_opened(client):
     """Q4: the window is the host's; unset, nothing is opened (fail closed)."""
-    client._marks.advance("fan1", tracked(10))
+    client._sink.positions["fan1"] = 10
     client._page = FakePage(roster=[row("fan1", index=0, last_seq=15)])
     client._open_conversation = lambda index, sec_uid: pytest.fail("no window, no click")
 
@@ -716,9 +679,8 @@ def test_with_no_active_hours_no_conversation_is_ever_opened(client):
 
 
 def test_outside_the_active_hours_a_burst_waits_and_inside_them_it_is_opened():
-    dy = Douyin(CDP_URL, active_hours="09:00-23:00")
-    dy.enable_receiving_msg()
-    dy._marks.advance("fan1", tracked(10))
+    dy = Douyin(CDP_URL, sink=RecordingSink(), active_hours="09:00-23:00")
+    dy._sink.positions["fan1"] = 10
     dy._page = FakePage(roster=[row("fan1", index=0, last_seq=15)])
     clicks = []
     dy._open_conversation = lambda index, sec_uid: clicks.append(sec_uid) or False
@@ -733,10 +695,9 @@ def test_outside_the_active_hours_a_burst_waits_and_inside_them_it_is_opened():
 
 def test_outside_the_active_hours_the_roster_is_still_read():
     """Reading is not a click: a single message is indexed at any hour."""
-    dy = Douyin(CDP_URL, active_hours="09:00-23:00")
-    dy.enable_receiving_msg()
+    dy = Douyin(CDP_URL, sink=RecordingSink(), active_hours="09:00-23:00")
     dy._local_minutes = lambda: 4 * 60
-    dy._marks.advance("fan1", tracked(10))
+    dy._sink.positions["fan1"] = 10
     dy._page = FakePage(roster=[row("fan1", index=0, last_seq=11, last_text="晚安")])
 
     dy._scan_inbound()
@@ -747,13 +708,13 @@ def test_outside_the_active_hours_the_roster_is_still_read():
 @pytest.mark.parametrize("hours", ["9-23", "09:00", "25:00-26:00"])
 def test_active_hours_that_cannot_be_read_are_refused_at_construction(hours):
     with pytest.raises(ValueError):
-        Douyin(CDP_URL, active_hours=hours)
+        Douyin(CDP_URL, sink=RecordingSink(), active_hours=hours)
 
 
 def test_a_number_missing_inside_what_is_on_screen_is_not_a_gap(client):
     """The list renders a contiguous stretch: #61 absent between #60 and
     #62 (a recalled message) hides nothing."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(59), msg_rows(60), msg_rows(62, "还在吗")))
 
     out, trusted = drain(client)
@@ -763,7 +724,7 @@ def test_a_number_missing_inside_what_is_on_screen_is_not_a_gap(client):
 
 # --------------------------------------------------------- candidate picking
 def test_pick_candidate_skips_group_chats(client):
-    client._marks.advance("group1", tracked(10))
+    client._sink.positions["group1"] = 10
     roster = [row("group1", is_group=True, last_seq=15)]
     assert client._pick_candidate(roster, skip_sec_uid=None) is None
 
@@ -776,17 +737,17 @@ def test_pick_candidate_skips_the_conversation_already_open(client):
 def test_the_accounts_own_message_typed_on_another_device_is_read_from_the_roster(client):
     """A reply the creator typed on their phone, the next message after the
     position: indexed with nothing opened, flagged as the account's own."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(roster=[row("fan1", index=0, last_seq=61, last_text="ok!", last_is_me=True)])
 
     client._scan_inbound()
 
     (msg,) = drained(client)
-    assert (msg.content, msg.is_self, client._marks.seq("fan1")) == ("ok!", True, 61)
+    assert (msg.content, msg.is_self, client._sink.position("fan1")) == ("ok!", True, 61)
 
 
 def test_a_fan_never_stored_who_wrote_since_the_first_start_is_opened():
-    dy = Douyin(CDP_URL, first_start_ms=FIRST_START)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), first_start_ms=FIRST_START)
     roster = [row("fan1", index=0, last_seq=5, last_at_ms=FIRST_START + 1)]
     assert dy._pick_candidate(roster, skip_sec_uid=None) is not None
 
@@ -800,11 +761,11 @@ def test_a_fan_never_stored_whose_newest_message_is_history_starts_there_unopene
 
     client._scan_inbound()
 
-    assert (drained(client), client._marks.seq("fan1")) == ([], 7)
+    assert (drained(client), client._sink.position("fan1")) == ([], 7)
 
 
 def test_pick_candidate_ignores_a_fan_whose_newest_message_is_at_its_position(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     roster = [row("fan1", last_seq="60")]
 
     assert client._pick_candidate(roster, skip_sec_uid=None) is None
@@ -816,7 +777,7 @@ def test_the_same_message_twice_is_still_seen_as_a_change(client):
     preview identical, so the conversation was never opened again and the
     second message was not late -- it was never read at all. The roster's
     number for the newest message moves on every one."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     roster = [row("fan1", last_text="在", last_seq="61")]
 
     assert client._changed("fan1", roster[0]) is True
@@ -824,7 +785,7 @@ def test_the_same_message_twice_is_still_seen_as_a_change(client):
 
 def test_a_row_whose_newest_message_cannot_be_read_is_not_clicked(client):
     """A click is not made on a guess, for a fan stored or not."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     _hours_open(client)
 
     assert client._pick_candidate([row("fan1", last_seq="")], skip_sec_uid=None) is None
@@ -832,7 +793,7 @@ def test_a_row_whose_newest_message_cannot_be_read_is_not_clicked(client):
 
 
 def test_a_drained_conversation_is_not_reopened(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=panel(msg_rows(61, "在")))
     roster = [row("fan1", index=0, is_active=True, last_seq="61")]
 
@@ -841,25 +802,13 @@ def test_a_drained_conversation_is_not_reopened(client):
     assert client._pick_candidate(roster, skip_sec_uid=None) is None
 
 
-def test_a_restart_does_not_reopen_a_fan_with_nothing_past_its_position(tmp_path):
-    """Positions are saved. Re-opening every fan on every restart was one
-    more chance to replay history each time (two fans were replayed on five
-    restarts in one morning)."""
-    path = str(tmp_path / "inbound_marks.json")
-    InboundMarks(path).advance("fan1", tracked(60))
-    dy = Douyin(CDP_URL, marks_path=path)
-
-    roster = [row("fan1", last_seq="60")]
-    assert dy._pick_candidate(roster, skip_sec_uid=None) is None
-
-
 # -------------------------------------------------------- between-tick reads
 def test_the_open_conversation_is_drained_as_soon_as_it_moves(client):
     """Reads are free -- they run inside the browser and the server cannot see
     them -- so the conversation on screen does not have to wait for the next
     tick. Measured 2026-09-18: 12s from a message appearing on the page to it
     reaching the console, most of it waiting for the tick."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(
         roster=[row("fan1", index=0, is_active=True, last_seq="61")],
         panel=panel(msg_rows(61, "在吗")),
@@ -872,7 +821,7 @@ def test_the_open_conversation_is_drained_as_soon_as_it_moves(client):
 def test_a_between_tick_read_never_opens_a_conversation(client):
     """The whole point of splitting the cadences: clicking is what has to stay
     on the jittered tick, so this path must never click."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(
         roster=[
             row("fan1", index=0, is_active=True, last_seq="61"),
@@ -886,7 +835,7 @@ def test_a_between_tick_read_never_opens_a_conversation(client):
 
 
 def test_a_quiet_conversation_costs_only_the_roster_read(client):
-    client._marks.advance("fan1", tracked(61))
+    client._sink.positions["fan1"] = 61
     client._page = FakePage(
         roster=[row("fan1", index=0, is_active=True, last_seq="61")],
         panel=panel(msg_rows(61, "在吗")),
@@ -895,21 +844,3 @@ def test_a_quiet_conversation_costs_only_the_roster_read(client):
     assert client.catch_up_open_conversation() is False
     # The panel is never serialized when the roster says nothing moved.
     assert not any("header_text" in js for js in client._page.evaluated)
-
-
-# ------------------------------------------------------------------ get_msg
-def test_get_msg_raises_empty_after_a_second_of_nothing_like_wcferry(client):
-    import queue
-
-    started = time.monotonic()
-    with pytest.raises(queue.Empty):
-        client.get_msg()
-    assert 0.5 < time.monotonic() - started < 3.0
-
-
-def test_get_msg_returns_what_the_scan_handed_out(client):
-    client._marks.advance("fan1", tracked(60))
-    client._page = FakePage(panel=panel(msg_rows(61, "在吗", created_at_ms=now_ms())))
-    client._drain_open_panel("fan1", [row("fan1")])
-
-    assert client.get_msg().content == "在吗"

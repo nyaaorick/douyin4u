@@ -19,7 +19,7 @@ import json
 import pytest
 
 from douyin4u import Douyin, loop
-from fakes import CDP_URL
+from fakes import CDP_URL, RecordingSink
 from douyin4u.page.health import selector_health
 from douyin4u.page.scripts import JS_CHECK_SELECTORS, script_arg
 from douyin4u.page.selectors import HEALTH_CHECKS
@@ -171,7 +171,7 @@ def test_a_class_or_hook_the_fixture_lost_reads_stale_and_is_named(fake_page, br
 def dy(fake_page, fake_site, monkeypatch):
     monkeypatch.setattr(loop, "_SELECTOR_RECHECK_MS", 0)
     _load(fake_page)
-    client = Douyin(CDP_URL, chat_url=f"{fake_site}/chat", clock=lambda: AT)
+    client = Douyin(CDP_URL, sink=RecordingSink(), chat_url=f"{fake_site}/chat", clock=lambda: AT)
     client._page = fake_page
     return client
 
@@ -215,7 +215,7 @@ def test_the_check_runs_once_per_interval_and_not_every_tick(dy):
 
 def test_the_interval_is_the_hosts(fake_page, fake_site):
     _load(fake_page)
-    never = Douyin(CDP_URL, chat_url=f"{fake_site}/chat", selector_check_seconds=0)
+    never = Douyin(CDP_URL, sink=RecordingSink(), chat_url=f"{fake_site}/chat", selector_check_seconds=0)
     never._page = fake_page
     runs = _counted(never)
 

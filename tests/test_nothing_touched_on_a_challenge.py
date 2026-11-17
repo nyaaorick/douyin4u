@@ -13,7 +13,7 @@ from douyin4u import Douyin
 from douyin4u.client import SendHandle
 from douyin4u.inbound import _SCROLL_BACK_AFTER_SECONDS
 from douyin4u.page.scripts import JS_DETECT_STATE
-from fakes import CDP_URL, FakePage, msg_rows, panel, row, tracked
+from fakes import CDP_URL, FakePage, RecordingSink, msg_rows, panel, row
 
 CHALLENGE = {"challenge": True, "logged_out": False, "chat_ready": True, "ready_state": "complete"}
 
@@ -35,11 +35,10 @@ def test_a_tick_whose_send_found_a_challenge_does_not_scan_and_click_a_voice_not
     page = ChallengeOnSecondRead(
         roster=[row("fan1", last_seq=61, last_kind="voice", index=0, is_active=True)],
         panel=panel(msg_rows(60, "在吗"), msg_rows(61, "", kind="voice")))
-    dy = Douyin(CDP_URL)
-    dy._marks.advance("fan1", tracked(60))
+    dy = Douyin(CDP_URL, sink=RecordingSink())
+    dy._sink.positions["fan1"] = 60
     dy._page = page
     dy._running = True
-    dy.enable_receiving_msg()
     dy._commands.put(SendHandle("fan1", "你好", 1))
 
     dy._tick()
@@ -51,8 +50,8 @@ def test_a_tick_whose_send_found_a_challenge_does_not_scan_and_click_a_voice_not
 
 def test_a_voice_note_is_not_clicked_when_a_challenge_came_up_since_the_tick_read_the_page():
     """Between ticks the same click can come up to one tick after the challenge appeared."""
-    dy = Douyin(CDP_URL)
-    dy._marks.advance("fan1", tracked(60))
+    dy = Douyin(CDP_URL, sink=RecordingSink())
+    dy._sink.positions["fan1"] = 60
     dy._page = FakePage(state=dict(CHALLENGE), panel=panel(msg_rows(60, "在吗"), msg_rows(61, "", kind="voice")))
 
     dy._drain_open_panel("fan1", [row("fan1", last_seq=61, last_kind="voice")])
@@ -63,8 +62,8 @@ def test_a_voice_note_is_not_clicked_when_a_challenge_came_up_since_the_tick_rea
 
 
 def test_a_panel_left_scrolled_up_is_not_scrolled_back_on_a_challenge_and_is_when_it_clears():
-    dy = Douyin(CDP_URL)
-    dy._marks.advance("fan1", tracked(60))
+    dy = Douyin(CDP_URL, sink=RecordingSink())
+    dy._sink.positions["fan1"] = 60
     dy._page = FakePage(state=dict(CHALLENGE), panel=dict(panel(msg_rows(61)), scrolled_px=1400))
     roster = [row("fan1", last_seq="86")]
     dy._drain_open_panel("fan1", roster)

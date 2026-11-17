@@ -17,6 +17,7 @@ import time
 import pytest
 
 from douyin4u import STATUS_OK, Douyin
+from fakes import RecordingSink
 
 FAN = "MS4wfan1"
 SCENARIO = {
@@ -69,7 +70,7 @@ def debug_browser(playwright_driver, chrome_path, fake_site, tmp_path):
 @pytest.fixture
 def attached(debug_browser):
     cdp_url, chat_url, page = debug_browser
-    dy = Douyin(cdp_url, chat_url=chat_url, launch_browser=False,
+    dy = Douyin(cdp_url, sink=RecordingSink(), chat_url=chat_url, launch_browser=False,
                 tick_min_seconds=0.2, tick_max_seconds=0.4)
     assert dy.start() is True, dy.last_error
     yield dy, page
@@ -83,7 +84,6 @@ def _fake_state(page):
 
 def test_the_client_attaches_to_the_configured_chat_page_and_reads_it_as_ready(attached):
     dy, _ = attached
-    dy.enable_receiving_msg()  # the roster is read by the inbound scan
 
     _until(lambda: dy.get_status()["page_state"] == "ready", what="page_state ready")
     _until(lambda: {c["sec_uid"] for c in dy.get_contacts()} == {FAN, "MS4wfan2"}, what="the roster")
@@ -105,13 +105,12 @@ def test_the_status_of_a_running_page_thread_is_live_and_stops_with_it(attached)
 
 def test_a_fan_message_written_after_first_sight_is_handed_out(attached):
     dy, page = attached
-    dy.enable_receiving_msg()
     # First sight of the open conversation starts after its newest message.
-    _until(lambda: dy._marks.seq(FAN) == 60, what="the first-sight baseline")
+    _until(lambda: dy._sink.position(FAN) == 60, what="the first-sight baseline")
 
     page.evaluate("f => window.__fake.receive(f, {text: '新消息'})", FAN)
 
-    msg = _until(lambda: _next_msg(dy), what="the new message")
+    (msg,) = _until(lambda: dy._sink.delivered, what="the new message")
     assert (msg.peer, msg.content, msg.seq, msg.is_self) == (FAN, "新消息", 61, False)
 
 
@@ -124,10 +123,3 @@ def test_a_reply_is_typed_into_the_fake_page_and_confirmed(attached):
     assert result.status == STATUS_OK and (result.sent, result.total) == (1, 1)
     sent = [m["text"] for m in _fake_state(page)["conversations"][0]["messages"] if m["fromMe"]]
     assert sent[-1] == "收到"
-
-
-def _next_msg(dy):
-    try:
-        return dy._msg_queue.get_nowait()
-    except Exception:
-        return None

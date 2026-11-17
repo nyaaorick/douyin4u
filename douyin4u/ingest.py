@@ -32,8 +32,8 @@ JS_READ_PANEL). So the rules here are:
 - A message is new only if its sequence is past the fan's mark
   (``messages_after``). An empty or partial read has nothing to lower the
   mark with, and scrolled-in history is below it.
-- The mark is kept across a restart (marks.py), so a restart resumes where
-  it stopped instead of re-baselining.
+- The mark is the host's to keep across a restart (the sink's ``position``),
+  so a restart resumes where it stopped instead of re-baselining.
 - A just-sent bubble has no ids yet; the read stops before it rather than
   letting the mark jump past it. One Douyin marked 发送失败 never will, so
   it is skipped (and counted): stopping there would hold back every message
@@ -308,8 +308,7 @@ def panel_is_behind(messages: List[PanelMessage], last_seq, scrolled_px) -> bool
 
 class Sink(Protocol):
     """Where the page thread puts what it reads, and where it reads each
-    fan's position back from. ``Douyin(sink=...)``; without one, marks.py's
-    ``QueueSink`` (``get_msg``'s queue and a marks file).
+    fan's position back from. ``Douyin(sink=...)``, required.
 
     Every call runs on the page thread, must be quick, and must not call back
     into the client.

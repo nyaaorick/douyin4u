@@ -10,9 +10,8 @@ browser via Chrome DevTools Protocol (``connect_over_cdp``), and presents it
 as a small client:
 
 * ``start()`` attaches (starting the debug browser first if nothing listens),
-* ``enable_receiving_msg()`` + ``get_msg()`` hand out each new message once,
-  as a :class:`~douyin4u.dymsg.DyMsg` -- or a host names a sink
-  (``Douyin(sink=...)``, see ``ingest.Sink``) that keeps the messages and
+* the host's sink (``Douyin(sink=...)``, required, see ``ingest.Sink``) is
+  handed each new message once, as a :class:`~douyin4u.dymsg.DyMsg`, and keeps
   each fan's position itself, with ``first_start_ms`` and ``active_hours``
   saying what a new fan's history is and when a conversation may be opened,
 * ``submit_text()`` queues a reply from any thread and returns a handle that
@@ -84,7 +83,6 @@ from douyin4u.humanize import parse_daily_window, start_session
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.ingest import Sink
 from douyin4u.loop import PageLoop
-from douyin4u.marks import InboundMarks, QueueSink
 from douyin4u.outbound import (
     STATUS_CANCELLED,
     STATUS_EMPTY,
@@ -253,13 +251,12 @@ class SendQueue:
 class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
     """One attached Douyin account. See the module docstring."""
 
-    def __init__(self, cdp_url: str, *, chat_url: str = CHAT_URL,
+    def __init__(self, cdp_url: str, *, sink: Sink, chat_url: str = CHAT_URL,
                  launch_browser: bool = True,
                  browser_path: str = "", browser_flags: Sequence[str] = (), profile_dir: str = "",
-                 marks_path: Optional[str] = None,
                  tick_min_seconds: float = _DEFAULT_TICK_MIN_SECONDS,
                  tick_max_seconds: float = _DEFAULT_TICK_MAX_SECONDS,
-                 sink: Optional[Sink] = None, first_start_ms: Optional[int] = None,
+                 first_start_ms: Optional[int] = None,
                  active_hours: Optional[str] = None, clock: Optional[Callable[[], int]] = None,
                  selector_check_seconds: float = _DEFAULT_SELECTOR_CHECK_SECONDS,
                  reload_uncovered_not_rendered: bool = False,
@@ -270,10 +267,11 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         names no browser raises ValueError here.
 
         ``sink`` is where read messages go and where each fan's position is
-        read back from (``ingest.Sink``); a host that names one reads from
-        start to stop with no switch for receiving. Without one, messages go
-        to ``get_msg``'s queue, positions to the file at ``marks_path`` (or to
-        memory), and nothing is read until ``enable_receiving_msg()``.
+        read back from (``ingest.Sink``). It is required: a client with
+        nowhere to put what it reads would either drop it or move a fan's
+        position past it, so there is no default and a call without one is a
+        ``TypeError``. The page is read from start to stop, with no switch for
+        receiving.
 
         ``first_start_ms`` is the first-sight clock, in epoch ms: the time of
         the page's first ready read ever (owner, 2026-11-16), which the host
@@ -378,11 +376,6 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._wrong_page_since = 0.0
         self._return_blocked_until = 0.0
 
-        # Per-fan progress for the default sink: the last message handed out,
-        # by server-assigned sequence -- the whole dedup mechanism, see
-        # ingest.py and marks.py. Memory-only unless the host names a file,
-        # so a client built in a test never touches real data.
-        self._marks = InboundMarks(marks_path)
         # sec_uid -> time before which _scan_inbound will not click that
         # conversation open again, after a failed open or read (see
         # inbound._REOPEN_COOLDOWN_SECONDS).
@@ -418,13 +411,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._send_target = None
         self._send_beat_at = 0
 
-        # Without a host's sink, off until the host asks: a client nobody
-        # reads from must not advance any fan's mark past messages it never
-        # handed out.
-        self._receiving = sink is not None
-        self._msg_queue = queue.Queue()
-        # Where read messages go, and where positions are read back from.
-        self._sink = sink if sink is not None else QueueSink(self._marks, self._msg_queue)
+        # Where read messages go, and where positions are read back from: the
+        # per-fan progress is the host's, by server-assigned sequence (ingest.py).
+        self._sink = sink
         self._commands = SendQueue()
         self._sent_listeners: List[SentListener] = []
 
@@ -511,24 +500,14 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         detail, at_ms)``: one of ``PAGE_STATES``, what it shows for it (or
         None), and when the page thread saw it (the client's clock).
 
-        A listener rather than part of the sink, like the sent-listeners: a
-        host with no sink (``get_msg``) can hear it too. Called on the page
-        thread at the transition, never for a check that found the same
-        state -- the MCP service's page history. A listener must be quick
-        and must not call back into the client; one that raises is logged
-        and the others still hear it.
+        A listener rather than part of the sink, like the sent-listeners.
+        Called on the page thread at the transition, never for a check that
+        found the same state -- the MCP service's page history. A listener
+        must be quick and must not call back into the client; one that raises
+        is logged and the others still hear it.
         """
         if callback not in self._state_listeners:
             self._state_listeners.append(callback)
-
-    def enable_receiving_msg(self) -> bool:
-        self._receiving = True
-        return True
-
-    def get_msg(self, block: bool = True) -> "DyMsg":
-        """The next new message. Raises ``queue.Empty`` after a second of
-        nothing, so a pump can read it like any queue."""
-        return self._msg_queue.get(block, timeout=1)
 
     def get_contacts(self) -> list:
         """The one-to-one conversations on screen at the last inbound scan.

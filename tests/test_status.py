@@ -12,11 +12,9 @@ status read never touches the page.
 
 import logging
 
-import pytest
-
 from douyin4u import Douyin
 from douyin4u.status import Status
-from fakes import CDP_URL, PROFILE_URL, FakePage
+from fakes import CDP_URL, PROFILE_URL, FakePage, RecordingSink
 
 
 class Clock:
@@ -28,7 +26,7 @@ class Clock:
 
 
 def _client(clock, **page):
-    dy = Douyin(CDP_URL, clock=clock)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), clock=clock)
     dy._page = FakePage(**page)
     return dy
 
@@ -38,7 +36,7 @@ def _check(dy):
 
 
 def test_before_the_first_check_the_status_is_starting_with_no_heartbeat():
-    assert Douyin(CDP_URL).status() == Status(state="starting", detail=None, checked_at_ms=None, thread_running=False)
+    assert Douyin(CDP_URL, sink=RecordingSink()).status() == Status(state="starting", detail=None, checked_at_ms=None, thread_running=False)
 
 
 def test_every_check_is_the_heartbeat_even_when_the_state_stays_the_same():
@@ -114,15 +112,15 @@ def test_get_status_is_the_status_under_its_first_names():
 
 
 # ------------------------------------------------- the heartbeat during a send
-def _typing_client(receiving):
+def _typing_client():
     """A client mid-reply on a FakeSendPage whose waits move the clock: what
     the page thread's own time looks like while it types."""
-    from fakes import FakeSendPage, RecordingSink, msg_rows, panel, row
+    from fakes import FakeSendPage, msg_rows, panel, row
 
     clock = Clock()
     page = FakeSendPage(roster=[row("fan1", index=0, is_active=True, nickname="小明")],
                         panel=panel(msg_rows(60, "在吗")))
-    dy = Douyin(CDP_URL, clock=clock, sink=RecordingSink({"fan1": 60}) if receiving else None)
+    dy = Douyin(CDP_URL, clock=clock, sink=RecordingSink({"fan1": 60}))
     dy._page = page
     dy._note_roster(page.roster)
     staleness = []
@@ -136,14 +134,13 @@ def _typing_client(receiving):
     return dy, staleness
 
 
-@pytest.mark.parametrize("receiving", [True, False], ids=["with_a_sink", "receiving_off"])
-def test_the_heartbeat_keeps_beating_while_a_long_line_is_typed(receiving):
+def test_the_heartbeat_keeps_beating_while_a_long_line_is_typed():
     """Review finding F-10. The service counts a page thread whose last check
     is more than 90 s old as hung, and a send whose page thread is hung ends
     unknown. A 700-character line takes about 96 s to type, with no check
     between its first key and its Enter: the heartbeat must move inside the
     send's own waits, by a real classification of the tab."""
-    dy, staleness = _typing_client(receiving)
+    dy, staleness = _typing_client()
 
     report = dy._send_now("fan1", "好" * 700)
 

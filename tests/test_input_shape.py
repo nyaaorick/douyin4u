@@ -237,14 +237,13 @@ def test_a_fans_voice_note_is_transcribed_with_a_real_right_click_and_click_afte
     at the menu, a click on 转文字. The account's own note is handed out at once, untouched."""
     import douyin4u.inbound as inbound
     from douyin4u import Douyin
-    from fakes import CDP_URL, drained, tracked
+    from fakes import CDP_URL, RecordingSink, drained
 
     monkeypatch.setattr(inbound, "sample_voice_delay_ms", lambda rng=None: 600, raising=False)
     fake_page.evaluate("s => window.__fake.load(s)", VOICE)
-    dy = Douyin(CDP_URL, chat_url=f"{fake_site}/chat")
+    dy = Douyin(CDP_URL, sink=RecordingSink(), chat_url=f"{fake_site}/chat")
     dy._page = fake_page
-    dy.enable_receiving_msg()
-    dy._marks.advance(FAN, tracked(1))
+    dy._sink.positions[FAN] = 1
     roster = dy._chat.read_roster().value.rows
     fake_page.evaluate("() => window.__fake.clearInputEvents()")
     first_seen = fake_page.evaluate("() => performance.now()")

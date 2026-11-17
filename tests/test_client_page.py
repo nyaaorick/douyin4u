@@ -20,7 +20,8 @@ from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.client import SendHandle
 from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
 from douyin4u.page.scripts import JS_DETECT_STATE
-from fakes import CDP_URL, CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, reported, row, tracked
+from fakes import (CDP_URL, CHAT_URL, CREATOR_CHAT_URL, PROFILE_URL, FakePage, FakeSendPage, RecordingSink, reported,
+                   row)
 
 
 def _state(**kw):
@@ -174,7 +175,7 @@ def test_a_client_pointed_at_another_chat_url_reads_that_page_as_the_chat_page(c
     """How the tests and ROADMAP row 10 drive the fake page: its URL is the
     chat page, and Douyin's own chat is then somewhere else."""
     fake = "http://127.0.0.1:8765/chat"
-    dy = Douyin(CDP_URL, chat_url=fake)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), chat_url=fake)
     dy._page = FakePage(state=_state(chat_ready=True), url=fake)
     assert dy._detect_page_state() == "ready"
 
@@ -184,7 +185,7 @@ def test_a_client_pointed_at_another_chat_url_reads_that_page_as_the_chat_page(c
 
 def test_a_tab_is_returned_to_the_configured_chat_url(client):
     fake = "http://127.0.0.1:8765/chat"
-    dy = Douyin(CDP_URL, chat_url=fake)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), chat_url=fake)
     dy._page = FakePage(state=_state(), url="http://127.0.0.1:8765/user/self")
 
     dy._return_to_chat_page()
@@ -195,7 +196,7 @@ def test_a_tab_is_returned_to_the_configured_chat_url(client):
 @pytest.mark.parametrize("chat_url", ["", "chat", "file:///tmp/page.html"])
 def test_a_chat_url_that_cannot_name_a_page_is_refused_at_construction(chat_url):
     with pytest.raises(ValueError):
-        Douyin(CDP_URL, chat_url=chat_url)
+        Douyin(CDP_URL, sink=RecordingSink(), chat_url=chat_url)
 
 
 # ------------------------------------------------- returning to the chat page
@@ -258,12 +259,12 @@ def test_a_return_that_lands_on_a_login_redirect_leaves_its_query_string_out_of_
 
 def test_leaving_the_chat_page_keeps_every_fans_mark(client):
     """A mark is a server-assigned sequence that a re-render does not change."""
-    client._marks.advance("fan1", tracked(5))
+    client._sink.positions["fan1"] = 5
     client._note_page_state("ready")
 
     client._note_page_state("wrong_page")
 
-    assert client._marks.seq("fan1") == 5
+    assert client._sink.position("fan1") == 5
 
 
 def test_a_tick_returns_a_wandered_tab_and_carries_on_in_the_same_pass(client):
@@ -590,7 +591,7 @@ def _chat_tab_browser():
 
 
 def _attached(**kw):
-    dy = Douyin(CDP_URL, **kw)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), **kw)
     dy._run_loop = lambda: None  # start() ends in the loop; stop at the attach
     return dy
 
@@ -658,7 +659,7 @@ def test_no_douyin_tab_stops_the_driver_too(driver):
 
 def test_the_page_thread_ends_by_tearing_down_and_answering_queued_sends(driver):
     fake = driver(browser=_chat_tab_browser())
-    dy = Douyin(CDP_URL)
+    dy = Douyin(CDP_URL, sink=RecordingSink())
     ended = []
     dy._tick = lambda: dy.cleanup()
     dy._idle = lambda ms: None
@@ -688,7 +689,7 @@ def test_the_library_has_no_default_cdp_url():
                          ids=["empty", "blank", "no_scheme", "websocket", "no_host"])
 def test_a_cdp_url_that_names_no_browser_is_refused_at_construction(cdp_url):
     with pytest.raises(ValueError, match="cdp_url"):
-        Douyin(cdp_url)
+        Douyin(cdp_url, sink=RecordingSink())
 
 
 # ------------------------------------------------------------------ the session's speed (S28)

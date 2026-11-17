@@ -20,7 +20,6 @@ from douyin4u.page.scripts import (
     JS_VIEWPORT,
     JS_VOICE_NOTE,
 )
-from douyin4u.ingest import PanelMessage
 
 CHAT_URL = "https://www.douyin.com/chat?isPopup=1"
 # The debug port a test client names: the image's, never 9222 (the work
@@ -438,12 +437,17 @@ class FakeSendPage(FakePage):
 
 
 class RecordingSink:
-    """A host's sink, in memory: what it was given, and the positions it keeps."""
+    """A host's sink, in memory: what it was given, and the positions it keeps.
+
+    ``delivered`` is every message it took, oldest first, until ``drained``
+    takes them. A raise (``fail``) stores nothing and moves no position, as
+    the sink's promise is."""
 
     def __init__(self, positions=None, fail=False):
         self.positions = dict(positions or {})
         self.fail = fail
         self.calls = []
+        self.delivered = []
 
     def position(self, sec_uid):
         return self.positions.get(sec_uid)
@@ -457,6 +461,7 @@ class RecordingSink:
         self.calls.append(("messages", sec_uid, [m.id for m in messages], position))
         if self.fail == "messages":
             raise RuntimeError("the index cannot be written")
+        self.delivered.extend(messages)
         self.positions[sec_uid] = position
 
 
@@ -515,17 +520,9 @@ def reported(text, sent):
     return report
 
 
-def tracked(seq):
-    """A mark's worth of message, for seeding ``client._marks``."""
-    return PanelMessage(server_id=f"sid{seq}", seq=seq, created_at_ms=now_ms(), is_me=False,
-                        kind="text", text="t")
-
-
 def drained(client) -> list:
-    """Every message the client has handed out so far, oldest first."""
-    out = []
-    while not client._msg_queue.empty():
-        out.append(client._msg_queue.get_nowait())
+    """Every message the client has handed its sink since the last call, oldest first."""
+    out, client._sink.delivered = client._sink.delivered, []
     return out
 
 

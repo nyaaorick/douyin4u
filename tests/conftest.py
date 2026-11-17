@@ -25,21 +25,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from douyin4u import Douyin  # noqa: E402
-from fakes import CDP_URL, FakePage  # noqa: E402
+from fakes import CDP_URL, FakePage, RecordingSink  # noqa: E402
 
 CHROME_ENV = "DOUYIN4U_TEST_CHROME"
 
 
 @pytest.fixture
 def client():
-    """A client mid-life: attached to a healthy fake chat page, receiving.
-
-    Marks stay in memory (no ``marks_path``), so a test never writes a file
-    it did not ask for.
+    """A client mid-life: attached to a healthy fake chat page, reading into a
+    recording sink (``client._sink``) that holds no fan's position yet.
     """
-    dy = Douyin(CDP_URL)
+    dy = Douyin(CDP_URL, sink=RecordingSink())
     dy._page = FakePage()
-    dy.enable_receiving_msg()
     return dy
 
 

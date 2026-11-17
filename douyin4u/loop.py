@@ -8,7 +8,7 @@ what that thread runs once attached: classify the tab every tick
 for inbound messages (inbound.py), and wait out the gap to the next tick
 while still taking sends and reading the open conversation. It relies on
 what ``Douyin.__init__`` sets (``_chat``, ``_commands``, ``_running``,
-``_receiving``, the page-state fields, ``_sent_listeners``) and on the
+the page-state fields, ``_sent_listeners``) and on the
 supervisor's ``_teardown`` (supervisor.py).
 
 Real work happens only in ``PAGE_READY``. A logged-out or challenged page is
@@ -238,7 +238,7 @@ class PageLoop:
             if remaining_ms <= 0:
                 return
             self._chat.wait(min(_COMMAND_POLL_MS, remaining_ms))
-            if self._receiving and time.monotonic() >= next_read:
+            if time.monotonic() >= next_read:
                 next_read = time.monotonic() + _FAST_READ_MS / 1000.0
                 try:
                     self.catch_up_open_conversation()
@@ -272,8 +272,7 @@ class PageLoop:
             self._close_dialog_left_open()
             # A send's guard can find a challenge or a logout: nothing more is
             # touched in this tick (a scan clicks conversations and 转文字).
-            sends_went_through = self._run_sends()
-            if self._receiving and sends_went_through:
+            if self._run_sends():
                 self._scan_inbound()
 
     def _close_dialog_left_open(self) -> None:
@@ -448,9 +447,9 @@ class PageLoop:
     def _beat_while_sending(self, sec_uid: str) -> str:
         """One beat inside a send's wait: classify the tab (the heartbeat, and
         the open conversation the guard compares), then read *sec_uid*'s
-        panel when receiving. "" to go on, else why the send must stop: what
-        the guard would answer. Read-only, and a failure is only logged: it
-        never ends the send it sits in."""
+        panel. "" to go on, else why the send must stop: what the guard would
+        answer. Read-only, and a failure is only logged: it never ends the
+        send it sits in."""
         try:
             state = self._note_page_state(self._detect_page_state())
         except Exception as e:
@@ -460,8 +459,7 @@ class PageLoop:
             return REASON_PAGE_NOT_READY
         if self._open_sec_uid != sec_uid:
             return REASON_WRONG_CONVERSATION
-        if self._receiving:
-            self._read_while_sending(sec_uid)
+        self._read_while_sending(sec_uid)
         return ""
 
     def _read_while_sending(self, sec_uid: str) -> None:

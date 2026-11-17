@@ -20,7 +20,7 @@ third delivers.
 """
 
 from douyin4u import Douyin
-from fakes import CDP_URL, ClickablePage, FakePage, drain, drained, msg_rows, now_ms, panel, row, tracked
+from fakes import CDP_URL, ClickablePage, FakePage, RecordingSink, drain, drained, msg_rows, now_ms, panel, row
 
 FIRST_START = 1_789_000_000_000
 
@@ -31,7 +31,7 @@ def window(first, last, **kw):
 
 
 def test_a_message_carries_no_gap_unless_it_was_delivered_past_one(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=window(61, 62))
 
     out, _ = drain(client)
@@ -40,24 +40,24 @@ def test_a_message_carries_no_gap_unless_it_was_delivered_past_one(client):
 
 
 def test_a_gap_that_does_not_close_is_waited_out_for_two_complete_reads_and_then_delivered(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=window(70, 72))
 
     first = drain(client)
     second = drain(client)
     assert (first, second) == (([], False), ([], False))
-    assert client._marks.seq("fan1") == 60
+    assert client._sink.position("fan1") == 60
 
     out, trusted = drain(client)
 
     assert ([m.seq for m in out], trusted) == ([70, 71, 72], True)
     assert [m.gap_before for m in out] == [9, None, None]  # 70 - 60 - 1: #61..#69 were not retrieved
-    assert client._marks.seq("fan1") == 72
+    assert client._sink.position("fan1") == 72
     assert drain(client) == ([], True)  # what sat in the gap is not delivered later
 
 
 def test_a_gap_that_closes_while_it_is_waited_out_is_delivered_whole_and_the_wait_starts_over(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panels=[window(70, 72), window(60, 72)])
 
     assert drain(client) == ([], False)
@@ -77,7 +77,7 @@ def test_a_read_that_stopped_at_an_unacknowledged_bubble_is_not_a_complete_read(
     """A bubble still sending has no ids: what the read took in is not the
     whole panel, so it says nothing about a gap. Nothing is delivered however
     often it is read."""
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     pending = [{"index": 9, "raw_type": 7, "is_me": True, "text": "好", "transcript": "", "server_id": "",
                 "seq": "", "created_at_ms": None, "short_id": "short1"}]
     client._page = FakePage(panel=dict(window(70, 72), items=window(70, 72)["items"] + pending))
@@ -85,23 +85,22 @@ def test_a_read_that_stopped_at_an_unacknowledged_bubble_is_not_a_complete_read(
     results = [drain(client) for _ in range(4)]
 
     assert results == [([], False)] * 4
-    assert client._marks.seq("fan1") == 60
+    assert client._sink.position("fan1") == 60
 
 
 def test_a_panel_scrolled_away_from_its_newest_message_is_not_a_complete_read_either(client):
-    client._marks.advance("fan1", tracked(60))
+    client._sink.positions["fan1"] = 60
     client._page = FakePage(panel=dict(window(70, 72), scrolled_px=1400))
 
     results = [client._drain_open_panel("fan1", [row("fan1", last_seq=95)]) for _ in range(4)]
 
     assert results == [False] * 4
-    assert drained(client) == [] and client._marks.seq("fan1") == 60
+    assert drained(client) == [] and client._sink.position("fan1") == 60
 
 
 # ----------------------------------------------------------------- first sight
 def _first_start_client(**page):
-    dy = Douyin(CDP_URL, first_start_ms=FIRST_START)
-    dy.enable_receiving_msg()
+    dy = Douyin(CDP_URL, sink=RecordingSink(), first_start_ms=FIRST_START)
     dy._page = FakePage(**page)
     return dy
 
@@ -118,13 +117,13 @@ def test_a_new_fan_whose_oldest_shown_message_is_already_new_is_waited_out_and_d
 
     assert drain(dy) == ([], False)
     assert drain(dy) == ([], False)
-    assert dy._marks.seq("fan1") is None
+    assert dy._sink.position("fan1") is None
 
     out, trusted = drain(dy)
 
     assert ([m.seq for m in out], trusted) == ([30, 31, 32], True)
     assert [m.gap_before for m in out] == [29, None, None]
-    assert dy._marks.seq("fan1") == 32
+    assert dy._sink.position("fan1") == 32
 
 
 def test_a_new_fan_whose_whole_conversation_is_on_screen_has_no_gap():
@@ -154,9 +153,8 @@ def test_a_burst_longer_than_the_panels_window_is_read_in_the_end_and_clicked_op
     """The contract's reason for the rule: the panel shows #70..#88 of a
     burst that began after #60. Today nothing past the gap is ever indexed and
     the conversation is clicked open again every 60 s of the active hours."""
-    dy = Douyin(CDP_URL)
-    dy.enable_receiving_msg()
-    dy._marks.advance("fan1", tracked(60))
+    dy = Douyin(CDP_URL, sink=RecordingSink())
+    dy._sink.positions["fan1"] = 60
     dy._active_hours = (0, 1439)
     dy._local_minutes = lambda: 600
     dy._page = ClickablePage(roster=[row("fan1", index=0, last_seq=88)], panel=window(70, 88),
@@ -168,7 +166,7 @@ def test_a_burst_longer_than_the_panels_window_is_read_in_the_end_and_clicked_op
     out = drained(dy)
     assert [m.seq for m in out] == list(range(70, 89))
     assert out[0].gap_before == 9 and all(m.gap_before is None for m in out[1:])
-    assert dy._marks.seq("fan1") == 88
+    assert dy._sink.position("fan1") == 88
     # One click opened it; the read that succeeded holds nothing off.
     assert dy._page.clicked == ["fan1"]
     assert "fan1" not in dy._reopen_after

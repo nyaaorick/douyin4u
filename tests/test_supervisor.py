@@ -20,7 +20,7 @@ import douyin4u.supervisor as supervisor_module
 from douyin4u import Douyin, browser
 from douyin4u.status import BrowserStatus
 from fake_chrome import ChromeLaunches, Clock
-from fakes import CHAT_URL, FakePage
+from fakes import CHAT_URL, FakePage, RecordingSink
 
 CDP_URL = "http://127.0.0.1:38917"
 CLOSED = "Target page, context or browser has been closed"
@@ -145,7 +145,7 @@ def driver(monkeypatch):
 
 
 def _client(exe, tmp_path, **kw):
-    return Douyin(CDP_URL, browser_path=exe, profile_dir=str(tmp_path / "profile"), **kw)
+    return Douyin(CDP_URL, sink=RecordingSink(), browser_path=exe, profile_dir=str(tmp_path / "profile"), **kw)
 
 
 def _until(predicate, seconds=5.0, what="the condition"):
@@ -166,7 +166,7 @@ def running(monkeypatch, driver):
 
     def run(*browsers):
         fake = driver(*(browsers or (FakeBrowser(Tab()),)))
-        dy = Douyin(CDP_URL, tick_min_seconds=0.2, tick_max_seconds=0.3)
+        dy = Douyin(CDP_URL, sink=RecordingSink(), tick_min_seconds=0.2, tick_max_seconds=0.3)
         heard = []
         dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
         assert dy.start() is True, dy.last_error
@@ -315,7 +315,7 @@ def test_stopping_the_client_leaves_a_browser_it_found_running_alone(tmp_path, c
     never launched, never stopped."""
     monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: True)
     fake = driver()
-    dy = Douyin(CDP_URL)
+    dy = Douyin(CDP_URL, sink=RecordingSink())
     _idle_loop(dy)
     assert dy.start() is True
 
@@ -332,7 +332,7 @@ def test_a_cdp_url_with_no_port_to_start_chrome_on_is_refused_before_anything_st
     with the fix named instead of a bare "Port out of range 0-65535": no
     Chrome is started on a port nobody gave."""
     with pytest.raises(ValueError, match="port") as refused:
-        Douyin(cdp_url, browser_path=exe, profile_dir=str(tmp_path / "p"))
+        Douyin(cdp_url, sink=RecordingSink(), browser_path=exe, profile_dir=str(tmp_path / "p"))
 
     assert cdp_url in str(refused.value)
     assert chromes.procs == []
@@ -357,7 +357,7 @@ def test_the_status_names_the_chrome_this_client_started(exe, tmp_path, chromes,
 def test_a_browser_found_running_has_no_pid_of_this_clients(tmp_path, chromes, driver, monkeypatch):
     monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: True)
     driver()
-    dy = Douyin(CDP_URL)
+    dy = Douyin(CDP_URL, sink=RecordingSink())
     dy._run_loop = lambda: None
 
     assert dy.start() is True
@@ -416,7 +416,7 @@ def _attached(monkeypatch, clock, browser=None, answers=lambda: True):
     chat tab by default) through a FakeDriver, its loop not running."""
     monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: answers())
     browser = browser or FakeBrowser(Tab())
-    dy = Douyin(CDP_URL, clock=clock)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), clock=clock)
     dy._running = True
     dy._playwright = FakeDriver(browser)
     dy._browser = browser
@@ -553,7 +553,7 @@ def test_every_attach_tells_the_driver_chrome_is_local_and_keeps_its_own_default
 
 def test_a_debug_port_on_another_machine_is_not_called_local():
     """A path on this machine means nothing to a Chrome elsewhere: the driver must send it the file's bytes."""
-    dy = Douyin("http://192.0.2.7:9333")
+    dy = Douyin("http://192.0.2.7:9333", sink=RecordingSink())
     dy._playwright = FakeDriver(FakeBrowser(Tab()))
 
     dy._connect()
@@ -790,7 +790,7 @@ def started_late(stepped, answering, driver):
     after the test."""
     clock, waits, release = stepped
     fake = driver(_refused(), _refused(), _refused(), FakeBrowser(Tab()))
-    dy = Douyin(CDP_URL, clock=clock, tick_min_seconds=0.2, tick_max_seconds=0.3)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), clock=clock, tick_min_seconds=0.2, tick_max_seconds=0.3)
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
     yield dy, fake, heard, waits, release
@@ -822,7 +822,7 @@ def test_a_first_attach_that_is_never_repaired_ends_failed_with_the_reason_after
     clock, waits, release = stepped
     fake = driver(_refused())
     release.set()
-    dy = Douyin(CDP_URL, clock=clock)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), clock=clock)
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
 
@@ -872,7 +872,7 @@ def test_a_stop_during_the_first_attach_ends_the_thread_without_repairing(steppe
     clock, waits, release = stepped
     release.set()
     driver(_refused())
-    dy = Douyin(CDP_URL, clock=clock)
+    dy = Douyin(CDP_URL, sink=RecordingSink(), clock=clock)
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event[:2]))
     attach = dy._attach

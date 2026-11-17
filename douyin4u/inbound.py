@@ -69,7 +69,6 @@ from douyin4u.ingest import (
     read_panel_messages,
     roster_step,
 )
-from douyin4u.marks import QueueSink
 
 logger = logging.getLogger(__name__)
 
@@ -345,9 +344,6 @@ class InboundScanMixin:
             oldest = read.messages[0]
             lost = 0 if is_history(oldest, self._first_start_ms) else max(0, oldest.seq - 1)
         else:
-            if isinstance(self._sink, QueueSink):
-                self._sink.rebase_if_renumbered(sec_uid, read.messages)
-                position = self._sink.position(sec_uid)
             lost = max(0, read.messages[0].seq - position - 1)
         if not lost:
             self._gap_reads.pop(sec_uid, None)
