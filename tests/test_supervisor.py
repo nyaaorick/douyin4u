@@ -93,13 +93,15 @@ class FakeDriver:
         self.chromium = self
         self.browsers = list(browsers)
         self.connects = 0
+        self.connect_options = []  # the keyword arguments of each connect
         self.stopped = 0
 
     def start(self):
         return self
 
-    def connect_over_cdp(self, url):
+    def connect_over_cdp(self, url, **options):
         self.connects += 1
+        self.connect_options.append(options)
         answer = self.browsers.pop(0) if len(self.browsers) > 1 else self.browsers[0]
         if isinstance(answer, Exception):
             raise answer
@@ -527,6 +529,29 @@ def test_a_failed_attach_over_cdp_is_retried_on_a_fresh_driver(monkeypatch):
     assert "could not attach over CDP: connect ECONNREFUSED" in heard[1][1]
 
 
+# ------------------------------------------- what Playwright is told about this Chrome (review 7, G-11)
+@pytest.mark.xfail(strict=True, reason="G-11: the driver treats Chrome as remote and applies its default overrides")
+def test_every_attach_tells_the_driver_chrome_is_local_and_keeps_its_own_defaults(monkeypatch):
+    """Without ``is_local`` a file is not handed to Chrome as a path: the driver reads it, builds a ``File`` in the page
+    and dispatches scripted events (``isTrusted: false``), and refuses a file over 50 MB. Without ``no_defaults`` it
+    turns on focus emulation, emulated media and download interception for the real profile. Both on the first attach
+    and on every re-attach."""
+    clock = Clock()
+    good = FakeBrowser(Tab())
+    dy, _ = _attached(monkeypatch, clock)
+    dy._browser.connected = False
+    stale = dy._playwright
+    stale.browsers = [RuntimeError("connect ECONNREFUSED")]
+    fresh = FakeDriver(good)
+    monkeypatch.setattr(supervisor_module, "_sync_playwright", lambda: fresh)
+    dy._check_lost()
+
+    _repair(dy, clock)
+
+    expected = {"is_local": True, "no_defaults": True}
+    assert stale.connect_options == [expected] and fresh.connect_options == [expected]
+
+
 # ---------------------------------------- restart Chrome only when it is dead
 @pytest.fixture
 def managed(monkeypatch, tmp_path, exe, chromes):
@@ -537,7 +562,7 @@ def managed(monkeypatch, tmp_path, exe, chromes):
     dy = _client(exe, tmp_path, clock=clock)
     assert dy._launch_chrome() == ""
     driver = FakeDriver(FakeBrowser(Tab()))
-    driver.connect_over_cdp = lambda url: driver.browsers.append(FakeBrowser(Tab())) or driver.browsers[-1]
+    driver.connect_over_cdp = lambda url, **options: driver.browsers.append(FakeBrowser(Tab())) or driver.browsers[-1]
     monkeypatch.setattr(supervisor_module, "_sync_playwright", lambda: driver)
     dy._running = True
     dy._playwright, dy._browser = driver, driver.browsers[0]

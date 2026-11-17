@@ -534,7 +534,7 @@ class FakeDriver:
         self._connect_error = connect_error
         self.stopped = 0
 
-    def connect_over_cdp(self, url):
+    def connect_over_cdp(self, url, **options):
         if self._connect_error is not None:
             raise self._connect_error
         return self._browser
