@@ -50,6 +50,15 @@ def test_the_service_refuses_to_start_without_a_token(env, tmp_path):
         Settings(token=env.get("DOUYIN4U_MCP_TOKEN", ""), data_dir=str(tmp_path))
 
 
+@pytest.mark.xfail(strict=True, reason="G-21: a bearer token of any length is accepted")
+def test_a_token_under_32_characters_refuses_to_start(tmp_path):
+    """Behind the tunnel without its Access policy the token is the only gate: one that is guessable is none."""
+    for short in ("t", "a-token-for-tests", "x" * 31):
+        with pytest.raises(ConfigError, match="DOUYIN4U_MCP_TOKEN.*32"):
+            load_settings({"DOUYIN4U_MCP_TOKEN": short, "DOUYIN4U_DATA_DIR": str(tmp_path)})
+    assert load_settings({"DOUYIN4U_MCP_TOKEN": "x" * 32, "DOUYIN4U_DATA_DIR": str(tmp_path)}).token == "x" * 32
+
+
 def test_the_gate_refuses_to_serve_without_a_token():
     with pytest.raises(ValueError):
         BearerAuth(lambda *a: None, token="", adapter="browser", clock=lambda: 0)
