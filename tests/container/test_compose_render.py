@@ -194,6 +194,20 @@ def test_fake_service_waits_for_its_sidecar(render):
     assert environment(config["services"][SERVICE])["DOUYIN4U_CHAT_URL"].startswith(f"http://{name}:")
 
 
+# ------------------------------------------------------------------------------------------------ every file
+@pytest.mark.xfail(strict=True, reason="G-20: the containers' logs have no size limit")
+@pytest.mark.parametrize("files", [(BASE,), (BASE, FAKE), (BASE, TUNNEL), (BASE, FAKE, TUNNEL)],
+                         ids=["base", "fake", "tunnel", "fake_and_tunnel"])
+def test_every_service_rotates_its_logs(render, files):
+    """Docker's default json-file driver keeps a container's whole output: the service logs for months."""
+    config = tunnel(render, *files)
+    for name, service in config["services"].items():
+        options = (service.get("logging") or {}).get("options") or {}
+        assert (service.get("logging") or {}).get("driver", "json-file") == "json-file", name
+        assert re.fullmatch(r"\d+[kmg]", options.get("max-size", "")), name
+        assert int(options.get("max-file", 0)) >= 2, name
+
+
 # ------------------------------------------------------------------------------------------ compose.tunnel.yaml
 def tunnel(render, *files, **env):
     return render(*files, DOUYIN4U_TUNNEL_HOSTNAME=HOSTNAME, DOUYIN4U_TUNNEL_TOKEN=TUNNEL_TOKEN, **env)

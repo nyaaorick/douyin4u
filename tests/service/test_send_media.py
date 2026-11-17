@@ -336,3 +336,55 @@ def test_an_image_job_left_unknown_is_confirmed_when_its_message_arrives_late(ti
     assert (row["origin"], row["job_id"]) == ("api", job["job_id"])
     assert done["state"] == "locally_confirmed" and done["reconciliation"]["status"] == "confirmed"
     assert done["result"]["confirmation"]["message_id"] == row["message_id"]
+
+
+# ------------------------------------------------- uploads are kept only while they are wanted (review 7, G-20)
+def keep_upload(service, clock, color, ttl_s=60):
+    """An upload through the service's own method, at the test clock's now: its path on disk."""
+    directory = os.path.join(service.settings.data_dir, "uploads")
+    stored = service.media.upload(png(color), "a.png", directory=directory, now_ms=clock(), ttl_s=ttl_s)
+    return stored["media_id"], service.store.media(stored["media_id"])["path"]
+
+
+@pytest.mark.xfail(strict=True, reason="G-20: nothing ever deletes an upload")
+def test_the_next_upload_deletes_an_expired_upload_and_keeps_its_row(timed, clock):
+    old_id, old_path = keep_upload(timed, clock, (1, 1, 1))
+    clock.offset += 61_000
+
+    _, new_path = keep_upload(timed, clock, (2, 2, 2))
+
+    assert not os.path.exists(old_path) and os.path.exists(new_path)
+    with pytest.raises(ServiceError) as err:   # still MEDIA_EXPIRED, not an unknown id
+        send(timed, old_id)
+    assert err.value.code == "MEDIA_EXPIRED"
+
+
+def test_an_upload_still_in_its_time_is_kept(timed, clock):
+    _, live_path = keep_upload(timed, clock, (3, 3, 3), ttl_s=600)
+    clock.offset += 61_000
+
+    keep_upload(timed, clock, (4, 4, 4))
+
+    assert os.path.exists(live_path)
+
+
+def test_a_file_that_a_live_upload_of_the_same_picture_shares_is_kept(timed, clock):
+    """Uploads are stored once per picture (sha256): the file belongs to every upload of it."""
+    _, shared = keep_upload(timed, clock, (5, 5, 5), ttl_s=60)
+    keep_upload(timed, clock, (5, 5, 5), ttl_s=600)
+    clock.offset += 61_000
+
+    keep_upload(timed, clock, (6, 6, 6))
+
+    assert os.path.exists(shared)
+
+
+def test_an_expired_upload_a_queued_job_names_is_kept_until_the_job_is_done(timed, channel, clock):
+    channel.set(state="loading")                      # the job stays queued: the page is not ready
+    media_id, path = keep_upload(timed, clock, (7, 7, 7), ttl_s=60)
+    job = send(timed, media_id)["job"]
+    clock.offset += 61_000
+
+    keep_upload(timed, clock, (8, 8, 8))
+
+    assert os.path.exists(path) and timed.store.job(job["job_id"])["state"] == "queued"
