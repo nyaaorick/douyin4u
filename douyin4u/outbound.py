@@ -16,9 +16,7 @@ Two rules shape everything here:
 * **Only the page is proof.** An empty composer after Enter is not a send --
   Escape, a stray click or the operator clearing the box empties it just as
   well -- so a line counts as sent only when a new bubble of the account's own
-  reading as that line appears on the panel (``confirm_sent``). This is the
-  rule ``Wcf.send_text`` follows by returning spy.dll's own status code,
-  applied to the only confirmation a page can give.
+  reading as that line appears on the panel (``confirm_sent``).
 """
 
 import logging

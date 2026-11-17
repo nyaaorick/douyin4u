@@ -2,9 +2,7 @@
 
 """Which Douyin messages are new: decided by message id, never by position.
 
-WCF never had this problem. Its hook pushes each message once, with an id
-(``wcf_msg.id``), and ``WcfChannel._is_duplicate`` drops a repeat. The Douyin
-channel instead polls a React list that re-renders, and until 2026-09-17 it
+The channel polls a React list that re-renders, and until 2026-09-17 it
 remembered "how many rows this fan's panel had" and treated anything past
 that count as new. The list broke that assumption four separate ways, all
 seen live the same day:
@@ -21,8 +19,8 @@ seen live the same day:
    count**, so each fan was re-baselined -- silently skipping whatever had
    arrived meanwhile.
 
-The page does carry what WCF has: each row's React props hold the real
-message object, with a ``serverId``, a server-assigned per-conversation
+The page does carry real ids: each row's React props hold the real message
+object, with a ``serverId``, a server-assigned per-conversation
 sequence (``indexInConversationV2``), ``createdAt``, and the conversation's
 ``conversationShortId`` (found by a read-only probe; see page/scripts.py's
 JS_READ_PANEL). So the rules here are:
