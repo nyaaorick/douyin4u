@@ -131,6 +131,7 @@ class Service:
     def start(self) -> None:
         """Recovery first (a job left running may have sent lines), then the page side, then the executor."""
         self.monitor.shutting_down = False
+        self.captures.prune()
         self.jobs.recover()
         self.channel.start(self.sink)
         self.jobs.start()

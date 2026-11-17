@@ -346,7 +346,6 @@ def keep_upload(service, clock, color, ttl_s=60):
     return stored["media_id"], service.store.media(stored["media_id"])["path"]
 
 
-@pytest.mark.xfail(strict=True, reason="G-20: nothing ever deletes an upload")
 def test_the_next_upload_deletes_an_expired_upload_and_keeps_its_row(timed, clock):
     old_id, old_path = keep_upload(timed, clock, (1, 1, 1))
     clock.offset += 61_000

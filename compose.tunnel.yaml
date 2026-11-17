@@ -37,6 +37,14 @@
 # environment (file /run/secrets/douyin4u_tunnel_token, read through TUNNEL_TOKEN_FILE). It is never written into this
 # file, the rendered configuration, an image, or the MCP service's environment, and the service never reads it.
 
+# Docker's default json-file driver keeps all of a container's output for as long as the container exists, and this
+# service logs for months: rotate it (30 MB at most per container).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   douyin4u:
     ports: !override
@@ -62,6 +70,7 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    logging: *logging
     depends_on:
       douyin4u:
         condition: service_healthy

@@ -231,8 +231,18 @@ class Media:
         expires = now_ms + ttl_s * 1000
         self._store.add_upload(media_id=media_id, path=path, filename=filename, mime_type=mime,
                                size_bytes=len(data), sha256=sha256, expires_at_ms=expires)
+        self._delete_expired_uploads(now_ms)
         return {"media_id": media_id, "mime_type": mime, "size_bytes": len(data), "sha256": sha256,
                 "deduplicated_blob": deduplicated, "expires_ms": expires}
+
+    def _delete_expired_uploads(self, now_ms: int) -> None:
+        """Nothing else ever deletes an upload, so the data volume would fill over months of image sends: when
+        another arrives, the files of the expired ones that nothing wants any more go (the store says which)."""
+        for path in self._store.reclaimable_upload_paths(now_ms):
+            try:
+                os.remove(path)
+            except OSError:
+                pass  # gone already, or not ours to remove: the upload is expired either way
 
     async def get(self, media_id: str, variant: str) -> Image:
         row = self._store.media(media_id)

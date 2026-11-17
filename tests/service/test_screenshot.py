@@ -250,7 +250,6 @@ def test_hung_grabs_never_starve_a_media_fetch(tmp_path, channel, monkeypatch):
         svc.store.close()
 
 
-@pytest.mark.xfail(strict=True, reason="G-20: retained captures are pruned only when another capture is taken")
 def test_captures_that_expired_while_the_service_was_down_are_pruned_at_start(settings, channel, grabber, clock):
     """A retained capture lives 7 days and is pruned by the next capture: with no further screenshot, a service
     restarted every few days kept its files for good (review 7, G-20)."""

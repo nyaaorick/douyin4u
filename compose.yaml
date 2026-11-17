@@ -45,6 +45,14 @@
 
 name: douyin4u
 
+# Docker's default json-file driver keeps all of a container's output for as long as the container exists, and this
+# service logs for months: rotate it (30 MB at most per container).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   douyin4u:
     image: ${DOUYIN4U_IMAGE:-douyin4u:dev}
@@ -52,6 +60,7 @@ services:
     # tini is PID 1 inside the image; Compose must not add a second init.
     init: false
     restart: unless-stopped
+    logging: *logging
     ports:
       - "127.0.0.1:${DOUYIN4U_PUBLISH_PORT:-8081}:8080"
       - "127.0.0.1:${DOUYIN4U_NOVNC_PORT:-6080}:6080"

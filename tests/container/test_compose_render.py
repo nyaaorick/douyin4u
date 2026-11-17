@@ -195,7 +195,6 @@ def test_fake_service_waits_for_its_sidecar(render):
 
 
 # ------------------------------------------------------------------------------------------------ every file
-@pytest.mark.xfail(strict=True, reason="G-20: the containers' logs have no size limit")
 @pytest.mark.parametrize("files", [(BASE,), (BASE, FAKE), (BASE, TUNNEL), (BASE, FAKE, TUNNEL)],
                          ids=["base", "fake", "tunnel", "fake_and_tunnel"])
 def test_every_service_rotates_its_logs(render, files):

@@ -35,6 +35,14 @@
 # chat URL (list it last, as the tunnel file's header says), so a service behind the tunnel always drives Douyin's own
 # page and this sidecar then simply idles.
 
+# Docker's default json-file driver keeps all of a container's output for as long as the container exists, and this
+# service logs for months: rotate it (30 MB at most per container).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   douyin4u:
     # !override replaces the real service's volume list instead of merging with it (by mount point), so no volume of
@@ -71,6 +79,7 @@ services:
     mem_limit: 128m
     pids_limit: 64
     restart: unless-stopped
+    logging: *logging
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/chat', timeout=3).read(1)"]
       interval: 5s

@@ -540,6 +540,16 @@ class Store:
                        "created_ms, expires_at_ms) VALUES (?, 'upload', ?, ?, ?, ?, ?, ?, ?)",
                        (media_id, path, filename, mime_type, size_bytes, sha256, self._clock(), expires_at_ms))
 
+    def reclaimable_upload_paths(self, now_ms: int) -> List[str]:
+        """Files of uploads that are past their expiry and wanted by nothing: no upload of the same picture (they
+        share one file, named by its hash) still in its time, and no queued or running job naming one. The rows stay,
+        so an expired upload is still ``MEDIA_EXPIRED`` and not an unknown id."""
+        wanted = ("SELECT media_id FROM jobs WHERE media_id IS NOT NULL AND state IN ('queued', 'running')")
+        return [r["path"] for r in self._rows(
+            "SELECT DISTINCT path FROM media WHERE origin = 'upload' AND expires_at_ms <= ? AND path NOT IN "
+            "(SELECT path FROM media WHERE origin = 'upload' AND "
+            f"(expires_at_ms > ? OR media_id IN ({wanted})))", (now_ms, now_ms))]
+
     def media(self, media_id: str) -> Optional[dict]:
         rows = self._rows("SELECT * FROM media WHERE media_id = ?", (media_id,))
         if not rows:
