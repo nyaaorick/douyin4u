@@ -514,7 +514,7 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         """The one-to-one conversations on screen at the last inbound scan.
 
         Only what the roster currently renders -- there is no address book
-        behind the page to ask (see the RPA notes). A host that wants a
+        behind the page to ask. A host that wants a
         catalog accumulates these; ``roster_version`` says when to look again.
         """
         with self._roster_lock:
