@@ -168,7 +168,7 @@ def test_a_message_kept_to_its_sender_is_flagged(fake_page):
 
     (item,) = run(fake_page, JS_READ_PANEL)["items"]
 
-    assert (item["self_only"], item["callback_code"]) == (True, "8101")
+    assert item["self_only"] is True
 
 
 # ------------------------------------------------------------------- voice

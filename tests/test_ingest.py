@@ -156,13 +156,11 @@ def test_an_unknown_newest_message_or_scroll_position_is_not_behind(last_seq, sc
 
 def test_a_message_douyin_kept_to_its_sender_says_so():
     """The only sign a message never reached the other side (2026-09-21)."""
-    rows = _bubble(59, is_me=True) + [dict(_row(60, is_me=True), self_only=True, callback_code="8101")]
+    rows = _bubble(59, is_me=True) + [dict(_row(60, is_me=True), self_only=True)]
 
     read = read_panel_messages(rows, SHORT)
 
-    assert [(m.seq, m.self_only, m.callback_code) for m in read.messages] == [
-        (59, False, ""), (60, True, "8101"),
-    ]
+    assert [(m.seq, m.self_only) for m in read.messages] == [(59, False), (60, True)]
 
 
 def test_messages_come_back_in_sequence_order_whatever_the_row_order():

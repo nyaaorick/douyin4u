@@ -63,7 +63,6 @@ class DyMsg:
     is_self: bool = False
     created_at_ms: Optional[int] = None
     self_only: bool = False
-    callback_code: str = ""
     raw_type: Optional[int] = None
     image: Optional[DyImage] = None
     gap_before: Optional[int] = None

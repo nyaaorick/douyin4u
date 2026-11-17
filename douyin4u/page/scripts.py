@@ -117,7 +117,6 @@ _PRELUDE = r"""
       text: text === null ? null : norm(text),
       content: text === null && msg && typeof msg.content === 'string' ? msg.content : null,
       self_only: Boolean(ext['s:visible']) || String(ext['visible_code'] || '') === '1',
-      callback_code: idText(ext['im_callback_status_code']),
     };
   };
 """

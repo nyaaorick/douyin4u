@@ -257,12 +257,12 @@ def test_an_own_message_douyin_kept_to_this_account_says_so(client):
     """2026-09-21: every message sent from the creator-center chat was stored
     as visible to its sender only, and nothing on this side said otherwise."""
     client._sink.positions["fan1"] = 0
-    rows = [dict(r, self_only=True, callback_code="8101") for r in msg_rows(1, "在的", is_me=True)]
+    rows = [dict(r, self_only=True) for r in msg_rows(1, "在的", is_me=True)]
     client._page = FakePage(panel=panel(rows))
 
     (msg,), _ = drain(client)
 
-    assert (msg.self_only, msg.callback_code) == (True, "8101")
+    assert msg.self_only is True
 
 
 def test_a_non_text_message_is_handed_out_with_its_type(client):

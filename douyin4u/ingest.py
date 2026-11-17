@@ -61,9 +61,8 @@ class PanelMessage:
     message's text, a voice note's transcript, or None (an image, a note not
     transcribed, any other type); ``image`` how to fetch an image's picture.
     ``self_only``: Douyin stored it as visible to its sender alone, so the
-    other side never received it (see JS_READ_PANEL); ``callback_code`` is
-    the status Douyin recorded with it. Both only mean something on the
-    account's own messages.
+    other side never received it (see JS_READ_PANEL); it only means
+    something on the account's own messages.
     """
 
     server_id: str
@@ -73,7 +72,6 @@ class PanelMessage:
     kind: str
     text: Optional[str]
     self_only: bool = False
-    callback_code: str = ""
     raw_type: Optional[int] = None
     image: Optional[DyImage] = None
 
@@ -157,7 +155,6 @@ def parse_message(item: dict) -> Optional[PanelMessage]:
         kind=kind,
         text=text,
         self_only=bool(item.get("self_only")),
-        callback_code=str(item.get("callback_code") or ""),
         raw_type=raw_type,
         image=image_of(item.get("content")) if kind == TYPE_IMAGE else None,
     )
