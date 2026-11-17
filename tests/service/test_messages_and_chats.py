@@ -228,6 +228,34 @@ def test_self_only_turning_true_updates_the_message_in_place(ctx, store):
     assert call_messages(ctx, direction="backward")["messages"][0]["self_only"] is True
 
 
+@pytest.mark.xfail(strict=True, reason="a self_only re-offer of a message the index never held is inserted, late")
+def test_a_self_only_flip_of_a_message_the_index_never_held_is_not_delivered_late(ctx, store):
+    """A gap that does not close leaves what sat in it behind the position, "not delivered later" (douyin-mcp.md,
+    a gap). An own message there that the panel shows later flagged self_only is offered again, as a flip, and
+    there is nothing in the index to update: it is not inserted."""
+    store.on_messages(FAN, [msg("a", 3)], position=3)
+    store.on_messages(FAN, [dataclasses.replace(msg("b", 40), gap_before=36)], position=40)
+    ahead = call_messages(ctx)["next_cursor"]
+    late = PageMessage(server_id="x", seq=20, is_self=True, type="text", text="好的",
+                       created_at_ms=1_700_000_000_000, self_only=True)
+
+    assert store.on_messages(FAN, [late], position=40) == []
+
+    assert [m["server_id"] for m in store.messages_after(0, limit=10)] == ["a", "b"]
+    assert call_messages(ctx, cursor=ahead)["messages"] == [] and store.max_seq() == 2
+    assert store.positions() == {FAN: 40}
+
+
+def test_an_own_message_first_seen_already_self_only_past_the_position_is_delivered_as_any_other(ctx, store):
+    store.on_messages(FAN, [msg("a", 3)], position=3)
+    new = PageMessage(server_id="o", seq=4, is_self=True, type="text", text="好的",
+                      created_at_ms=1_700_000_000_000, self_only=True)
+
+    assert [row["server_id"] for row in store.on_messages(FAN, [new], position=4)] == ["o"]
+
+    assert call_messages(ctx, direction="backward")["messages"][0]["self_only"] is True
+
+
 def test_gap_before_is_on_the_first_message_past_a_gap_and_absent_from_every_other(ctx, store):
     """douyin-mcp.md, a gap: the first message delivered past a gap carries
     gap_before, the number of messages before it that were not retrieved;
