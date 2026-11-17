@@ -588,21 +588,25 @@ def test_several_queued_sends_go_out_in_order_in_one_pass(client):
 class _DialogChat:
     """``send_image_line``'s view of the page: a file input that opens the
     send-file dialog, which stays open until its 取消 or 发送 is clicked.
-    ``set_file_raises``: the dialog opens and then the call raises."""
+    ``set_file_raises``: the dialog opens and then the call raises.
+    ``steps``: what the page was asked to do, in order (the tab raised, the
+    file set, the dialog's two clicks)."""
 
     def __init__(self, open_with=None, set_file_raises=False):
         self.files = [open_with] if open_with else []
         self.cancelled, self.sent, self.sets_with_dialog_open = 0, [], 0
         self.set_file_raises = set_file_raises
+        self.steps = []
 
     def bring_to_front(self):
-        pass
+        self.steps.append("bring_to_front")
 
     def read_panel(self):
         from douyin4u.page.chat_page import Read
         return Read(True, {"items": []})
 
     def set_file(self, path):
+        self.steps.append("set_file")
         if self.files:
             self.sets_with_dialog_open += 1
         self.files.append(path)
@@ -621,10 +625,12 @@ class _DialogChat:
         return check()
 
     def cancel_file_modal(self, timeout_ms):
+        self.steps.append("cancel_file_modal")
         self.cancelled += 1
         self.files = []
 
     def send_file_modal(self, timeout_ms):
+        self.steps.append("send_file_modal")
         self.sent.append(list(self.files))
         self.files = []
 
@@ -634,7 +640,9 @@ IMAGE = "/data/uploads/abc.jpg"
 
 def test_an_image_line_closes_a_send_file_dialog_left_open_before_it_sets_its_file():
     """A send stopped on a page that was not ready left its dialog up: the
-    retry never sets the file a second time into it (review 7, G-12)."""
+    retry never sets the file a second time into it (review 7, G-12). The tab
+    is raised first, before the file is set and before the dialog's first
+    click, which a tab a person switched away from would not take."""
     from douyin4u.outbound import ImageLine, send_image_line
 
     chat = _DialogChat(open_with=ImageLine(IMAGE))
@@ -643,6 +651,7 @@ def test_an_image_line_closes_a_send_file_dialog_left_open_before_it_sets_its_fi
     send_image_line(chat, line, "小明", guard=lambda: "")
 
     assert (chat.cancelled, chat.sets_with_dialog_open) == (1, 0) and chat.sent == [[line]]
+    assert chat.steps == ["bring_to_front", "cancel_file_modal", "set_file", "send_file_modal"]
 
 
 def test_an_image_the_beat_stops_for_another_conversation_closes_its_dialog_at_once():

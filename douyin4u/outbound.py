@@ -299,10 +299,11 @@ def _reach_conversation(chat, sec_uid, report, *, open_conversation, pause, read
         report.reason = REASON_ROW_NOT_ON_SCREEN
         return None
 
-    # No bring_to_front here: reads work on a background tab, and every click
-    # that follows raises the tab itself, right before it (the row's click in
-    # open_conversation, the composer's in send_line, the file input's in
-    # send_image_line).
+    # No bring_to_front here: reads work on a background tab, and the clicks
+    # that follow raise the tab themselves, right before them (the row's click
+    # in open_conversation, the composer's in send_line); the dialog's clicks
+    # in send_image_line do not, so that function raises the tab once itself,
+    # before it sets its file.
     if not row.get("is_active"):
         if not open_conversation(row["index"], sec_uid):
             logger.error(f"[Douyin4u] send to {sec_uid} aborted: could not open the right conversation")
