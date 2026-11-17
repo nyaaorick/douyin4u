@@ -12,9 +12,9 @@ Clauses proven here:
 - the bearer token leaves the process environment once it is read, and the
   Chrome the service starts never sees it;
 - first_start_ms is the index's: the first ready read of the chat page,
-  None before it, set once and never moved; an index from before the page
-  was recorded forgets the process start it held;
-- an index made for another chat page's host is refused, one line on stderr;
+  None before it, set once and never moved;
+- an index made for another chat page's host, or from before the host was
+  recorded, is refused, one line on stderr;
 - SIGTERM: the process stops Chrome and exits within compose's 30 s.
 """
 
@@ -180,10 +180,11 @@ def test_first_start_is_the_first_ready_read_stored_once_and_never_moved(env, mo
     second.service.store.close()
 
 
-def test_an_index_from_before_the_page_was_recorded_forgets_its_process_start(env, monkeypatch):
-    """Such an index holds the first process start as its first start, not a
-    first ready read: a container deployed days before its first login would
-    deliver those days as new."""
+@pytest.mark.xfail(strict=True, reason="an index from before the page was recorded is taken, its process start dropped")
+def test_an_index_from_before_the_page_was_recorded_is_refused(env, monkeypatch, capsys):
+    """Such an index cannot say which page it was made for (a fake run's, on
+    the volumes compose.fake.yaml shared), and its first start is a process
+    start: refused like one made for another host (main session, 2026-11-16)."""
     os.makedirs(env["DOUYIN4U_DATA_DIR"])
     db = sqlite3.connect(os.path.join(env["DOUYIN4U_DATA_DIR"], "index.sqlite3"))
     db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -193,8 +194,9 @@ def test_an_index_from_before_the_page_was_recorded_forgets_its_process_start(en
 
     code, served = _run(env, monkeypatch)
 
-    assert code == 0 and served.service.sink.first_start_ms() is None
-    served.service.store.close()
+    err = capsys.readouterr().err
+    assert code != 0 and served.service is None
+    assert len(err.strip().splitlines()) == 1 and env["DOUYIN4U_DATA_DIR"] in err, err
 
 
 def test_an_index_made_for_another_chat_page_is_refused(env, monkeypatch, capsys):
