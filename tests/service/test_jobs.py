@@ -535,6 +535,50 @@ def test_the_day_window_is_checked_too(tmp_path, channel):
         svc.store.close()
 
 
+def queue_of(tmp_path, channel, limit, attempts):
+    settings = Settings(token="t", data_dir=str(tmp_path / "queue"), max_sends_per_hour=1000,
+                        max_sends_per_day=1000, job_max_queue=limit, reconcile_max_attempts=attempts)
+    svc = Service(settings, channel)
+    svc.store.on_roster([RosterRow(FAN, "Fan One")])
+    svc.start()
+    return svc
+
+
+def unknown_jobs(svc, channel, *texts):
+    """One job per text, each ending unknown: Enter pressed, no bubble seen."""
+    play_with(channel, lines_outcome(1, ("unconfirmed",)))
+    jobs = [wait_for(svc, submit(svc, text)["job"]["job_id"], "unknown") for text in texts]
+    channel.on_submit = None
+    return jobs
+
+
+@pytest.mark.xfail(strict=True, reason="G-04: an inconclusive unknown job counts against job_max_queue for good")
+def test_an_unknown_job_whose_reconciliation_ended_does_not_fill_the_queue(tmp_path, channel):
+    """Nothing takes an inconclusive job out of `unknown`: counted, enough of
+    them over the service's life refuse every send with an empty queue
+    (review 7, G-04)."""
+    svc = queue_of(tmp_path, channel, limit=2, attempts=1)
+    try:
+        jobs = unknown_jobs(svc, channel, "第一句", "第二句")
+        assert [svc.store.job(j["job_id"])["reconciliation"]["status"] for j in jobs] == ["inconclusive"] * 2
+        assert submit(svc, "第三句")["job"]["state"] == "queued"
+    finally:
+        svc.stop()
+        svc.store.close()
+
+
+def test_an_unknown_job_still_being_reconciled_counts_against_the_queue(tmp_path, channel):
+    svc = queue_of(tmp_path, channel, limit=2, attempts=10)
+    try:
+        jobs = unknown_jobs(svc, channel, "第一句", "第二句")
+        assert [svc.store.job(j["job_id"])["reconciliation"]["status"] for j in jobs] == ["pending"] * 2
+        error = submit_error(svc, "第三句")
+        assert error.code == "QUEUE_FULL" and error.details == {"limit": 2}
+    finally:
+        svc.stop()
+        svc.store.close()
+
+
 # ====================================================== get and cancel
 def call(tool, model, service, **args):
     return asyncio.run(tool(model(**args), ToolCtx(service, "default")))
