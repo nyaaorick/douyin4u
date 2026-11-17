@@ -10,7 +10,8 @@ Clauses proven here (douyin-mcp.md, douyin_send_text; wechat-heron CON-SM-JOB):
   RETRY_NOT_ALLOWED, PRIOR_OUTCOME_UNKNOWN, the cap (unset: UNSUPPORTED; over:
   QUEUE_FULL with reason, window, limit and retry_after_ms; counts queued and
   running jobs; survives a restart); a reply line with no letter or digit is
-  INVALID_ARGUMENT (no_text_to_match);
+  INVALID_ARGUMENT (no_text_to_match); job_max_queue counts queued and running
+  jobs and unknown ones still being reconciled, never an inconclusive one;
 - startup recovery: a job running at start becomes unknown
   (executor_interrupted), and is reconciled by reading the conversation;
 - cancel withdraws only a job that has not started;
@@ -552,7 +553,6 @@ def unknown_jobs(svc, channel, *texts):
     return jobs
 
 
-@pytest.mark.xfail(strict=True, reason="G-04: an inconclusive unknown job counts against job_max_queue for good")
 def test_an_unknown_job_whose_reconciliation_ended_does_not_fill_the_queue(tmp_path, channel):
     """Nothing takes an inconclusive job out of `unknown`: counted, enough of
     them over the service's life refuse every send with an empty queue

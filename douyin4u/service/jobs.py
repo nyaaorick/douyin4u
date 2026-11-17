@@ -241,9 +241,12 @@ class Jobs:
                                    details={"scope": "all"})
             self._check_retry(kind, inp, content_sha256)
             self._check_prior_unknown(inp, content_sha256)
-            active = self._store.jobs_in(("queued", "running", "unknown"))
+            # An unknown job counts only while it is being reconciled: one left
+            # inconclusive stays unknown for good, and would fill the queue for good.
+            active = [job for job in self._store.jobs_in(("queued", "running", "unknown"))
+                      if job["state"] != "unknown" or (job["reconciliation"] or {}).get("status") == "pending"]
             if len(active) >= self._settings.job_max_queue:
-                raise ServiceError("QUEUE_FULL", "Too many jobs are queued, running or unknown.",
+                raise ServiceError("QUEUE_FULL", "Too many jobs are queued, running or being reconciled.",
                                    details={"limit": self._settings.job_max_queue})
             self._check_cap(lines_total)
             now = self._clock()
