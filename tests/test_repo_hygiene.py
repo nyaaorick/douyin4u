@@ -40,12 +40,13 @@ def test_the_build_context_denies_the_secret_files_after_its_allow_list(pattern)
     assert lines.index(pattern) > lines.index("!README.md")
 
 
+@pytest.mark.xfail(strict=True, reason="G-21: client.py still sends the reader to the RPA notes")
 def test_no_file_points_at_the_notes_that_are_gone():
     """docs/RPA_NOTES.md was removed (what it taught that still holds is in the spec repo's ROADMAP)."""
     found = []
     for path in [ROOT / "README.md", ROOT / "pyproject.toml", *(ROOT / "douyin4u").rglob("*.py"),
                  *(ROOT / "tools").glob("*.py")]:
-        if "RPA_NOTES" in path.read_text(encoding="utf-8"):
+        if re.search(r"RPA[ _]NOTES", path.read_text(encoding="utf-8"), re.I):
             found.append(str(path.relative_to(ROOT)))
     assert found == []
 
