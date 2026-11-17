@@ -22,7 +22,8 @@ Clauses proven here:
   (tests/fake_douyin/fake_image.py is its picture, server.py serves it);
 - a douyin_send_media job walks the send-file dialog to locally_confirmed.
 
-They skip unless DOUYIN4U_TEST_CHROME names a browser binary.
+They skip unless DOUYIN4U_TEST_CHROME names a browser binary, bar the last test, which needs none: it is a
+service whose browser never answers.
 """
 
 import asyncio
@@ -40,6 +41,8 @@ import pytest
 pytest.importorskip("mcp")
 
 from conftest import TOKEN, envelope_of, http_client, mcp_client  # noqa: E402
+from douyin4u import Douyin  # noqa: E402
+from fake_chrome import Clock  # noqa: E402
 from fake_douyin import fake_image  # noqa: E402
 from douyin4u.service.adapter import DouyinChannel  # noqa: E402
 from douyin4u.service.app import Service, create_app  # noqa: E402
@@ -349,3 +352,43 @@ def test_a_send_media_job_walks_the_dialog_to_locally_confirmed(agent):
                                until=lambda seen: any(m["type"] == "image" for m in seen))
     (own,) = [m for m in seen if m["type"] == "image"]
     assert (own["direction"], own["origin"]) == ("outbound", "api")
+
+
+def test_a_service_whose_first_attach_fails_repairs_it_then_reports_failed_and_keeps_serving(tmp_path, monkeypatch):
+    """No browser ever answers. The first attach fails at start, and the service takes the lost connection's
+    bounded steps (6, waiting 1, 2, 4, 8, 16 s), `starting` meanwhile; spent, the account is `failed` with the
+    reason in the page detail, and the process serves on: no exit, so no container restart loop."""
+    clock, waits, go = Clock(int(time.time() * 1000)), [], threading.Event()
+
+    def sleep_ms(self, ms):  # the waits, held until the test has looked, then taken at once by the clock
+        waits.append(ms)
+        go.wait(30)
+        clock.advance(ms)
+
+    monkeypatch.setattr(Douyin, "_sleep_ms", sleep_ms)
+    chat_url = f"http://127.0.0.1:{_free_port()}/chat"
+    cdp_url = f"http://127.0.0.1:{_free_port()}"  # nothing listens there, and no browser is to be started
+    settings = Settings(token=TOKEN, data_dir=str(tmp_path / "data"), chat_url=chat_url)
+    channel = DouyinChannel(cdp_url, chat_url=chat_url, launch_browser=False, active_hours="00:00-23:59",
+                            clock=clock)
+    service = Service(settings, channel)
+    agent = Agent(create_app(service))
+    try:
+        _until(lambda: waits, 10, "the first repair step to have failed")
+        status = agent.data("douyin_account_status")
+        assert (status["state"], status["next_action"]["code"]) == ("starting", "wait")
+
+        go.set()
+        failed = _until(lambda: (lambda s: s if s["state"] == "failed" else None)(
+            agent.data("douyin_account_status")), 30, "the repairs to be spent")
+
+        assert waits == [1000, 2000, 4000, 8000, 16000, 0]
+        assert failed["next_action"]["code"] == "check_runtime"
+        detail = failed["page"]["detail"]
+        assert cdp_url in detail and "a person is needed" in detail
+        assert agent.get("/healthz").status_code == 200
+        assert agent.data("douyin_list_chats")["chats"] == []
+    finally:
+        go.set()
+        agent.close()
+        service.store.close()

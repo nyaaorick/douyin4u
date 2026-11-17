@@ -21,7 +21,9 @@ over CDP and find the chat tab again, or open one; restart Chrome only when
 it is dead -- its process exited, or its debug port stopped answering -- and
 only a Chrome this client started. Each attempt is one ``_repair_step`` on
 the page thread, the waits between them grow, and once they are spent the
-client reports itself lost and stops, for a person. A tab that is there and
+client reports itself lost and stops, for a person. A first attach that
+fails is a loss like any other and gets the same steps (``_begin_running``),
+unless Chrome's launch was refused, which no step can mend. A tab that is there and
 stuck -- ``chat_not_rendered`` or ``page_unreadable`` for 60 s -- is
 reloaded, at most once an hour (``_reload_if_stuck``); a logged-out or
 challenged page is never touched.
@@ -153,6 +155,23 @@ class BrowserSupervisor:
         self._exit_lock = threading.Lock()
         self._stopping = False
         self._exited = True
+
+    def _begin_running(self, attached: bool) -> bool:
+        """Decide, as the first attach ends, whether the page thread goes on to its loop, and publish it:
+        ``_running`` says so. It does when the attach worked and when it failed in a way another try can mend,
+        which is then repaired as a lost connection is (the loop's steps, reported as ``starting``). It does
+        not when the service is being stopped (a repair would only race the stop), nor when Chrome was never
+        started because its path, a flag or the profile was refused (``browser.ChromeProcess.start``): every
+        step would find the same, and a person has to look."""
+        with self._exit_lock:
+            going = not self._stopping and (attached or not self._launch_refused())
+            self._running = going
+        if going and not attached:
+            self._note_lost(self.last_error)
+        return going
+
+    def _launch_refused(self) -> bool:
+        return self._chrome is not None and self._chrome.pid is None
 
     def _attach(self) -> bool:
         """Launch-if-needed, attach, and find a Douyin tab. False says why in

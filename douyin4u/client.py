@@ -427,11 +427,17 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
     def start(self) -> bool:
         """Attach to the debug browser, starting it first if it is not up.
 
-        Blocks until the attach has either worked or failed, and never raises:
-        a browser that cannot be started or attached to is reported through
-        ``last_error`` and ``False``, and the host keeps running. ``True``
-        means the page thread is up and owns a Douyin tab -- not that the tab
-        is logged in; that is what ``get_status()`` keeps reporting.
+        Blocks until the first attach has either worked or failed, and never
+        raises: a browser that cannot be started or attached to is reported
+        through ``last_error`` and ``False``, and the host keeps running.
+        ``True`` means the page thread is up and owns a Douyin tab -- not that
+        the tab is logged in; that is what ``get_status()`` keeps reporting.
+
+        ``False`` is not always the end: a first attach that failed is
+        repaired by the bounded steps of a lost connection (supervisor.py),
+        which ``status()`` reports as lost and repairing while they run, and
+        as lost with ``last_error`` saying why once they are spent. Only a
+        launch Chrome was refused, or a stop, ends the thread at once.
         """
         if self._thread is not None and self._thread.is_alive():
             return self._running
@@ -658,13 +664,15 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
             self.last_error = f"could not attach to the browser: {e}"
             logger.error(f"[Douyin4u] {self.last_error}")
             attached = False
-        if not attached:
+        if attached:
+            self.last_error = ""
+        else:
             self._teardown()
-            self._started.set()
-            return
-        self.last_error = ""
-        self._running = True
-        self._attached = True
+        going = self._begin_running(attached)
+        self._attached = attached
         self._started.set()
-        logger.info("[Douyin4u] attached; watching the chat page")
+        if attached and going:
+            logger.info("[Douyin4u] attached; watching the chat page")
+        # A first attach that failed goes on to the loop too, which repairs it as it would a lost connection;
+        # a loop that is not running only answers the queued sends and tears down.
         self._run_loop()

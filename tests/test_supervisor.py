@@ -190,6 +190,7 @@ def test_a_chrome_that_exits_at_launch_is_reported_with_its_exit_code_and_stderr
     driver()
     chromes.then(exit_code=1, stderr=b"[1:1:FATAL:ozone_platform_x11.cc] Missing X server or $DISPLAY\n")
     dy = _client(exe, tmp_path)
+    dy._run_loop = lambda: None  # what the first attach says; the repair that follows it is tested below
 
     assert dy.start() is False
     assert "exited with code 1" in dy.last_error
@@ -288,6 +289,7 @@ def test_a_chrome_whose_port_never_answers_is_stopped_again(exe, tmp_path, chrom
     monkeypatch.setattr(supervisor_module, "debug_port_answers", lambda url, **kw: False)
     monkeypatch.setattr(browser, "_PORT_WAIT_SECONDS", 0.05)
     dy = _client(exe, tmp_path)
+    dy._run_loop = lambda: None  # the first attach only; its repair is tested below
 
     assert dy.start() is False
     assert "did not answer" in dy.last_error
@@ -365,6 +367,7 @@ def test_a_chrome_that_exited_at_launch_reads_exited_with_its_pid(exe, tmp_path,
     driver()
     chromes.then(exit_code=1)
     dy = _client(exe, tmp_path)
+    dy._run_loop = lambda: None  # the first attach only; its repair is tested below
 
     assert dy.start() is False
     assert (dy.status().browser.process, dy.status().browser.pid) == ("exited", chromes.last.pid)
@@ -706,7 +709,8 @@ def test_a_first_attach_that_fails_is_reported_as_starting_and_repaired_by_the_s
     assert dy.start() is False  # the first attach did not work, and start() says so
     status = dy.status()
     assert (status.state, status.lost, status.repairing, status.thread_running) == ("starting", True, True, True)
-    assert "ECONNREFUSED" in status.detail and "repairing" in status.detail
+    assert "ECONNREFUSED" in status.detail
+    assert heard[0][0] == "starting" and "lost: connect ECONNREFUSED" in heard[0][1] and "repairing" in heard[0][1]
 
     release.set()
     _until(lambda: dy.status().state == "ready", what="the repaired attach reading ready")
@@ -744,7 +748,7 @@ def test_a_chrome_that_exited_at_the_first_attach_is_restarted_and_attached_by_t
         exe, tmp_path, chromes, driver, stepped, monkeypatch):
     clock, waits, release = stepped
     release.set()
-    driver()
+    driver(FakeBrowser(Tab()))
 
     def popen(args, **kwargs):  # the first Chrome crashes at launch; the one after it runs
         chromes.then(**({"exit_code": 1, "stderr": b"Missing X server or $DISPLAY\n"} if not chromes.procs else {}))

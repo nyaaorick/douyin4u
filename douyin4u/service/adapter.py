@@ -247,7 +247,7 @@ class DouyinChannel:
         client.add_page_state_listener(sink.on_page_state)
         self._client = client
         if not client.start():
-            logger.error(f"[douyin4u.adapter] the page side did not start: {client.last_error}")
+            logger.error(f"[douyin4u.adapter] the first attach failed: {client.last_error}")
 
     def stop(self) -> None:
         """Withdraw every send not started, then stop the client: its page
