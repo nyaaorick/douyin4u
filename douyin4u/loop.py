@@ -466,7 +466,7 @@ class PageLoop:
         """Drain *sec_uid*'s open panel, named as the last roster read named
         it (the roster is not read during a send). A failure is only logged:
         it must never end the send it sits in."""
-        row = next((c for c in self.get_contacts() if c["sec_uid"] == sec_uid), {"sec_uid": sec_uid})
+        row = next((c for c in self._contacts if c["sec_uid"] == sec_uid), {"sec_uid": sec_uid})
         try:
             self._drain_open_panel(sec_uid, [row])
         except Exception as e:
@@ -696,10 +696,11 @@ class PageLoop:
 
     # ----------------------------------------------------------- page reads
     def _note_roster(self, roster: list) -> list:
-        """Keep the one-to-one rows of this roster read for ``get_contacts``,
-        and answer them. ``last_message_at_ms`` and ``last_seq`` are the
-        time and the number (``indexInConversationV2``) of the row's newest
-        message, or None when the page gave none."""
+        """Keep the one-to-one rows of this roster read (``_contacts``), and
+        answer them: only what the roster currently renders, there being no
+        address book behind the page to ask. ``last_message_at_ms`` and
+        ``last_seq`` are the time and the number (``indexInConversationV2``)
+        of the row's newest message, or None when the page gave none."""
         contacts = [
             {
                 "sec_uid": row["sec_uid"],
@@ -711,9 +712,7 @@ class PageLoop:
             for row in roster
             if row.get("sec_uid") and not row.get("is_group")
         ]
-        with self._roster_lock:
-            self._contacts = contacts
-            self._roster_version += 1
+        self._contacts = contacts
         return contacts
 
     def _open_conversation(self, index: int, sec_uid: str) -> bool:

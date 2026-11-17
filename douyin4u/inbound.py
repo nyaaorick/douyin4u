@@ -127,11 +127,11 @@ class InboundScanMixin:
             return
         roster = read.value.rows
 
-        # Every roster read the scan already makes also answers
-        # get_contacts() and the sink, so a host can build a fan catalog
-        # without asking the page for anything extra -- there is nothing
-        # behind it to ask. A sink that cannot take it stops the scan: what
-        # is read next would have nowhere to go either.
+        # Every roster read the scan already makes is also handed to the sink,
+        # so a host can build a fan catalog without asking the page for
+        # anything extra -- there is nothing behind it to ask. A sink that
+        # cannot take it stops the scan: what is read next would have nowhere
+        # to go either.
         contacts = self._note_roster(roster)
         try:
             self._sink.on_roster(contacts)

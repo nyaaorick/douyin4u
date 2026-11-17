@@ -17,7 +17,6 @@ as a small client:
 * ``submit_text()`` queues a reply from any thread and returns a handle that
   says how it ended (a ``SendResult``); ``submit_image()`` queues a picture
   the same way,
-* ``get_contacts()`` is the conversation roster last seen on screen,
 * ``cleanup()`` detaches, and stops Chrome only if this client started it.
 
 It starts the browser itself but never logs in: opening a browser is
@@ -417,9 +416,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._commands = SendQueue()
         self._sent_listeners: List[SentListener] = []
 
-        self._roster_lock = threading.Lock()
+        # The one-to-one rows of the last roster read (page thread only): the
+        # panel read inside a send names its fan by them.
         self._contacts = []
-        self._roster_version = 0
 
     @property
     def _page(self):
@@ -501,20 +500,6 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         """
         if callback not in self._state_listeners:
             self._state_listeners.append(callback)
-
-    def get_contacts(self) -> list:
-        """The one-to-one conversations on screen at the last inbound scan.
-
-        Only what the roster currently renders -- there is no address book
-        behind the page to ask. A host that wants a
-        catalog accumulates these; ``roster_version`` says when to look again.
-        """
-        with self._roster_lock:
-            return [dict(c) for c in self._contacts]
-
-    @property
-    def roster_version(self) -> int:
-        return self._roster_version
 
     def add_sent_listener(self, callback: SentListener) -> None:
         """Be told of every line that reached the page, as ``(sec_uid, line)``.

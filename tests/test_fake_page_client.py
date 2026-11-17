@@ -86,7 +86,8 @@ def test_the_client_attaches_to_the_configured_chat_page_and_reads_it_as_ready(a
     dy, _ = attached
 
     _until(lambda: dy.status().state == "ready", what="page_state ready")
-    _until(lambda: {c["sec_uid"] for c in dy.get_contacts()} == {FAN, "MS4wfan2"}, what="the roster")
+    _until(lambda: any(call[0] == "roster" and set(call[1]) == {FAN, "MS4wfan2"} for call in dy._sink.calls),
+           what="the roster")
 
 
 def test_the_status_of_a_running_page_thread_is_live_and_stops_with_it(attached):

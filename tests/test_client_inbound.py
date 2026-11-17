@@ -586,7 +586,7 @@ def test_a_failed_click_does_not_use_up_the_change(client):
     assert client._pick_candidate(roster, skip_sec_uid=None) is not None
 
 
-def test_every_scan_publishes_the_one_to_one_roster_as_contacts(client):
+def test_every_scan_hands_the_sink_the_one_to_one_roster_and_keeps_it(client):
     """What a host builds its fan catalog from -- the same read the scan
     already makes, so nothing extra is asked of the page."""
     client._pick_candidate = lambda *a, **kw: None
@@ -594,13 +594,12 @@ def test_every_scan_publishes_the_one_to_one_roster_as_contacts(client):
         row("fan1", nickname="小明", is_stranger=True),
         row("group1", nickname="群", is_group=True),
     ])
-    before = client.roster_version
 
     client._scan_inbound()
 
-    assert client.get_contacts() == [{"sec_uid": "fan1", "nickname": "小明", "is_stranger": True,
-                                      "last_message_at_ms": None, "last_seq": None}]
-    assert client.roster_version == before + 1
+    assert client._contacts == [{"sec_uid": "fan1", "nickname": "小明", "is_stranger": True,
+                                 "last_message_at_ms": None, "last_seq": None}]
+    assert client._sink.calls == [("roster", ["fan1"])]
 
 
 # ----------------------------------------------------- roster first (S15b)
