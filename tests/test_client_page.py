@@ -712,3 +712,21 @@ def test_the_library_has_no_default_cdp_url():
 def test_a_cdp_url_that_names_no_browser_is_refused_at_construction(cdp_url):
     with pytest.raises(ValueError, match="cdp_url"):
         Douyin(cdp_url)
+
+
+# ------------------------------------------------------------------ the session's speed (S28)
+@pytest.mark.xfail(strict=True, reason="S28: the page thread starts no session, so every start types at one speed")
+def test_each_page_thread_starts_a_session_with_a_speed_of_its_own(driver):
+    from douyin4u import humanize
+
+    driver(browser=_chat_tab_browser())
+    seen = []
+    for _ in range(2):
+        dy = _attached()
+        dy._run_loop = lambda: seen.append(humanize.session_speed())
+        assert dy.start() is True
+        dy._thread.join(2)
+
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert all(0.85 <= speed <= 1.2 and speed != 1.0 for speed in seen)
+    assert humanize.session_speed() == 1.0  # the test's own thread started none

@@ -12,9 +12,11 @@ Mersenne Twister into the test suite and break on any distribution tweak.
 """
 
 import random
+import threading
 
 import pytest
 
+from douyin4u import humanize
 from douyin4u.humanize import (
     SendBudget,
     estimate_send_ms,
@@ -86,6 +88,163 @@ def test_the_send_estimate_grows_with_each_line_and_with_opening_the_conversatio
     assert estimate_send_ms(three) > estimate_send_ms(one) > 0
     assert estimate_send_ms(one, opens=True) > estimate_send_ms(one)
     assert estimate_send_ms([]) == 0
+
+
+# ----------------------------------------------- timing distributions (S28)
+S28 = "S28: timing is still independent clamped Gaussians, one fixed speed, no pause over 1.4 s"
+
+
+@pytest.fixture
+def session(monkeypatch):
+    """This thread's own session, undone with the test (a session lives in the thread that started it)."""
+    monkeypatch.setattr(humanize, "_session", threading.local(), raising=False)
+
+
+def _skew(values):
+    mean = sum(values) / len(values)
+    spread = (sum((v - mean) ** 2 for v in values) / len(values)) ** 0.5
+    return sum((v - mean) ** 3 for v in values) / len(values) / spread ** 3
+
+
+def _typing_ms_per_char(text, runs, rng):
+    """What typing *text* takes per character, keys held and spaced as a send waits them out."""
+    from douyin4u import ime
+    from douyin4u.humanize import time_keys
+
+    total = 0
+    for _ in range(runs):
+        keys, _mode = ime.plan_line(text, ime.MODE_ZH, rng)
+        total += sum(k.lead + k.dwell + k.lag + k.after for k in time_keys(keys, rng))
+    return total / (runs * len(text))
+
+
+def test_typing_takes_about_as_long_per_character_as_it_did_before_the_reshaping():
+    """The contract's latency numbers are written from these: ~0.84 s a Han character, ~0.23 s an ASCII one."""
+    rng = random.Random(41)
+
+    han = _typing_ms_per_char("今天下午三点到记得带上东西" * 4, 400, rng)
+    ascii_ = _typing_ms_per_char("hello world see you at three ok" * 2, 400, rng)
+
+    assert 0.9 * 840 <= han <= 1.1 * 840
+    assert 0.9 * 230 <= ascii_ <= 1.1 * 230
+
+
+@pytest.mark.parametrize("lines, opens, closed_s, open_s", [
+    (["今天下午三点到！"], False, 8.4, 10.2),
+    (["今天下午三点到，记得带上东西。"] * 3, False, 41, 43.5),
+    (["今天下午三点到，记得带上东西。"] * 10, False, 137, 141),
+])
+def test_a_sends_median_stays_within_ten_percent_of_the_numbers_the_contract_quotes(lines, opens, closed_s, open_s):
+    import statistics
+
+    rng = random.Random(43)
+    for opening, expected in ((False, closed_s), (True, open_s)):
+        runs = [_sampled_send_ms(lines, opening, rng) for _ in range(600)]
+        assert abs(statistics.median(runs) / 1000 - expected) <= 0.1 * expected
+
+
+@pytest.mark.xfail(strict=True, reason=S28)
+@pytest.mark.parametrize("name, sample", [
+    ("keystroke gap", lambda rng: sample_keystroke_ms(rng)),
+    ("key dwell", lambda rng: humanize.sample_key_dwell_ms(rng)),
+    ("candidates look", lambda rng: humanize.sample_candidates_ms(rng)),
+    ("click to type", lambda rng: humanize.sample_click_to_type_ms(rng)),
+    ("reading pause", lambda rng: sample_reading_ms(15, rng)),
+    ("inter-line gap", lambda rng: sample_inter_line_ms(15, rng)),
+])
+def test_a_gap_is_right_skewed_a_few_long_ones_and_many_short(name, sample):
+    """Human gaps are log-normal: a Gaussian's two sides are the same, a hand's are not."""
+    rng = random.Random(47)
+    values = [sample(rng) for _ in range(20000)]
+
+    assert _skew(values) > 0.3, name
+    assert sorted(values)[len(values) // 2] < sum(values) / len(values)
+
+
+@pytest.mark.xfail(strict=True, reason=S28)
+def test_a_word_ends_in_a_hesitation_of_several_seconds_four_times_in_a_thousand():
+    """A pause past anything the ordinary thinking pause reaches, with small probability after each word (a Han
+    chunk's commit, a space, a clause's punctuation) and never in the middle of an English one."""
+    rng = random.Random(53)
+    ends = {char: [sample_thinking_pause_ms(char, rng) for _ in range(100000)] for char in "好 ，"}
+    mid = [sample_thinking_pause_ms("a", rng) for _ in range(20000)]
+
+    for char, values in ends.items():
+        long = sorted(v for v in values if v > 1900)
+        assert 320 <= len(long) <= 480, char
+        assert 2500 <= long[len(long) // 2] <= 5500, char
+    assert not [v for v in mid if v > 1900]
+
+
+@pytest.mark.xfail(strict=True, reason=S28)
+def test_a_line_may_wait_several_seconds_before_its_enter_three_times_in_a_hundred():
+    rng = random.Random(59)
+    values = [sample_pre_enter_ms(rng) for _ in range(20000)]
+    long = sorted(v for v in values if v > 1900)
+
+    assert 530 <= len(long) <= 670
+    assert 2500 <= long[len(long) // 2] <= 5500
+
+
+@pytest.mark.xfail(strict=True, reason=S28)
+def test_a_session_has_a_speed_that_differs_from_the_next_sessions_and_holds_within_its_own(session):
+    rng = random.Random(61)
+
+    speeds = [humanize.start_session(rng) for _ in range(300)]
+    assert all(0.85 <= speed <= 1.2 for speed in speeds)
+    assert len(set(speeds)) > 250 and min(speeds) < 0.9 and max(speeds) > 1.15
+
+    held = humanize.start_session(rng)
+    for _ in range(200):
+        sample_keystroke_ms(rng)
+        sample_reading_ms(20, rng)
+    assert humanize.session_speed() == held
+
+
+@pytest.mark.xfail(strict=True, reason=S28)
+def test_every_wait_is_scaled_by_the_sessions_speed(session):
+    """Two sessions given the same draws differ by exactly their speeds: one fingerprint per session."""
+    samplers = [
+        lambda rng: sample_keystroke_ms(rng), lambda rng: humanize.sample_key_dwell_ms(rng),
+        lambda rng: humanize.sample_modifier_ms(rng), lambda rng: humanize.sample_candidates_ms(rng),
+        lambda rng: humanize.sample_click_dwell_ms(rng), lambda rng: humanize.sample_click_to_type_ms(rng),
+        lambda rng: humanize.sample_settle_ms(rng), lambda rng: humanize.sample_voice_delay_ms(rng),
+        lambda rng: humanize.sample_menu_pause_ms(rng), lambda rng: sample_pre_enter_ms(rng),
+        lambda rng: sample_reading_ms(20, rng), lambda rng: sample_inter_line_ms(20, rng),
+    ]
+    speeds = []
+    for seed in (101, 102):
+        speeds.append(humanize.start_session(random.Random(seed)))
+    slow, fast = sorted(speeds)
+    assert fast / slow > 1.05
+
+    values = {}
+    for speed_name, seed in (("slow", 101), ("fast", 102)):
+        humanize.start_session(random.Random(seed))
+        values[speed_name] = [sample(random.Random(7)) for sample in samplers]
+
+    scale = humanize.session_speed()  # the last session started: seed 102's
+    assert scale == speeds[1]
+    for low, high in zip(values["slow"], values["fast"]):
+        assert abs(high / low - speeds[1] / speeds[0]) < 0.03
+
+
+@pytest.mark.xfail(strict=True, reason=S28)
+def test_a_session_belongs_to_the_thread_that_started_it(session):
+    humanize.start_session(random.Random(5))
+    seen = []
+
+    def other():
+        seen.append(humanize.session_speed())  # no session started here: the nominal speed
+        seen.append(humanize.start_session(random.Random(6)))
+        seen.append(humanize.session_speed())
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    thread.join()
+
+    assert seen[0] == 1.0 and seen[1] == seen[2]
+    assert humanize.session_speed() != seen[1]
 
 
 # ------------------------------------------------------------------ keystrokes
