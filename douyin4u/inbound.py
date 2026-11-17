@@ -6,7 +6,7 @@ A mixin rather than free functions because every step reads the live page
 through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
-``_reopen_after``, ``_ids_unreadable_warned``, ``_failed_bubbles``, ``_gap_reads``, ``_unflagged``,
+``_reopen_after``, ``_ids_unreadable_warned``, ``_failed_bubbles``, ``_gap_reads``, ``_own_flags``,
 ``_behind_since``, ``_voice_waits``, ``_send_target`` -- and on the client's
 ``_open_conversation``, ``_note_roster`` and ``_guard``.
 
@@ -100,10 +100,11 @@ _VOICE_TEXT_WAIT_SECONDS = 10.0
 # what it shows is delivered and the gap given up (``_gap_waited_out``).
 _GAP_READS_WAITED = 2
 
-# How many handed-out own messages are watched for a later self_only flip, the
-# oldest dropped first: a flip comes within minutes of the send, and only a
-# message the page still shows can be seen flipping.
-_UNFLAGGED_MAX = 1000
+# How many of the account's own messages are remembered with the self_only
+# flag the sink last had for them, the oldest dropped first: a flip comes
+# within minutes of the send, and only a message the page still shows can be
+# seen flipping.
+_OWN_FLAGS_MAX = 1000
 
 
 def _active_row(roster: list):
@@ -601,30 +602,37 @@ class InboundScanMixin:
         if not self._deliver(sec_uid, messages, new[-1].seq):
             return False
         for message in new:
-            if message.is_me and not message.self_only:
-                self._unflagged[message.server_id] = None
-        while len(self._unflagged) > _UNFLAGGED_MAX:
-            del self._unflagged[next(iter(self._unflagged))]
+            if message.is_me:
+                self._own_flags[message.server_id] = message.self_only
+        while len(self._own_flags) > _OWN_FLAGS_MAX:
+            del self._own_flags[next(iter(self._own_flags))]
         return True
 
     def _offer_flips(self, sec_uid: str, row: dict, messages: list) -> bool:
-        """Offer again each of the account's own messages that was handed out
-        unflagged and that *messages* (a read of the conversation) now show as
-        ``self_only``: Douyin kept it to its sender, so the fan never received
-        it, and the sink updates the stored message in place by its id. In a
-        call that leaves the position where it is, once per message. A message
-        this process did not hand out is not offered -- the sink holds no
-        such message to update (history a first sight skipped, anything from
-        before a restart). False when the sink refused it, and the same flip
+        """Offer again each of the account's own messages that *messages* (a
+        read of the conversation) now show as ``self_only`` and that the sink
+        does not have so: Douyin kept it to its sender, so the fan never
+        received it, and the sink updates the stored message in place by its
+        id. In a call that leaves the position where it is, once per message.
+
+        That is every message this process handed out unflagged -- and one it
+        did not hand out, below the position, if it was made since the host's
+        first start: the index holds it from before a restart, with whatever
+        flag it had then (history before the first start was never stored, so
+        it is not offered). False when the sink refused it, and the same flip
         is offered again on a later read."""
-        flipped = [m for m in messages if m.is_me and m.self_only and m.server_id in self._unflagged]
         position = self._sink.position(sec_uid)
-        if not flipped or position is None:
+        if position is None:
+            return True
+        flipped = [m for m in messages
+                   if m.is_me and m.self_only and m.seq <= position and self._own_flags.get(m.server_id) is not True
+                   and (m.server_id in self._own_flags or not is_history(m, self._first_start_ms))]
+        if not flipped:
             return True
         if not self._deliver(sec_uid, [self._dymsg(sec_uid, row, m) for m in flipped], position):
             return False
         for message in flipped:
-            del self._unflagged[message.server_id]
+            self._own_flags[message.server_id] = True
         return True
 
     def _deliver(self, sec_uid: str, messages: list, position: int) -> bool:

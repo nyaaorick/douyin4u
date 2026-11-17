@@ -90,8 +90,10 @@ def test_a_message_handed_out_already_flagged_is_not_offered_again():
 
 
 def test_a_message_the_sink_never_got_is_not_offered_however_it_reads():
-    """History a fan's first sight skipped, or what lies below the position
-    from before this process: the sink holds no such message to update."""
+    """History a fan's first sight skipped, or from before the host's first
+    start (this client has none): the sink holds no such message to update.
+    One made since the first start and handed out by an earlier run is offered:
+    see the restart tests below."""
     sink = RecordingMessagesSink({"fan1": 61})
     dy = _client(sink, msg_rows(60), _own(61))
     _flag(dy._page, 61)
@@ -160,7 +162,6 @@ def _after_the_first_start(seq):
     return msg_rows(seq, "好的", is_me=True, created_at_ms=FIRST_START + seq * 1000)
 
 
-@pytest.mark.xfail(strict=True, reason="G-15: only a message this process handed out is offered when it flips")
 def test_a_flip_seen_after_a_restart_is_offered_once_in_a_call_that_leaves_the_position():
     """The reply was indexed unflagged, the service restarted, and Douyin's flag shows on the next read: the message
     is at the position, and the store would take the update -- it is the only delivery signal there is."""
@@ -176,7 +177,6 @@ def test_a_flip_seen_after_a_restart_is_offered_once_in_a_call_that_leaves_the_p
     assert sink.calls == [("messages", "fan1", ["sid61"], 61)]
 
 
-@pytest.mark.xfail(strict=True, reason="G-15: only a message this process handed out is offered when it flips")
 def test_a_flip_seen_after_a_restart_on_the_roster_of_a_conversation_that_is_not_open_is_offered_too():
     sink = RecordingMessagesSink({"fan2": 70})
     dy = Douyin(CDP_URL, sink=sink, first_start_ms=FIRST_START)
