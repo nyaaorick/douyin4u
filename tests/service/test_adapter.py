@@ -319,6 +319,21 @@ def test_page_status_is_the_librarys_status_field_for_field(started):
                               reload_count=2, debug_port_answers=True))
 
 
+@pytest.mark.xfail(strict=True, reason="G-03: the roster row's newest message number never reaches the service")
+def test_a_roster_row_carries_its_newest_message_number_to_the_service():
+    """G-03: what the unread check compares with the fan's position."""
+    from douyin4u import Douyin
+    from fakes import CDP_URL as LIBRARY_CDP, row
+
+    contacts = Douyin(LIBRARY_CDP)._note_roster([row("fan1", last_seq=63), row("fan2")])
+    ingest = RecordingIngest()
+
+    LibrarySink(ingest).on_roster(contacts)
+
+    (_, rows), = [c for c in ingest.calls if c[0] == "roster"]
+    assert [(r.conversation_id, r.last_seq) for r in rows] == [("fan1", 63), ("fan2", None)]
+
+
 def test_a_client_that_could_not_start_says_why_in_the_page_detail():
     class Refusing(FakeDouyin):
         def start(self):
