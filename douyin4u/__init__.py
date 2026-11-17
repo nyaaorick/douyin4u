@@ -21,7 +21,7 @@ conversation may be opened:
 See client.py for what the client does and why.
 """
 
-from douyin4u.browser import CHAT_URL, focus_chat_tab
+from douyin4u.browser import CHAT_URL
 from douyin4u.client import Douyin, SendHandle
 from douyin4u.loop import (
     PAGE_CHALLENGE,
@@ -59,7 +59,7 @@ from douyin4u.outbound import (
 __version__ = "0.1.0"
 
 __all__ = [
-    "CHAT_URL", "focus_chat_tab",
+    "CHAT_URL",
     "Douyin", "Sink", "Status", "DyMsg", "DyImage", "SendHandle", "SendResult", "LineOutcome", "ImageLine",
     "TYPE_TEXT", "TYPE_VOICE", "TYPE_IMAGE", "TYPE_UNKNOWN",
     "LINE_SENT", "LINE_NOT_SENT", "LINE_UNCONFIRMED",

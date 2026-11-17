@@ -75,7 +75,6 @@ def never_port_9222(monkeypatch):
 
     for module in (browser, supervisor):
         monkeypatch.setattr(module, "debug_port_answers", guarded(module.debug_port_answers))
-    monkeypatch.setattr(browser, "cdp_port_open", guarded(browser.cdp_port_open))
 
 
 # ------------------------------------------------- a real Chromium, opt-in

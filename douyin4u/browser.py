@@ -66,7 +66,7 @@ import threading
 import time
 import urllib.request
 from typing import Callable, Mapping, Optional, Sequence
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -95,11 +95,6 @@ _DEVTOOLS_HTTP_TIMEOUT_SECONDS = 3.0
 # the operator is still watching.
 _PORT_WAIT_SECONDS = 20.0
 _PORT_POLL_SECONDS = 0.5
-
-# The pre-attach dial is loopback-only in practice, so a second is generous;
-# it only has to outlast Windows' habit of retrying a refused localhost SYN
-# for a while before giving up.
-_PROBE_TIMEOUT_SECONDS = 1.0
 
 # Never passed to Chrome, whoever names them. --no-sandbox runs every renderer
 # unsandboxed; --enable-automation sets navigator.webdriver and the "controlled
@@ -191,75 +186,6 @@ def _port_of(parsed):
     except ValueError:
         return None
     return port if port is not None else _DEFAULT_PORTS.get(parsed.scheme)
-
-
-def focus_chat_tab(cdp_url: str):
-    """Bring the browser's Douyin chat tab to the front. ``(ok, detail)``.
-
-    For a person: the logged-out, challenged or wandered-off states the client
-    reports all need a human at that tab, and finding it among the operator's
-    windows was the slow part. Goes through the browser's own DevTools HTTP
-    endpoints (``/json/list``, ``/json/activate``) rather than Playwright,
-    so it is safe from any thread and works whether or not a client is
-    attached -- a channel that stopped at a login screen is exactly when it
-    is wanted. Prefers the chat page, then any Douyin tab, like the client's
-    own attach; it never opens or navigates a tab.
-
-    Never raises: ``detail`` says what to do when nothing could be raised.
-    """
-    parsed = urlparse(cdp_url or "")
-    port = _written_port(parsed)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or not port:
-        return False, f"the CDP URL ({cdp_url!r}) is not an http://host:port address"
-    if not cdp_port_open(cdp_url):
-        return False, f"no browser is listening at {cdp_url}; nothing to bring to the front"
-    base = f"{parsed.scheme}://{parsed.hostname}:{port}"
-    try:
-        with urllib.request.urlopen(f"{base}/json/list", timeout=_DEVTOOLS_HTTP_TIMEOUT_SECONDS) as resp:
-            targets = json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        return False, f"could not list the browser's tabs at {base}: {e}"
-
-    pages = [t for t in targets if isinstance(t, dict) and t.get("type") == "page" and t.get("id")]
-    target = next((t for t in pages if on_chat_page(t.get("url"))), None) or next(
-        (t for t in pages if on_douyin_site(t.get("url"))), None
-    )
-    if target is None:
-        return False, f"no tab in the browser at {base} is on a Douyin page; open {CHAT_URL}"
-    try:
-        with urllib.request.urlopen(
-            f"{base}/json/activate/{quote(str(target['id']), safe='')}",
-            timeout=_DEVTOOLS_HTTP_TIMEOUT_SECONDS,
-        ):
-            pass
-    except Exception as e:
-        return False, f"the browser refused to bring the Douyin tab to the front: {e}"
-    return True, ""
-
-
-def cdp_port_open(cdp_url: str) -> bool:
-    """Is anything accepting TCP where the debug browser should be?
-
-    Checked before Playwright is started at all, the way the WeChat gateway
-    checks for WeChat.exe before dialing spy.dll: the common failure is simply
-    that the browser is not running, and answering that with a socket dial
-    means no node driver is spawned just to fail. A URL with no dialable host
-    and port counts as closed. This is a diagnostic, not the gate: an open
-    port that does not speak CDP still fails in ``connect_over_cdp`` and is
-    reported from there.
-    """
-    try:
-        parsed = urlparse(cdp_url)
-    except ValueError:
-        return False
-    host, port = parsed.hostname, _written_port(parsed)
-    if not host or not port:
-        return False
-    try:
-        with socket.create_connection((host, port), timeout=_PROBE_TIMEOUT_SECONDS):
-            return True
-    except OSError:
-        return False
 
 
 # Loopback only, so no proxy from the environment may carry the probe.

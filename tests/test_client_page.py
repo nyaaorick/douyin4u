@@ -8,7 +8,6 @@ launcher all replaced, so no browser is ever dialled or started.
 """
 
 import logging
-import socket
 import threading
 import time
 from types import SimpleNamespace
@@ -17,7 +16,6 @@ import pytest
 
 import douyin4u.supervisor as supervisor_module
 from douyin4u import PAGE_STATES, STATUS_OK, Douyin
-from douyin4u.browser import cdp_port_open
 from douyin4u.browser import on_chat_page as _on_chat_page
 from douyin4u.client import SendHandle
 from douyin4u.loop import _RETURN_RETRY_SECONDS, _WRONG_PAGE_GRACE_SECONDS
@@ -672,27 +670,6 @@ def test_the_page_thread_ends_by_tearing_down_and_answering_queued_sends(driver)
     assert ended == ["answered"]
     assert fake.stopped == 1
     assert dy.is_running is False
-
-
-# --------------------------------------------------------------- port probe
-def test_cdp_port_open_sees_a_listening_socket():
-    with socket.socket() as server:
-        server.bind(("127.0.0.1", 0))
-        server.listen(1)
-        port = server.getsockname()[1]
-        assert cdp_port_open(f"http://127.0.0.1:{port}") is True
-
-
-def test_cdp_port_open_is_false_once_nobody_listens():
-    with socket.socket() as server:
-        server.bind(("127.0.0.1", 0))
-        port = server.getsockname()[1]
-    assert cdp_port_open(f"http://127.0.0.1:{port}") is False
-
-
-@pytest.mark.parametrize("url", ["", "not a url", "http://127.0.0.1:notaport"])
-def test_cdp_port_open_is_false_for_a_url_it_cannot_dial(url):
-    assert cdp_port_open(url) is False
 
 
 # ------------------------------------------------- no browser of its own

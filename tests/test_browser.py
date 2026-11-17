@@ -9,7 +9,6 @@ which failures are reported with a fix the operator can act on rather than as
 a bare "no browser is listening".
 """
 
-import json
 import os
 
 import pytest
@@ -83,75 +82,6 @@ def test_a_configured_browser_path_that_is_a_folder_is_refused(tmp_path):
     assert browser.resolve_browser_path(str(bundle)) == ""
 
 
-# ------------------------------------------------------------ focus_chat_tab
-class _Answer:
-    def __init__(self, body=b""):
-        self.body = body
-
-    def read(self):
-        return self.body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-@pytest.fixture
-def devtools(monkeypatch):
-    """A DevTools HTTP endpoint serving ``tabs``; records every URL asked for."""
-    state = {"tabs": [], "asked": []}
-
-    def urlopen(url, timeout=None):
-        state["asked"].append(url)
-        if url.endswith("/json/list"):
-            return _Answer(json.dumps(state["tabs"]).encode("utf-8"))
-        return _Answer()
-
-    monkeypatch.setattr(browser, "cdp_port_open", lambda url: True)
-    monkeypatch.setattr(browser.urllib.request, "urlopen", urlopen)
-    return state
-
-
-def test_focus_raises_the_chat_tab_over_any_other_douyin_tab(devtools):
-    devtools["tabs"] = [
-        {"id": "a", "type": "page", "url": "https://www.douyin.com/user/self"},
-        {"id": "b", "type": "page", "url": "https://www.douyin.com/chat?isPopup=1"},
-    ]
-    assert browser.focus_chat_tab("http://127.0.0.1:9222") == (True, "")
-    assert devtools["asked"][-1] == "http://127.0.0.1:9222/json/activate/b"
-
-
-def test_focus_falls_back_to_a_douyin_tab_and_never_to_another_site(devtools):
-    devtools["tabs"] = [
-        {"id": "x", "type": "page", "url": "https://example.com/"},
-        {"id": "w", "type": "service_worker", "url": "https://www.douyin.com/chat"},
-        {"id": "a", "type": "page", "url": "https://www.douyin.com/user/self"},
-    ]
-    assert browser.focus_chat_tab("http://127.0.0.1:9222")[0] is True
-    assert devtools["asked"][-1].endswith("/json/activate/a")
-
-
-def test_focus_with_no_douyin_tab_activates_nothing_and_says_what_to_open(devtools):
-    devtools["tabs"] = [{"id": "x", "type": "page", "url": "https://example.com/"}]
-    ok, detail = browser.focus_chat_tab("http://127.0.0.1:9222")
-    assert not ok and browser.CHAT_URL in detail
-    assert not any("/json/activate/" in url for url in devtools["asked"])
-
-
-def test_focus_without_a_browser_never_dials_devtools(monkeypatch):
-    monkeypatch.setattr(browser, "cdp_port_open", lambda url: False)
-    monkeypatch.setattr(browser.urllib.request, "urlopen", lambda *a, **k: pytest.fail("dialled"))
-    ok, detail = browser.focus_chat_tab("http://127.0.0.1:9222")
-    assert not ok and "no browser is listening" in detail
-
-
-def test_focus_refuses_a_cdp_url_with_no_http_port():
-    ok, detail = browser.focus_chat_tab("ws://127.0.0.1/devtools")
-    assert not ok and "http://host:port" in detail
-
-
 # ------------------------------------------------------------- the chat URL
 FAKE_CHAT = "http://127.0.0.1:8765/chat"
 
@@ -179,16 +109,6 @@ def test_the_site_of_a_configured_chat_url_is_its_own_host():
                                       "http:///chat", "http://h:99999/chat"])
 def test_a_chat_url_that_cannot_name_a_page_is_not_valid(chat_url):
     assert browser.valid_chat_url(chat_url) is False
-
-
-# ------------------------------------------- a CDP URL whose port is not one
-@pytest.mark.parametrize("cdp_url", ["http://127.0.0.1:99999", "http://127.0.0.1:notaport"])
-def test_focusing_on_a_cdp_url_whose_port_is_not_one_is_refused_not_raised(monkeypatch, cdp_url):
-    monkeypatch.setattr(browser.urllib.request, "urlopen", lambda *a, **k: pytest.fail("dialled"))
-
-    ok, detail = browser.focus_chat_tab(cdp_url)
-
-    assert not ok and "http://host:port" in detail
 
 
 # ------------------------------------------- Chrome as a supervised child (S20)
