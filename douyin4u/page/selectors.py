@@ -55,7 +55,8 @@ SELECTORS = {
     # #nocaptcha-container sits 0x0 on every healthy page.
     "challenge": (
         '[id*="verifycenter"], [class*="verifycenter"], [id*="nocaptcha"],'
-        ' [class*="nocaptcha"], [class*="captcha"]'
+        ' [class*="nocaptcha"], [class*="captcha"],'
+        ' [class*="second_verify_"], [class*="uc_verification_component"]'
     ),
     # The creator-center login markers; this page's own were never recorded.
     "logged_out": '.douyin_login_new_class, [class*="douyin-login-container-"]',

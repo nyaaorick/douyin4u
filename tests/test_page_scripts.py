@@ -233,6 +233,8 @@ def test_a_healthy_chat_page_reads_as_ready_despite_its_hidden_captcha_frame(fak
 
 @pytest.mark.parametrize("cover, field", [
     ("verifycenter-mask", "challenge"),
+    ("second_verify_mask-x", "challenge"),          # Douyin's second verification: the mask over the viewport
+    ("uc_verification_component_x", "challenge"),   # and the components its panel is made of
     ("douyin_login_new_class", "logged_out"),
 ])
 def test_a_challenge_or_a_login_screen_is_seen(fake_page, cover, field):
@@ -240,6 +242,39 @@ def test_a_challenge_or_a_login_screen_is_seen(fake_page, cover, field):
     fake_page.evaluate("c => window.__fake.cover(c)", cover)
 
     assert run(fake_page, JS_DETECT_STATE)[field] is True
+
+
+@pytest.mark.parametrize("name", ["second_verify_mask-x", "uc_verification_component_x"])
+@pytest.mark.parametrize("style", ["display: none", "width: 0; height: 0; overflow: hidden"], ids=["hidden", "0x0"])
+def test_a_second_verification_that_is_hidden_or_has_no_size_is_not_a_challenge(fake_page, name, style):
+    """Matched by visibility, as the bot-verification widget is: the markup may sit in the page unseen."""
+    load(fake_page)
+    fake_page.evaluate("""([name, style]) => {
+        const el = document.createElement('div');
+        el.className = name;
+        el.style.cssText = style;
+        document.body.appendChild(el);
+    }""", [name, style])
+
+    assert run(fake_page, JS_DETECT_STATE)["challenge"] is False
+
+
+def test_a_second_verification_over_the_login_dialog_reads_as_a_challenge_not_a_logout(fake_page, fake_site):
+    """A login from a new device ends in it, with the dialog's markers still in the page under the panel (live,
+    2026-11-17: it read logged_out until the page loaded again, logged in)."""
+    dy = Douyin(CDP_URL, sink=RecordingSink(), chat_url=f"{fake_site}/chat")
+    dy._page = fake_page
+    load(fake_page)
+    fake_page.evaluate("""() => {
+        const dialog = document.createElement('div');
+        dialog.className = 'douyin_login_new_class';
+        document.body.appendChild(dialog);
+    }""")
+    assert dy._detect_page_state() == "logged_out"
+
+    fake_page.evaluate("c => window.__fake.cover(c)", "second_verify_mask-x")
+
+    assert dy._detect_page_state() == "challenge"
 
 
 def test_the_page_state_counts_rows_found_and_rows_read(fake_page):

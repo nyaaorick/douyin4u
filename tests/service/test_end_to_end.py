@@ -365,6 +365,25 @@ def test_a_send_media_job_walks_the_dialog_to_locally_confirmed(agent):
     assert (own["direction"], own["origin"]) == ("outbound", "api")
 
 
+def test_a_second_verification_over_the_login_dialog_reads_restricted_and_asks_for_the_verification(agent):
+    """Live, 2026-11-17: after the QR scan the panel lay over the login dialog and the account read ``logged_out``,
+    asking for a QR that had been scanned. It reads ``restricted`` now, and what is asked of the person is the
+    verification (douyin-mcp.md, `douyin_account_status`)."""
+    agent, page = agent
+    agent.ready_with(FAN)
+    page.evaluate("""() => {
+        const dialog = document.createElement('div');
+        dialog.className = 'douyin_login_new_class';
+        document.body.appendChild(dialog);
+        window.__fake.cover('second_verify_mask-x');
+    }""")
+
+    status = _until(lambda: (lambda s: s if s["state"] != "ready" else None)(agent.data("douyin_account_status")),
+                    30, "the page to stop reading ready")
+
+    assert (status["state"], status["next_action"]["code"]) == ("restricted", "complete_security_verification")
+
+
 def test_a_slow_upload_keeps_its_job_running_to_locally_confirmed_and_never_unknown(agent):
     """An image gets up to 30 s after its click, a text line 2.7 s (douyin-mcp.md, ruled 2026-11-17): the ids come 4 s
     after the click here, past what the final review allowed, and the job is never told as unknown meanwhile."""
