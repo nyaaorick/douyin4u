@@ -1,106 +1,256 @@
 # douyin4u
 
-The Douyin channel of Agent Heron: Douyin private messages, read and sent
-through the web chat page, to be exposed as an MCP server that an agent uses as
-its client.
+Douyin private messages as an MCP server. It reads and sends them by driving
+Douyin's own web chat page (`www.douyin.com/chat`) in a headed Google Chrome,
+on an X display inside a container, and exposes the result as the tools of
+`contracts/douyin-mcp.md` in the sibling `spec` repo. That contract is the
+authority on every tool's input, output, errors, states and timing. This
+README says how to run the service and how to work on it.
 
 > **Not for use in mainland China.** It is published for research and education; you are solely responsible for how you use it, and the authors accept no liability.
 
-## Where it stands
+It is the Douyin channel of Agent Heron: the agent is its MCP client, and
+decides whom to answer and what to say. douyin4u is a standalone repo, never a
+submodule. It serves one Douyin account from one browser profile.
 
-| | |
+There is no vendor API to use instead. Douyin's private-message API needs an
+enterprise (blue-V) account and a review, which a personal creator cannot get.
+
+**Where it stands.** The service is built and tested against a fake chat page.
+It has not yet been run on a real account from the container: the first login
+is still ahead (`spec/ROADMAP.md`, row 10, says what is left).
+
+## Tools
+
+| Tool | What it does |
 |---|---|
-| **Today** | A Python client, `douyin4u.Douyin`, with a `wcferry.Wcf`-shaped interface (below). It is what v1's host was built against. |
-| **Next** | An MCP wrapper that runs on a Linux server beside the agent. It takes the same tool shape as its sibling channel wechat-heron (`wechat_list_messages` with a durable cursor, `wechat_send_text`, ...), so one MCP client serves both channels. Tool names and schemas are not written yet; they go into a contract in the `spec` repo first. |
-| **Is** | A standalone repo. Never a git submodule of the agent or of anything else. |
+| `douyin_account_status` | The account's state (`ready`, `logged_out`, `restricted`, `failed`, ...), what the page shows, and what to do next |
+| `douyin_list_chats` | The conversations (fans) the page has shown since the service began, and whether each can be sent to now |
+| `douyin_list_messages` | Indexed messages through a durable cursor; `wait_ms` long-polls for the next one |
+| `douyin_send_text` | Queues a reply as a job: one message per line, typed by the page thread, each line confirmed on the page |
+| `douyin_send_media` | Queues an uploaded image as a job, sent through the composer's own file input |
+| `douyin_fetch_media` | An image message's picture, fetched from Douyin's CDN and decrypted on request; nothing is stored |
+| `douyin_get_job` | A send job by `job_id` or `request_id`; `wait_ms` long-polls until it rests |
+| `douyin_cancel_job` | Withdraws a job that has not started |
+| `douyin_get_screenshot` | The container's whole screen as PNG; answers in every page state |
+| `douyin_get_diagnostics` | Runtime health, the page-state history, the browser and the selector check |
 
-The wrapper changes how the client is reached, not what it guarantees: the
-section "What it guarantees" below is the behaviour it must keep.
+Every result is an envelope `{ok, data, error, meta}`. Beside `/mcp` the
+service has a few HTTP routes: `/healthz` and `/readyz` (no token), an upload
+route for the images `douyin_send_media` sends (`POST
+/v1/accounts/default/uploads`, the file as the body and its name in
+`X-Heron-Filename`), and the downloads a media or screenshot result points at.
 
-There is no vendor SDK for this: Douyin's private-message API needs an
-enterprise / blue-V account and a review. douyin4u instead drives the same
-page a person would use — the main-site chat, `www.douyin.com/chat?isPopup=1`
-— with Playwright attached over the Chrome DevTools Protocol to a real Chrome
-that the operator logged into by hand.
+## Running it
 
-## The interface
+It needs Docker with Compose on a Linux server. Production is `linux/amd64`.
 
-| `wcferry.Wcf` | `douyin4u.Douyin` | Notes |
-|---|---|---|
-| `Wcf(port=...)` | `Douyin(cdp_url=..., marks_path=..., ...)` | Every setting is an argument; the package reads no config. |
-| — | `start()` | Attaches (starting the debug browser if nothing listens: pass `browser_path`, Chrome's executable, and `profile_dir`, a folder for this login; neither has a default). Never raises; `False` + `last_error` says why. |
-| `is_login()` | `is_login()` / `is_ready()` / `get_status()` | `get_status()` names what the tab shows: `ready`, `logged_out`, `challenge`, `wrong_page`, ... |
-| `enable_receiving_msg()` | `enable_receiving_msg()` | Nothing is scanned — and no mark moves — until a host is reading. |
-| `get_msg()` → `WxMsg` | `get_msg()` → `DyMsg` | Raises `queue.Empty` after a second, like wcferry. Each message is handed out once. |
-| `WxMsg.id/type/sender/content/ts`, `from_self()`, `from_group()`, `is_text()` | same on `DyMsg` | Plus `peer` (the fan, in both directions), `seq`, `self_only`. |
-| `send_text(msg, receiver)` → `int` | `send_text(msg, receiver, timeout)` → `SendResult` | `status` 0 is delivered in full, as with wcferry; `sent`/`total` count lines, since a reply goes out one line per message. |
-| `get_contacts()` | `get_contacts()` + `roster_version` | Only the conversations on screen; there is no address book behind the page. |
-| `cleanup()` | `cleanup()` | Detaches. The operator's browser stays open. |
+**1. Build the image.** There is one way: `docker/build.sh`, which reads
+`docker/lock.env` (the base image by digest, Google Chrome Stable and noVNC by
+SHA-256) and tags `douyin4u:dev`. `compose.yaml` has no `build:` section, so
+nothing can build around the lock.
 
-```python
-import queue
-
-from douyin4u import Douyin
-
-dy = Douyin("http://127.0.0.1:9222", marks_path="data/inbound_marks.json")
-if not dy.start():
-    raise SystemExit(dy.last_error)
-dy.enable_receiving_msg()
-dy.add_sent_listener(lambda sec_uid, line: ...)  # every line, the moment it is on the page
-
-while dy.is_running:
-    try:
-        msg = dy.get_msg()
-    except queue.Empty:
-        continue
-    if not msg.from_self() and msg.is_text():
-        result = dy.send_text("收到", msg.peer, timeout=45)
+```bash
+docker/build.sh
 ```
+
+**2. Write two secret files, outside the repo.**
+
+- the MCP bearer token: one line of ASCII. The agent sends it as
+  `Authorization: Bearer <token>`. Nothing starts without it.
+- the noVNC password: at least 8 characters (VNC checks the first 8).
+
+**3. Start it.**
+
+```bash
+export DOUYIN4U_MCP_TOKEN_FILE=$HOME/.config/douyin4u/mcp_token
+export DOUYIN4U_VNC_PASSWORD_FILE=$HOME/.config/douyin4u/vnc_password
+docker compose up -d
+```
+
+Three more settings are yours to choose, in the same environment. Each fails
+closed while it is unset:
+
+- `DOUYIN4U_MAX_SENDS_PER_HOUR` and `DOUYIN4U_MAX_SENDS_PER_DAY`, the send
+  cap. Without both, every send is refused.
+- `DOUYIN4U_ACTIVE_HOURS`, the creator's active hours, as `HH:MM-HH:MM` in
+  China time. Without it the service reads what the conversation list shows
+  and never opens a conversation, so a burst or a voice note waits.
+
+A setting the service cannot use stops it with one line saying why
+(`docker compose logs douyin4u`), and the container restarts until it is
+fixed.
+
+Two ports are published, both on the host's loopback only:
+
+- `127.0.0.1:8081`: the service. The MCP endpoint is
+  `http://127.0.0.1:8081/mcp` (Streamable HTTP). By default `/mcp` accepts
+  loopback `Host` and `Origin` names only.
+- `127.0.0.1:6080`: noVNC, a person's eyes and hands on the container's
+  screen.
+
+Chrome's debug port is never published. What survives the container is on two
+named volumes: the browser profile, which is the logged-in session and so a
+credential, and the data (the message index with every fan's position, the
+uploads, kept screenshots). Keep the container's host name fixed
+(`DOUYIN4U_HOSTNAME`): Chrome's profile lock names it.
+
+**4. Before the account ever logs in, read what a page can see of this
+browser,** and again after any change to the image or to Chrome's flags:
+
+```bash
+docker compose exec --user 1000 douyin4u python3 /usr/local/lib/douyin4u/fingerprint.py
+```
+
+**5. Log in, by hand.** The service never logs in. From your own
+machine, open an SSH tunnel to noVNC and use the browser on the container's
+screen:
+
+```bash
+ssh -N -L 6080:127.0.0.1:6080 <server>
+# then open http://127.0.0.1:6080/vnc.html and enter the noVNC password
+```
+
+Scan the QR code on the chat page with the Douyin app, and tick "save login
+information" at every login, so the session outlives a restart of the browser.
+The same way in is for clearing a bot-verification challenge. This page's
+login dialog has not been recorded yet, so until the first login a logged-out
+page may be reported less precisely than `logged_out`; check
+`douyin_account_status` once you are in.
+
+### From another host: `compose.tunnel.yaml`
+
+Optional, and off unless Compose is given the file. It adds `cloudflared`
+(pinned by digest), removes the service's host port, and leaves noVNC on
+loopback behind SSH. A Cloudflare Access service-token policy in front of the
+host name is part of the setup, not advice, and the bearer token is still
+required behind it. It needs Compose 2.24 or later. List the file last:
+
+```bash
+export DOUYIN4U_TUNNEL_HOSTNAME=<the tunnel's public host name>
+export DOUYIN4U_TUNNEL_TOKEN=<tunnel token>   # a key: never commit or log it
+docker compose -f compose.yaml -f compose.tunnel.yaml up -d
+```
+
+The file's header has the rest: the route on the Cloudflare side, the two
+Access headers the agent's client sends, rate limiting at the edge.
+
+### Against a fake page: `compose.fake.yaml`
+
+No Douyin account, no login. A sidecar serves the fake chat page of
+`tests/fake_douyin/`, and the service drives it as if it were Douyin's. It is
+the setup the container tests run. The two secret files are needed as above.
+
+```bash
+docker compose -f compose.yaml -f compose.fake.yaml up -d
+```
+
+The file's header shows how to make a fan "write" on the fake page. A
+fake-page service is never tunnelled: the tunnel override pins the real chat
+page.
+
+## Configuration
+
+The service reads its settings from its environment, all under the
+`DOUYIN4U_` prefix. They are listed once, with what each does when unset or
+invalid, in the contract's Configuration table (`spec/contracts/douyin-mcp.md`).
+The host-side ones (ports, the image tag, the host name, the secret files) are
+also in the header of `compose.yaml`.
 
 ## What it guarantees
 
-- **One thread touches the page.** Playwright's sync API is thread-bound, so
-  the client owns a page thread for its whole life; `send_text` is safe from
-  any thread and waits for the outcome. A send not started within `timeout`
-  is withdrawn for certain — it will never go out later.
-- **New means new by message id**, never by position in a list that
-  re-renders (see `tracker.py`); marks persist across restarts, and a fan
-  seen for the first time is never answered for their backlog.
-- **A line is sent only when the page shows it** — an empty composer is not
-  proof (`outbound.py`).
-- **Humanized timing.** Keystrokes, pauses and the poll cadence are sampled
-  from distributions (`humanize.py`); the account that prompted this was
-  logged out by risk control on 2026-09-15 after fixed 25ms keystrokes.
-  Nothing here makes automation undetectable, and driving the site this way
-  is outside Douyin's terms of service.
-- **Fail closed.** A page it does not recognise is left alone; a logout or a
-  bot-verification challenge suspends all work and waits for a human.
+- **It fails closed.** A logout or a bot-verification challenge it recognises
+  suspends all work and waits for a person: nothing is typed, clicked,
+  reloaded or navigated. A page it cannot read is never typed into. Missing
+  settings mean no sends and no opened conversations, not defaults.
+- **Its self-repair is bounded.** It re-attaches and reopens a lost chat tab,
+  reloads a stuck tab at most once an hour, and restarts Chrome only when
+  Chrome is dead, each within a limit. With the limits used up it reports
+  `failed` and waits for a person.
+- **A send is confirmed by the page.** A line counts as sent only when its
+  bubble shows; an empty composer is not proof. A line the page did not
+  confirm is reported as unknown, never as sent.
+- **No reply is typed twice.** A send is a job keyed by the caller's
+  `request_id`. The service retries nothing by itself, a job that may have
+  typed is never queued again, and a job not started by its deadline is
+  withdrawn for good.
+- **Reads keep their place.** New means new by Douyin's message id, never by
+  position on screen. A message is stored before its conversation's position
+  moves, so a failed write loses nothing. What the page could not show is
+  counted on the next message (`gap_before`), not passed over in silence.
+- **Timing is humanized.** Keystrokes, pauses and the scan tick are sampled
+  from distributions, and a hard send cap backs the agent's own pacing.
+- **It keeps to itself.** One bearer token, loopback ports only unless you add
+  the tunnel, Chrome inside its own sandbox, and the token kept out of
+  Chrome's environment.
 
-What it deliberately does **not** do: log in, answer anyone (who may be
-answered is the host's decision), or apply quotas and quiet hours on its own —
-`SendBudget`, `parse_quiet_hours` and `in_quiet_hours` are provided for the
-host, which alone knows which sends are autonomous.
+## What it does not do
 
-## Install and test
+- **Log in.** That is a person's act, through noVNC.
+- **Decide whom to answer, or what to say.** That is the agent's. douyin4u
+  tells it who sent each outbound message (`origin`), so it can stand down
+  where the creator answered from their phone.
+- **Make the automation undetectable.** It removes the tells there is evidence
+  for, and no more. Typed Chinese still reaches the page as text insertion
+  without key or composition events. Driving the site this way is outside
+  Douyin's terms of service.
+- **More than one-to-one text and images.** It reads text, voice notes (as
+  Douyin's own transcript) and images, and sends text and images. No group
+  chats, no video, no files.
+
+## Development and tests
+
+Python 3.10 or later (the image runs 3.13).
 
 ```bash
-pip install -e .            # playwright is the one dependency (driver only)
-pip install pytest && pytest
+python3 -m venv .venv
+.venv/bin/pip install -e '.[mcp,test]'
+.venv/bin/python -m pytest
 ```
 
-No `playwright install` is needed: the client only ever attaches to Chrome.
+That run needs no browser, no Docker and no network beyond loopback: the page
+is a stand-in, and where Chrome's process or the clock matter, so are they.
+`playwright install` is never needed: the service starts the Chrome it is
+given, and Playwright only attaches to it. Two groups of tests are opt-in and
+skip otherwise:
 
-`tools/smoke_test.py` is a read-only live diagnostic — it attaches to the
-open chat tab and prints what the client would see, without clicking,
-typing or sending.
+- **Chromium-backed.** `DOUYIN4U_TEST_CHROME=/path/to/chrome` runs the real
+  page scripts, the real key presses and the whole service against the fake
+  chat page in a headless Chromium. Nothing is downloaded, and no real Douyin
+  page is opened.
+- **Container.** `DOUYIN4U_TEST_IMAGE=douyin4u:dev .venv/bin/python -m pytest
+  tests/container` runs the built image: what a page can read of the browser,
+  the ports, the secrets, and the service against the fake page from `docker
+  compose up`. If your Docker VM shares only your home folder, set
+  `DOUYIN4U_TEST_TMPDIR` to a directory under it. The tests of what the
+  Compose files render need only the Compose CLI.
 
-## Used by
+On a development Mac, build and run the image on a Docker VM of its own, never
+on one that hosts other live services: a build writes many layers and much
+cache to the VM's disk, and a full disk breaks whatever else writes there. On
+Apple Silicon, run the amd64 image under Rosetta: under QEMU emulation amd64
+Chrome aborted when it was tried (2026-11-16). `docker/build.sh --platform
+linux/arm64` builds a native image for development only, whose fingerprint is
+not production's.
 
-Agent Heron's agent, as an MCP client of the wrapper above (not built yet).
+`tools/smoke_test.py` is a read-only diagnostic for a live page: it attaches
+to a browser you name (`--cdp-url`, never a default) and prints what the
+service would see, without clicking, typing or sending.
 
-v1, [CowAgent-Rev](https://github.com/nyaaorick/CowAgent-Rev) (archived,
-read-only), mounted this repository as a git submodule beside `WeChatFerry/`;
-its `channel/douyin/gateway.py` was the host side, built against the tag `v1`
-of that repo. That arrangement is retired.
+## Layout
 
-See `docs/RPA_NOTES.md` for the page research behind all of the above.
+| Path | Is |
+|---|---|
+| `douyin4u/page/` | Everything that knows what Douyin's page looks like: the selector table, the scripts run in the page, the one module that calls Playwright, the selector check |
+| `douyin4u/` (the other modules) | The page side: one thread that owns the tab (`client.py`, `loop.py`), Chrome and its repair (`browser.py`, `supervisor.py`), reading (`inbound.py`, `ingest.py`), sending (`outbound.py`), timing (`humanize.py`) |
+| `douyin4u/service/` | The MCP service, `python -m douyin4u.service`: configuration, the SQLite index, jobs, media, the screenshot, the HTTP app, and `adapter.py`, which joins it to the page side through `port.py` |
+| `docker/`, `compose*.yaml` | The image and how it runs: the version lock, the entrypoint and session scripts, Chrome's flags, the seccomp profile, and the fake-page and tunnel overrides |
+| `tests/` | The suite; `tests/fake_douyin/` is the fake chat page, `tests/container/` the container tests |
+| `tools/` | `fingerprint.py` (what a page can read, run in the container) and `smoke_test.py` |
+
+Design notes, decisions and open work are not kept here. They are in the
+`spec` repo: `ROADMAP.md` and `contracts/douyin-mcp.md`.
+
+## License
+
+MIT. See `LICENSE`.
