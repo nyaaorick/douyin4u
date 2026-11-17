@@ -346,7 +346,7 @@ def test_a_roster_row_carries_its_newest_message_number_to_the_service():
     from douyin4u.client import Douyin
     from fakes import CDP_URL as LIBRARY_CDP, RecordingSink, row
 
-    contacts = Douyin(LIBRARY_CDP, sink=RecordingSink())._note_roster([row("fan1", last_seq=63), row("fan2")])
+    contacts = Douyin(LIBRARY_CDP, sink=RecordingSink())._one_to_one_rows([row("fan1", last_seq=63), row("fan2")])
     ingest = RecordingIngest()
 
     LibrarySink(ingest).on_roster(contacts)

@@ -315,7 +315,7 @@ class Sink(Protocol):
         messages past it are offered."""
 
     def on_roster(self, contacts: Sequence[dict]) -> None:
-        """Every roster the inbound scan reads, as ``Douyin._note_roster``'s rows,
+        """Every roster the inbound scan reads, as ``Douyin._one_to_one_rows``'s rows,
         before anything on it is read further. A raise stops that scan."""
 
     def on_messages(self, sec_uid: str, messages: Sequence, position: int) -> None:

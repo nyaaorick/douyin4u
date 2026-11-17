@@ -693,7 +693,7 @@ class PageLoop:
         return state
 
     # ----------------------------------------------------------- page reads
-    def _note_roster(self, roster: list) -> list:
+    def _one_to_one_rows(self, roster: list) -> list:
         """The one-to-one rows of this roster read: only what the roster
         currently renders, there being no address book behind the page to ask.
         ``last_message_at_ms`` and ``last_seq`` are the time and the number

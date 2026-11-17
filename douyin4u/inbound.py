@@ -8,7 +8,7 @@ docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
 ``_reopen_after``, ``_ids_unreadable_warned``, ``_failed_bubbles``, ``_gap_reads``, ``_own_flags``,
 ``_behind_since``, ``_voice_due``, ``_voice_waits``, ``_send_target`` -- and on the client's
-``_open_conversation``, ``_note_roster`` and ``_guard``.
+``_open_conversation``, ``_one_to_one_rows`` and ``_guard``.
 
 What counts as *new* is decided in ingest.py, by message id; this module is
 the order of operations around it:
@@ -132,7 +132,7 @@ class InboundScanMixin:
         # anything extra -- there is nothing behind it to ask. A sink that
         # cannot take it stops the scan: what is read next would have nowhere
         # to go either.
-        contacts = self._note_roster(roster)
+        contacts = self._one_to_one_rows(roster)
         try:
             self._sink.on_roster(contacts)
         except Exception as e:
