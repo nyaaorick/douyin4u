@@ -298,6 +298,22 @@ def test_empty_text_or_receiver_is_rejected_at_submission(service, args, field):
     assert service.store.jobs_in(("queued",)) == []
 
 
+@pytest.mark.xfail(strict=True, reason="G-07: a line with no letter or digit is accepted at submission")
+@pytest.mark.parametrize("text", ["😂", "？？？", "。。。", "好的\n😂\n你吃饭了吗"],
+                         ids=["emoji_only", "question_marks", "ellipsis", "a_middle_line_of_emoji"])
+def test_a_line_with_no_letter_or_digit_is_refused_at_submission(service, channel, text):
+    """Nothing on the page can confirm such a line, and the send would stop at
+    it: the rest of the reply would never be typed (review 7, G-07)."""
+    error = submit_error(service, text)
+    assert error.code == "INVALID_ARGUMENT" and error.retryable is False
+    assert error.details == {"field": "text", "reason": "no_text_to_match"}
+    assert service.store.job_counts() == {} and channel.submitted == []
+
+
+def test_a_line_with_a_letter_beside_its_emoji_is_taken(service, channel):
+    assert submit(service, "好的😂\nok👍")["job"]["state"] in ("queued", "running")
+
+
 def test_the_service_dying_while_typing_is_unknown_then_reconciled(settings, tmp_path):
     first_channel = FakeChannel()
     first = Service(settings, first_channel)
