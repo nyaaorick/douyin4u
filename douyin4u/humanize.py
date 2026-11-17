@@ -184,9 +184,6 @@ _MENU_MEAN_MS = 450.0
 _MENU_SIGMA = 0.6
 _MENU_MIN_MS = 200
 _MENU_MAX_MS = 1600
-# What estimate_send_ms counts a click's move as: the roster or the dialog to the composer, about.
-_TYPICAL_MOVE_PX = 500
-_TYPICAL_TARGET_PX = 40
 
 
 def _clamp(value: float, low: int, high: int) -> int:
@@ -402,89 +399,8 @@ def _inter_line_mean(length: int) -> float:
     return float(_INTER_LINE_BASE_MS + _INTER_LINE_PER_CHAR_MS * max(0, length))
 
 
-def _capped_mean(mean: float, sigma: float, low: int, high: int) -> float:
-    """E[min(low + excess, high)]: what ``_wait`` averages to once its cap is counted, before the session's
-    speed -- the excess log-normal with mean ``mean - low``, so below *mean* by what the cap trims."""
-    def cdf(z):
-        return 0.5 * (1 + math.erf(z / math.sqrt(2)))
-
-    mu = _excess_mu(mean, sigma, low)
-    reach = high - low
-    b = (math.log(reach) - mu) / sigma
-    return low + (mean - low) * cdf(b - sigma) + reach * (1 - cdf(b))
-
-
-def _speed_mean() -> float:
-    """What a session's speed averages to over sessions: log-uniform over ``_SPEED_RANGE``."""
-    low, high = _SPEED_RANGE
-    return low if low == high else (high - low) / math.log(high / low)
-
-
 def _pause_chance(char: str) -> float:
     return _PAUSE_AFTER_PUNCTUATION_CHANCE if char and char in _PUNCTUATION else _PAUSE_MID_TEXT_CHANCE
-
-
-def estimate_send_ms(lines, opens: bool = False) -> int:
-    """How long a send of *lines* takes on average, in ms, from the samplers
-    it waits out: each line's planned keys (ime.plan_line) as time_keys
-    times them -- their dwell, Shift's lead and lag, the gaps and thinking
-    pauses after them and the look at the candidates before each commit --,
-    the beat before each Enter and Enter held, the gaps between lines, one
-    click into the composer (a pointer's move of a typical length, the
-    button held) and the pause before the first key, and when the
-    conversation has to be opened first (*opens*) the click on its row and
-    the reading pause; counting the rare hesitations and a session's speed
-    at their means.
-
-    What a host plans a deadline (a job's ``ttl_seconds``) and a rhythm with;
-    computed here, beside the samplers, so the two cannot drift apart. Not
-    included, because neither is measured on the live page: the time from
-    each Enter to its bubble (at most 2.7 s, see outbound.py) and from a
-    click to its panel.
-    """
-    lines = list(lines)
-    if not lines:
-        return 0
-
-    def mean(m, sigma, low, high):
-        return _capped_mean(m, sigma, low, high) * _speed_mean()
-
-    keystroke = mean(_KEYSTROKE_MEAN_MS, _KEYSTROKE_SIGMA, _KEYSTROKE_MIN_MS, _KEYSTROKE_MAX_MS)
-    pause = mean(_PAUSE_MEAN_MS, _PAUSE_SIGMA, _PAUSE_MIN_MS, _PAUSE_MAX_MS)
-    hesitation = mean(_HESITATION_MEAN_MS, _HESITATION_SIGMA, _HESITATION_MIN_MS, _HESITATION_MAX_MS)
-    pre_enter = mean(_PRE_ENTER_MEAN_MS, _PRE_ENTER_SIGMA, _PRE_ENTER_MIN_MS, _PRE_ENTER_MAX_MS) \
-        + _HESITATION_PER_LINE * hesitation
-    dwell = mean(_KEY_DWELL_MEAN_MS, _KEY_DWELL_SIGMA, _KEY_DWELL_MIN_MS, _KEY_DWELL_MAX_MS)
-    modifier = mean(_MODIFIER_MEAN_MS, _MODIFIER_SIGMA, _MODIFIER_MIN_MS, _MODIFIER_MAX_MS)
-    candidates = mean(_CANDIDATES_MEAN_MS, _CANDIDATES_SIGMA, _CANDIDATES_MIN_MS, _CANDIDATES_MAX_MS)
-    click = (_FITTS_A_MS + _FITTS_B_MS * math.log2(1 + _TYPICAL_MOVE_PX / _TYPICAL_TARGET_PX)
-             + mean(_SETTLE_MEAN_MS, _SETTLE_SIGMA, _SETTLE_MIN_MS, _SETTLE_MAX_MS)
-             + mean(_CLICK_DWELL_MEAN_MS, _CLICK_DWELL_SIGMA, _CLICK_DWELL_MIN_MS, _CLICK_DWELL_MAX_MS))
-    total = click + mean(_CLICK_TO_TYPE_MEAN_MS, _CLICK_TO_TYPE_SIGMA, _CLICK_TO_TYPE_MIN_MS, _CLICK_TO_TYPE_MAX_MS)
-
-    def thinking(char):
-        """What sample_thinking_pause_ms(char) averages to."""
-        return _pause_chance(char) * pause + (_HESITATION_PER_WORD * hesitation if _ends_a_word(char) else 0.0)
-
-    if opens:
-        total += click + mean(_reading_mean(len("\n".join(lines))), _READING_SIGMA, _READING_MIN_MS,
-                              _READING_MAX_MS)
-    mode = ime.MODE_ZH
-    for position, line in enumerate(lines):
-        if position:
-            total += mean(_inter_line_mean(len(line)), _INTER_LINE_SIGMA, _INTER_LINE_MIN_MS, _INTER_LINE_MAX_MS)
-        shape, mode = ime.line_shape(line, mode)
-        # Every pinyin letter is held; the last of each chunk is followed by the look at the candidates, the rest
-        # by a keystroke gap. Each chunk's commit is a key like any other, after a Han character.
-        total += shape.letters * dwell + (shape.letters - shape.chunks) * keystroke + shape.chunks * candidates
-        total += shape.chunks * (dwell + keystroke + thinking("字"))
-        for char, shift in shape.keys:
-            total += dwell + keystroke + thinking(char) + (2 * modifier if shift else 0)
-        total += shape.toggles * (dwell + keystroke)
-        for text in shape.inserts:
-            total += keystroke + thinking(text[-1])
-        total += pre_enter + dwell
-    return int(round(total))
 
 
 def sample_tick_ms(min_seconds: float, max_seconds: float, rng=None) -> int:

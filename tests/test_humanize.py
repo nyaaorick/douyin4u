@@ -18,7 +18,6 @@ import pytest
 
 from douyin4u import humanize
 from douyin4u.humanize import (
-    estimate_send_ms,
     in_daily_window,
     parse_daily_window,
     sample_inter_line_ms,
@@ -30,7 +29,7 @@ from douyin4u.humanize import (
 )
 
 
-# ------------------------------------------------------------- send estimate
+# ---------------------------------------------------------------- a send, sampled
 def _sampled_send_ms(lines, opens, rng):
     """One send's sampled parts, the way outbound.py and the page wait them out, in a session of its own: a click
     into the composer (and on the row, when the conversation is opened) and the pause before the first key, each
@@ -61,30 +60,6 @@ def _sampled_send_ms(lines, opens, rng):
         total += sum(k.lead + k.dwell + k.lag + k.after for k in time_keys(keys, rng))
         total += sample_pre_enter_ms(rng) + sample_key_dwell_ms(rng)
     return total
-
-
-@pytest.mark.parametrize("lines, opens", [
-    (["你好呀，在的呢"], False),
-    (["OK呀，3点见 bye", "哈哈😊好的"], False),
-    (["你好呀，在的呢"], True),
-    (["今天下午三点到，记得带上东西。"] * 3, False),
-    (["今天下午三点到，记得带上东西。"] * 10, True),
-])
-def test_the_send_estimate_is_the_mean_of_the_parts_a_send_samples(lines, opens, session):
-    """What a host plans a deadline and a rhythm with is computed from the
-    samplers a send waits out, so a changed constant changes both."""
-    rng = random.Random(11)
-    runs = [_sampled_send_ms(lines, opens, rng) for _ in range(3000)]
-    mean = sum(runs) / len(runs)
-
-    assert abs(estimate_send_ms(lines, opens=opens) - mean) <= 0.03 * mean
-
-
-def test_the_send_estimate_grows_with_each_line_and_with_opening_the_conversation():
-    one, three = ["你好"], ["你好"] * 3
-    assert estimate_send_ms(three) > estimate_send_ms(one) > 0
-    assert estimate_send_ms(one, opens=True) > estimate_send_ms(one)
-    assert estimate_send_ms([]) == 0
 
 
 # ----------------------------------------------- timing distributions (S28)

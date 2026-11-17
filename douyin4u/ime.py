@@ -128,16 +128,6 @@ def _chunks(count: int, rng) -> list:
     return out
 
 
-def expected_chunks(count: int) -> float:
-    """How many chunks *count* Han characters are committed in, on average (what ``_chunks`` samples)."""
-    expected = [0.0]
-    for left in range(1, count + 1):
-        sizes = [(size, weight) for size, weight in CHUNK_WEIGHTS if size <= left]
-        total = sum(weight for _, weight in sizes)
-        expected.append(1 + sum(weight / total * expected[left - size] for size, weight in sizes))
-    return expected[count]
-
-
 def _composition(chars: str, rng) -> list:
     """One chunk: its pinyin letters, the composition growing with each, and the key that commits it."""
     keys, shown = [], ""
@@ -213,27 +203,3 @@ def plan_line(text: str, mode: str = MODE_ZH, rng=None):
         else:
             keys.append(Key(INSERT, "", commit=unit))
     return keys, mode
-
-
-class LineShape(NamedTuple):
-    """What a line's keys come to on average, for humanize.estimate_send_ms: ``letters`` pinyin letters,
-    ``chunks`` commits (expected), ``keys`` the (character, shift) of each direct key, ``toggles`` Shift taps,
-    ``inserts`` the inserted texts."""
-
-    letters: int
-    chunks: float
-    keys: tuple
-    toggles: int
-    inserts: tuple
-
-
-def line_shape(text: str, mode: str = MODE_ZH):
-    """``(LineShape, mode)``: the make-up of ``plan_line(text, mode)``, its sampled chunks as their expectation."""
-    keys, mode = plan_line(text, mode, random.Random(0))
-    return LineShape(
-        letters=sum(1 for k in keys if k.kind == LETTER),
-        chunks=sum(expected_chunks(len(unit)) for unit in _units(text) if is_han(unit[0])),
-        keys=tuple((k.commit[-1], k.shift) for k in keys if k.kind == KEY),
-        toggles=sum(1 for k in keys if k.kind == TOGGLE),
-        inserts=tuple(k.commit for k in keys if k.kind == INSERT),
-    ), mode
