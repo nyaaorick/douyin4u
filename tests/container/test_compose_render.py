@@ -89,6 +89,11 @@ def environment(service):
     return service.get("environment", {})
 
 
+def named_volumes(service):
+    """``{mount point: volume name}`` of the service's named volumes."""
+    return {v["target"]: v["source"] for v in service.get("volumes", []) if v["type"] == "volume"}
+
+
 # ------------------------------------------------------------------------------------------------- compose.yaml
 def test_base_publishes_the_mcp_port_and_novnc_on_host_loopback_only(render):
     service = render(BASE)["services"][SERVICE]
@@ -168,6 +173,18 @@ def test_fake_override_opens_a_full_day_window_and_small_send_caps(render):
     start, end = env["DOUYIN4U_ACTIVE_HOURS"].split("-")
     assert (start, end) == ("00:00", "23:59")  # equal ends would be an empty window; this leaves one minute out
     assert 0 < int(env["DOUYIN4U_MAX_SENDS_PER_HOUR"]) <= int(env["DOUYIN4U_MAX_SENDS_PER_DAY"]) <= 100
+
+
+@pytest.mark.xfail(strict=True, reason="G-01: the fake-page run shares the real service's profile and data volumes")
+def test_fake_override_runs_the_service_on_volumes_of_its_own(render):
+    """A fake-page run on the real service's volumes leaves its first start, its fake fans and its ledger in the index
+    the real service later opens (G-01), and a Chrome profile that has seen the fake page."""
+    real = named_volumes(render(BASE)["services"][SERVICE])
+    fake_config = render(BASE, FAKE)
+    fake = named_volumes(fake_config["services"][SERVICE])
+    assert set(real) == set(fake) == {"/profile", "/data"}
+    assert not set(real.values()) & set(fake.values())
+    assert all(name in fake_config["volumes"] for name in fake.values())
 
 
 def test_fake_service_waits_for_its_sidecar(render):
