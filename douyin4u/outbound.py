@@ -646,11 +646,15 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
     guard alone stands then); click 「发送（1）」; the bubble shows 发送中 with
     no ids, then gets them. ``guard()`` is asked before the file is set and
     again before the click, as a text line's is before its first key and its
-    Enter; a guard that finds another conversation open, or a title that names
-    someone else, cancels the dialog, while a page that is not ready is left
-    alone. ``before_enter()`` runs right before the click and, if it raises,
-    the dialog is cancelled and nothing is sent. ``on_click()`` runs right
-    after the click, before anything is read (the service's ledger line).
+    Enter; a guard (or a stop from ``pause``) that finds another conversation
+    open, a title that names someone else, or any other stop before the click
+    cancels the dialog at once, while a page that is not ready is left alone:
+    its dialog is closed once the page reads ready again (the page thread's
+    ``_close_dialog_left_open``), and one found open when the file is about to
+    be set is closed first. ``before_enter()`` runs right before the click
+    and, if it raises, the dialog is cancelled and nothing is sent.
+    ``on_click()`` runs right after the click, before anything is read (the
+    service's ledger line).
 
     After the click the panel is polled like a text line's, for the same
     budget: a new image of the account's own with its ids and no marker is
@@ -667,6 +671,9 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
     if reason:
         return not_sent(reason)
     chat.bring_to_front()
+    # One left up by a send stopped on a page that was not ready: the file is
+    # never set a second time into an open dialog.
+    cancel_file_dialog(chat)
 
     before = own_images(chat)
     if before is None:
@@ -679,30 +686,36 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
         chat.set_file(str(line))
     except Exception as e:
         logger.error(f"[Douyin4u] could not hand the image to the composer: {e}")
+        cancel_file_dialog(chat)  # it may have opened all the same
         return not_sent(REASON_FILE_DIALOG)
     dialog = chat.wait_until(lambda: _file_dialog(chat), _DIALOG_BUDGET_MS, _DIALOG_POLL_MS)
     if not dialog:
         logger.error("[Douyin4u] no send-file dialog with a title and a send button came up for the image")
-        _cancel_file_dialog(chat)
+        cancel_file_dialog(chat)
         return not_sent(REASON_FILE_DIALOG)
     if alnum_only(dialog["title"]) != alnum_only(nickname):
         logger.error(f"[Douyin4u] the send-file dialog names {dialog['title']!r}, not {nickname!r}; cancelled")
-        _cancel_file_dialog(chat)
+        cancel_file_dialog(chat)
         return not_sent(REASON_WRONG_CONVERSATION)
 
     # The beat where a person looks at the dialog before confirming it.
-    pause(sample_pre_enter_ms())
-    reason = _guard_stop(guard, "before its send click", line)
+    try:
+        pause(sample_pre_enter_ms())
+        reason = _guard_stop(guard, "before its send click", line)
+    except SendStopped as stop:
+        reason = stop.reason
     if reason:
-        if reason == REASON_WRONG_CONVERSATION:
-            _cancel_file_dialog(chat)
+        # Nothing is clicked on a page that is not ready, not even 取消: the
+        # page thread closes the dialog once it reads ready again.
+        if reason != REASON_PAGE_NOT_READY:
+            cancel_file_dialog(chat)
         return not_sent(reason)
     if before_enter is not None:
         try:
             before_enter()
         except Exception as e:
             logger.error(f"[Douyin4u] the hook before the click failed, so the image was not sent: {e}")
-            _cancel_file_dialog(chat)
+            cancel_file_dialog(chat)
             return not_sent(REASON_COMMIT_HOOK_FAILED)
 
     clicked = None
@@ -766,7 +779,7 @@ def _file_dialog(chat):
     return dialog if dialog.get("open") and dialog.get("title") is not None and dialog.get("can_send") else None
 
 
-def _cancel_file_dialog(chat) -> None:
+def cancel_file_dialog(chat) -> None:
     """Click 取消 on the send-file dialog, if one is open. A failure is only
     logged: the send has already ended without one."""
     try:

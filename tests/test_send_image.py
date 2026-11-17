@@ -168,7 +168,6 @@ def test_a_challenge_under_the_dialog_stops_the_send_and_leaves_the_page_alone(d
     assert _images(fake_page) == [] and _state(fake_page)["modal"] is not None
 
 
-@pytest.mark.xfail(strict=True, reason="G-12: a dialog left up by a challenge blocks every send after it")
 def test_the_dialog_a_challenge_left_up_is_closed_once_the_page_reads_ready_before_anything_else(
         dy, fake_page, picture):
     """G-12: the dialog a send left on a challenged page is not touched there;

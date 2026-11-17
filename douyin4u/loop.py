@@ -27,6 +27,7 @@ from douyin4u.humanize import sample_tick_ms
 from douyin4u.ingest import newest_at_ms, read_panel_messages
 from douyin4u.status import STATE_STARTING
 from douyin4u.outbound import (
+    LINE_NOT_SENT,
     REASON_PAGE_NOT_READY,
     REASON_WRONG_CONVERSATION,
     STATUS_FAILED,
@@ -35,6 +36,7 @@ from douyin4u.outbound import (
     SendReport,
     SendResult,
     SendStopped,
+    cancel_file_dialog,
     send_image,
     send_line,
     send_reply,
@@ -137,6 +139,9 @@ class PageLoop:
     _failing_detail = ""
     _returns_in_a_row = 0
     _covered = False
+    # An image send stopped on a page that was not ready may have left its
+    # send-file dialog up: closed once the page reads ready (G-12).
+    _dialog_left_open = False
 
     def _run_loop(self):
         """Own the page for the client's whole lifetime.
@@ -258,9 +263,17 @@ class PageLoop:
         if state in (PAGE_READY, PAGE_CHAT_NOT_RENDERED):
             self._check_selectors()
         if state == PAGE_READY:
+            self._close_dialog_left_open()
             self._run_sends()
             if self._receiving:
                 self._scan_inbound()
+
+    def _close_dialog_left_open(self) -> None:
+        """Close the send-file dialog an image send left up on a page that was
+        not ready, now that it is: before anything else is clicked or typed."""
+        if self._dialog_left_open:
+            self._dialog_left_open = False
+            cancel_file_dialog(self._chat)
 
     def _check_selectors(self):
         """Every ``selector_check_seconds``, check that the page still offers
@@ -308,6 +321,7 @@ class PageLoop:
         while not self._commands.empty():
             if self._guard():
                 return
+            self._close_dialog_left_open()
             try:
                 command = self._commands.get_nowait()
             except queue.Empty:
@@ -343,8 +357,12 @@ class PageLoop:
         return self._send_with(send_reply, sec_uid, text, before_enter, type_line=self._type_and_send_line)
 
     def _send_image_now(self, sec_uid: str, path: str, before_enter=None) -> SendReport:
-        """Send one image to *sec_uid*'s conversation; see outbound.send_image."""
-        return self._send_with(send_image, sec_uid, path, before_enter)
+        """Send one image to *sec_uid*'s conversation; see outbound.send_image.
+        One the page stopped by not being ready may leave its dialog up."""
+        report = self._send_with(send_image, sec_uid, path, before_enter)
+        if any(o.outcome == LINE_NOT_SENT and o.reason == REASON_PAGE_NOT_READY for o in report.outcomes):
+            self._dialog_left_open = True
+        return report
 
     def _send_with(self, send, sec_uid: str, what: str, before_enter, **steps) -> SendReport:
         """Run *send* (``send_reply`` or ``send_image``) on this thread.
