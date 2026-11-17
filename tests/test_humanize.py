@@ -36,9 +36,9 @@ _DAY = 86400
 
 # ------------------------------------------------------------- send estimate
 def _sampled_send_ms(lines, opens, rng):
-    """One send's sampled parts, the way outbound.py and the page wait them out: a click into the composer (and
-    on the row, when the conversation is opened) and the pause before the first key, each line's planned keys as
-    timed, the beat before Enter and Enter held."""
+    """One send's sampled parts, the way outbound.py and the page wait them out, in a session of its own: a click
+    into the composer (and on the row, when the conversation is opened) and the pause before the first key, each
+    line's planned keys as timed, the beat before Enter and Enter held."""
     from douyin4u import ime
     from douyin4u.humanize import (
         plan_pointer_path,
@@ -53,6 +53,7 @@ def _sampled_send_ms(lines, opens, rng):
         path = plan_pointer_path((0, 0), (500, 0), 40, rng)
         return sum(wait for wait, _x, _y in path) + sample_settle_ms(rng) + sample_click_dwell_ms(rng)
 
+    humanize.start_session(rng)  # a send is one session's: its speed scales every wait below
     total = click() + sample_click_to_type_ms(rng)
     if opens:
         total += click() + sample_reading_ms(len("\n".join(lines)), rng)
@@ -73,7 +74,7 @@ def _sampled_send_ms(lines, opens, rng):
     (["今天下午三点到，记得带上东西。"] * 3, False),
     (["今天下午三点到，记得带上东西。"] * 10, True),
 ])
-def test_the_send_estimate_is_the_mean_of_the_parts_a_send_samples(lines, opens):
+def test_the_send_estimate_is_the_mean_of_the_parts_a_send_samples(lines, opens, session):
     """What a host plans a deadline and a rhythm with is computed from the
     samplers a send waits out, so a changed constant changes both."""
     rng = random.Random(11)
@@ -91,13 +92,10 @@ def test_the_send_estimate_grows_with_each_line_and_with_opening_the_conversatio
 
 
 # ----------------------------------------------- timing distributions (S28)
-S28 = "S28: timing is still independent clamped Gaussians, one fixed speed, no pause over 1.4 s"
-
-
 @pytest.fixture
 def session(monkeypatch):
     """This thread's own session, undone with the test (a session lives in the thread that started it)."""
-    monkeypatch.setattr(humanize, "_session", threading.local(), raising=False)
+    monkeypatch.setattr(humanize, "_session", threading.local())
 
 
 def _skew(values):
@@ -134,7 +132,8 @@ def test_typing_takes_about_as_long_per_character_as_it_did_before_the_reshaping
     (["今天下午三点到，记得带上东西。"] * 3, False, 41, 43.5),
     (["今天下午三点到，记得带上东西。"] * 10, False, 137, 141),
 ])
-def test_a_sends_median_stays_within_ten_percent_of_the_numbers_the_contract_quotes(lines, opens, closed_s, open_s):
+def test_a_sends_median_stays_within_ten_percent_of_the_numbers_the_contract_quotes(
+        lines, opens, closed_s, open_s, session):
     import statistics
 
     rng = random.Random(43)
@@ -143,7 +142,6 @@ def test_a_sends_median_stays_within_ten_percent_of_the_numbers_the_contract_quo
         assert abs(statistics.median(runs) / 1000 - expected) <= 0.1 * expected
 
 
-@pytest.mark.xfail(strict=True, reason=S28)
 @pytest.mark.parametrize("name, sample", [
     ("keystroke gap", lambda rng: sample_keystroke_ms(rng)),
     ("key dwell", lambda rng: humanize.sample_key_dwell_ms(rng)),
@@ -161,7 +159,6 @@ def test_a_gap_is_right_skewed_a_few_long_ones_and_many_short(name, sample):
     assert sorted(values)[len(values) // 2] < sum(values) / len(values)
 
 
-@pytest.mark.xfail(strict=True, reason=S28)
 def test_a_word_ends_in_a_hesitation_of_several_seconds_four_times_in_a_thousand():
     """A pause past anything the ordinary thinking pause reaches, with small probability after each word (a Han
     chunk's commit, a space, a clause's punctuation) and never in the middle of an English one."""
@@ -176,7 +173,6 @@ def test_a_word_ends_in_a_hesitation_of_several_seconds_four_times_in_a_thousand
     assert not [v for v in mid if v > 1900]
 
 
-@pytest.mark.xfail(strict=True, reason=S28)
 def test_a_line_may_wait_several_seconds_before_its_enter_three_times_in_a_hundred():
     rng = random.Random(59)
     values = [sample_pre_enter_ms(rng) for _ in range(20000)]
@@ -186,7 +182,6 @@ def test_a_line_may_wait_several_seconds_before_its_enter_three_times_in_a_hundr
     assert 2500 <= long[len(long) // 2] <= 5500
 
 
-@pytest.mark.xfail(strict=True, reason=S28)
 def test_a_session_has_a_speed_that_differs_from_the_next_sessions_and_holds_within_its_own(session):
     rng = random.Random(61)
 
@@ -201,7 +196,6 @@ def test_a_session_has_a_speed_that_differs_from_the_next_sessions_and_holds_wit
     assert humanize.session_speed() == held
 
 
-@pytest.mark.xfail(strict=True, reason=S28)
 def test_every_wait_is_scaled_by_the_sessions_speed(session):
     """Two sessions given the same draws differ by exactly their speeds: one fingerprint per session."""
     samplers = [
@@ -212,24 +206,18 @@ def test_every_wait_is_scaled_by_the_sessions_speed(session):
         lambda rng: humanize.sample_menu_pause_ms(rng), lambda rng: sample_pre_enter_ms(rng),
         lambda rng: sample_reading_ms(20, rng), lambda rng: sample_inter_line_ms(20, rng),
     ]
-    speeds = []
-    for seed in (101, 102):
-        speeds.append(humanize.start_session(random.Random(seed)))
-    slow, fast = sorted(speeds)
-    assert fast / slow > 1.05
+    speeds = {seed: humanize.start_session(random.Random(seed)) for seed in (101, 102)}
+    assert max(speeds.values()) / min(speeds.values()) > 1.05
 
     values = {}
-    for speed_name, seed in (("slow", 101), ("fast", 102)):
+    for seed in speeds:
         humanize.start_session(random.Random(seed))
-        values[speed_name] = [sample(random.Random(7)) for sample in samplers]
+        values[seed] = [sample(random.Random(7)) for sample in samplers]
 
-    scale = humanize.session_speed()  # the last session started: seed 102's
-    assert scale == speeds[1]
-    for low, high in zip(values["slow"], values["fast"]):
-        assert abs(high / low - speeds[1] / speeds[0]) < 0.03
+    for slow, fast in zip(values[101], values[102]):
+        assert abs(fast / slow - speeds[102] / speeds[101]) < 0.03
 
 
-@pytest.mark.xfail(strict=True, reason=S28)
 def test_a_session_belongs_to_the_thread_that_started_it(session):
     humanize.start_session(random.Random(5))
     seen = []
@@ -251,7 +239,7 @@ def test_a_session_belongs_to_the_thread_that_started_it(session):
 def test_keystroke_delays_stay_inside_their_clamp():
     rng = random.Random(7)
     samples = [sample_keystroke_ms(rng) for _ in range(2000)]
-    assert all(45 <= value <= 320 for value in samples)
+    assert all(30 <= value <= 900 for value in samples)
 
 
 def test_keystroke_delays_actually_vary():
@@ -283,7 +271,7 @@ def test_a_pause_is_much_likelier_after_punctuation_than_mid_text():
 def test_a_thinking_pause_is_either_zero_or_a_real_pause():
     rng = random.Random(5)
     samples = [sample_thinking_pause_ms("，", rng) for _ in range(2000)]
-    assert all(value == 0 or 180 <= value <= 1400 for value in samples)
+    assert all(value == 0 or 180 <= value <= 1800 + 12000 for value in samples)
 
 
 def test_an_empty_previous_character_still_samples_without_raising():
@@ -294,7 +282,7 @@ def test_an_empty_previous_character_still_samples_without_raising():
 def test_pre_enter_delay_stays_inside_its_clamp():
     rng = random.Random(13)
     samples = [sample_pre_enter_ms(rng) for _ in range(2000)]
-    assert all(150 <= value <= 1200 for value in samples)
+    assert all(150 <= value <= 1800 + 12000 for value in samples)
 
 
 # ------------------------------------------------------ dwell, points, paths (S27)
@@ -307,8 +295,8 @@ def test_a_key_or_a_button_is_held_down_for_a_sampled_dwell():
     keys = [sample_key_dwell_ms(rng) for _ in range(2000)]
     buttons = [sample_click_dwell_ms(rng) for _ in range(2000)]
 
-    assert all(40 <= ms <= 200 for ms in keys) and len(set(keys)) > 50
-    assert all(50 <= ms <= 250 for ms in buttons) and len(set(buttons)) > 50
+    assert all(40 <= ms <= 300 for ms in keys) and len(set(keys)) > 50
+    assert all(50 <= ms <= 350 for ms in buttons) and len(set(buttons)) > 50
 
 
 def test_a_click_point_lies_inside_its_box_in_whole_pixels_and_spreads_around_the_centre():
@@ -364,11 +352,11 @@ def test_planned_keys_are_timed_a_letter_before_its_commit_with_a_look_at_the_ca
         if key.kind == ime.INSERT:
             assert key.dwell == 0
             continue
-        assert 40 <= key.dwell <= 200
+        assert 40 <= key.dwell <= 300
         if key.kind == ime.LETTER and nxt is not None and nxt.kind == ime.COMMIT:
             assert key.after >= 120  # the candidates are read before the commit
         elif key.kind == ime.LETTER:
-            assert 45 <= key.after <= 320
+            assert 30 <= key.after <= 900
         assert (key.lead > 0 and key.lag > 0) == key.shift
 
 

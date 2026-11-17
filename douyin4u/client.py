@@ -81,7 +81,7 @@ import time
 from typing import Callable, List, Optional, Sequence
 
 from douyin4u.browser import CHAT_URL, valid_cdp_url, valid_chat_url
-from douyin4u.humanize import parse_daily_window
+from douyin4u.humanize import parse_daily_window, start_session
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.ingest import Sink
 from douyin4u.loop import PageLoop
@@ -682,6 +682,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
 
     # ============================================================ page thread
     def _main(self):
+        # One session of this thread's, one speed: every wait it samples is scaled by it (humanize.start_session).
+        start_session()
         try:
             self._attach_and_run()
         finally:

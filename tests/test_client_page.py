@@ -715,7 +715,6 @@ def test_a_cdp_url_that_names_no_browser_is_refused_at_construction(cdp_url):
 
 
 # ------------------------------------------------------------------ the session's speed (S28)
-@pytest.mark.xfail(strict=True, reason="S28: the page thread starts no session, so every start types at one speed")
 def test_each_page_thread_starts_a_session_with_a_speed_of_its_own(driver):
     from douyin4u import humanize
 
