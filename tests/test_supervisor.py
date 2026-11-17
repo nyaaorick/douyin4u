@@ -562,13 +562,11 @@ def test_a_debug_port_on_another_machine_is_not_called_local():
 
 
 # ---------------------------------------- restart Chrome only when it is dead
-@pytest.fixture
-def managed(monkeypatch, tmp_path, exe, chromes):
+def _managed(monkeypatch, tmp_path, exe, clock, **options):
     """A client mid-life on the test's thread, attached to a Chrome it
     started itself (a FakeChrome), through a driver whose every connect
     finds a fresh browser with the chat tab, as a restarted Chrome has."""
-    clock = Clock()
-    dy = _client(exe, tmp_path, clock=clock)
+    dy = _client(exe, tmp_path, clock=clock, **options)
     assert dy._launch_chrome() == ""
     driver = FakeDriver(FakeBrowser(Tab()))
     driver.connect_over_cdp = lambda url, **options: driver.browsers.append(FakeBrowser(Tab())) or driver.browsers[-1]
@@ -578,6 +576,13 @@ def managed(monkeypatch, tmp_path, exe, chromes):
     dy._page = dy._browser.contexts[0].pages[0]
     heard = []
     dy.add_page_state_listener(lambda *event: heard.append(event))
+    return dy, heard
+
+
+@pytest.fixture
+def managed(monkeypatch, tmp_path, exe, chromes):
+    clock = Clock()
+    dy, heard = _managed(monkeypatch, tmp_path, exe, clock)
     return dy, clock, heard
 
 
@@ -663,6 +668,67 @@ def test_restarts_older_than_600_s_no_longer_count(managed, chromes):
     _repair(dy, clock)
 
     assert dy.is_running is True and dy.status().browser.restart_count == 6
+
+
+# ---------------------- the restart budget survives a restart of the service (G-17, final review 7)
+@pytest.mark.xfail(strict=True, reason="G-17: the restarts of the window are kept in memory")
+def test_restarts_made_before_the_service_restarted_still_count(monkeypatch, tmp_path, exe, chromes):
+    """A crash loop that takes the service down with it must not get five more restarts every time it comes back:
+    the host hands over the times of the last restarts, and with five of them inside 600 s Chrome is left dead."""
+    clock = Clock()
+    before = [clock.ms - ago for ago in (500_000, 400_000, 300_000, 200_000, 100_000)]
+    dy, _ = _managed(monkeypatch, tmp_path, exe, clock, restart_times_ms=before)
+    _dies(dy, chromes)
+
+    _repair(dy, clock)
+
+    assert len(chromes.procs) == 1 and dy.is_running is False
+    assert dy.status().browser.process == "failed"
+    assert "restarted 5 times in the last 600 s" in dy.last_error
+
+
+@pytest.mark.xfail(strict=True, reason="G-17: the restarts of the window are kept in memory")
+def test_restarts_that_are_older_than_the_window_when_the_service_comes_back_do_not_count(monkeypatch, tmp_path, exe,
+                                                                                         chromes):
+    clock = Clock()
+    before = [clock.ms - 700_000 - 1000 * n for n in range(5)]
+    dy, _ = _managed(monkeypatch, tmp_path, exe, clock, restart_times_ms=before)
+    _dies(dy, chromes)
+
+    _repair(dy, clock)
+
+    assert len(chromes.procs) == 2 and dy.is_running is True
+
+
+@pytest.mark.xfail(strict=True, reason="G-17: a restart is not reported to the host, so nothing keeps its time")
+def test_each_restart_tells_the_host_the_restarts_of_the_window_before_chrome_is_started_again(monkeypatch, tmp_path,
+                                                                                                exe, chromes):
+    clock = Clock()
+    told = []
+    dy, _ = _managed(monkeypatch, tmp_path, exe, clock,
+                     on_repair_times=lambda reload, restarts: told.append((reload, restarts, len(chromes.procs))))
+    first = clock.ms
+    _dies(dy, chromes)
+    _repair(dy, clock)
+    dy._pass_held()
+    clock.advance(10_000)
+    second = clock.ms
+    _dies(dy, chromes)
+    _repair(dy, clock)
+
+    # (the reload time, the restart times, the Chromes started so far): the restart's time is out before its Chrome
+    assert told == [(None, (first,), 1), (None, (first, second), 2)]
+
+
+@pytest.mark.xfail(strict=True, reason="G-17: the restarts of the window are kept in memory")
+def test_restart_times_ahead_of_the_clock_count_as_now(monkeypatch, tmp_path, exe, chromes):
+    """A clock set back: five restarts 'in the future' hold the budget spent for 600 s from now, not for as long as the
+    clock stays behind them."""
+    clock = Clock()
+    dy, _ = _managed(monkeypatch, tmp_path, exe, clock, restart_times_ms=[clock.ms + 7 * 3_600_000] * 5)
+    _dies(dy, chromes)
+    _repair(dy, clock)
+    assert len(chromes.procs) == 1 and dy.is_running is False
 
 
 def test_a_restart_the_profile_lock_refuses_gives_up_at_once_and_keeps_the_lock(managed, chromes, tmp_path):
