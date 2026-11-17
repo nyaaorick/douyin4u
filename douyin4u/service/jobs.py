@@ -199,6 +199,11 @@ class Jobs:
     def submit_text(self, inp) -> tuple:
         text = normalize_text(inp.text, self._settings.max_text_chars)
         lines = reply_lines(text)
+        if not all(alnum_only(line) for line in lines):
+            # Its bubble is matched on letters and digits: nothing could
+            # confirm such a line, and the send would stop at it.
+            raise ServiceError("INVALID_ARGUMENT", "A line has no letter or digit.",
+                               details={"field": "text", "reason": "no_text_to_match"})
         return self._submit("send_text", inp, identity=_sha(text),
                             prepare=lambda: ({"lines": lines}, len(lines), _sha(text)))
 

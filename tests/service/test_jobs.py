@@ -9,7 +9,8 @@ Clauses proven here (douyin-mcp.md, douyin_send_text; wechat-heron CON-SM-JOB):
   TARGET_UNVERIFIABLE (row off screen), ACCOUNT_RESTRICTED (challenge),
   RETRY_NOT_ALLOWED, PRIOR_OUTCOME_UNKNOWN, the cap (unset: UNSUPPORTED; over:
   QUEUE_FULL with reason, window, limit and retry_after_ms; counts queued and
-  running jobs; survives a restart);
+  running jobs; survives a restart); a reply line with no letter or digit is
+  INVALID_ARGUMENT (no_text_to_match);
 - startup recovery: a job running at start becomes unknown
   (executor_interrupted), and is reconciled by reading the conversation;
 - cancel withdraws only a job that has not started;
@@ -298,7 +299,6 @@ def test_empty_text_or_receiver_is_rejected_at_submission(service, args, field):
     assert service.store.jobs_in(("queued",)) == []
 
 
-@pytest.mark.xfail(strict=True, reason="G-07: a line with no letter or digit is accepted at submission")
 @pytest.mark.parametrize("text", ["😂", "？？？", "。。。", "好的\n😂\n你吃饭了吗"],
                          ids=["emoji_only", "question_marks", "ellipsis", "a_middle_line_of_emoji"])
 def test_a_line_with_no_letter_or_digit_is_refused_at_submission(service, channel, text):
@@ -330,7 +330,7 @@ def test_the_service_dying_while_typing_is_unknown_then_reconciled(settings, tmp
         threading.Thread(target=run, daemon=True).start()
 
     first_channel.on_submit = typing
-    job = submit(first, "在吗\n?")["job"]
+    job = submit(first, "在吗\n在的")["job"]
     assert reported.wait(5)
     wait_for(first, job["job_id"], "running")
     first.stop()
@@ -343,8 +343,8 @@ def test_the_service_dying_while_typing_is_unknown_then_reconciled(settings, tmp
         assert recovered["state"] == "unknown"
         assert recovered["error"]["details"]["cause"] == "executor_interrupted"
         # Reading the conversation finds both lines.
-        second.sink.on_messages(FAN, [own("s1", "在吗", seq=1), own("s2", "?", seq=2)], position=2)
-        assert second.store.job(job["job_id"])["state"] == "unknown"  # "?" is not on the ledger
+        second.sink.on_messages(FAN, [own("s1", "在吗", seq=1), own("s2", "在的", seq=2)], position=2)
+        assert second.store.job(job["job_id"])["state"] == "unknown"  # line 2 never reached the ledger
         assert second.store.job(job["job_id"])["reconciliation"]["status"] == "pending"
     finally:
         second.stop()
@@ -658,14 +658,12 @@ def test_an_old_unmatched_line_never_claims_a_later_message_with_the_same_words(
     assert service.store.job(job["job_id"])["state"] == "unknown"
 
 
-def test_lines_that_reduce_to_nothing_never_match_by_text(service, channel):
-    play_with(channel, lines_outcome(1, ("unconfirmed",)))
-    job = submit(service, "😊")["job"]
-    wait_for(service, job["job_id"], "unknown")
+def test_lines_that_reduce_to_nothing_never_match_by_text(service):
+    # Never a job's line (refused at submission); a line the page side reports with no job.
+    service.sink.on_line_sent(SentLine(FAN, 0, "😊"))
     service.sink.on_messages(FAN, [own("phone-2", "👍👍")], position=1)  # another message entirely
     row = service.store.messages_after(0, limit=5)[0]
     assert row["origin"] == "other_device" and row["job_id"] is None
-    assert service.store.job(job["job_id"])["state"] == "unknown"
 
 
 def test_a_retrys_message_is_its_own_not_the_old_jobs(service, channel, clock):
