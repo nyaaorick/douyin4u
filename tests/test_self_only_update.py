@@ -12,8 +12,6 @@ call that leaves the position where it is; the sink updates the stored message
 in place by its id (``ingest.Sink``).
 """
 
-import pytest
-
 from douyin4u.client import Douyin
 from fakes import CDP_URL, FakePage, RecordingSink, msg_rows, panel, row
 

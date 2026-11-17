@@ -13,8 +13,6 @@ ledger, as a message from another device (contract, Latency rules).
 
 import time
 
-import pytest
-
 from douyin4u.client import Douyin
 from fakes import CDP_URL, FakeSendPage, msg_rows, panel, row
 

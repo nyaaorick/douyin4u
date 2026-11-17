@@ -20,7 +20,7 @@ third delivers.
 """
 
 from douyin4u.client import Douyin
-from fakes import CDP_URL, ClickablePage, FakePage, RecordingSink, drain, drained, msg_rows, now_ms, panel, row
+from fakes import CDP_URL, ClickablePage, FakePage, RecordingSink, drain, drained, msg_rows, panel, row
 
 FIRST_START = 1_789_000_000_000
 
