@@ -43,6 +43,14 @@ logger = logging.getLogger(__name__)
 # paint. Enter-to-bubble on the live page is not measured yet.
 _CONFIRM_POLL_MS = 100
 _CONFIRM_BUDGET_MS = 2700
+# An image's bubble is polled the same way after the click, but for this long
+# (douyin-mcp.md, ruled 2026-11-17): the bubble waits on an upload, not a paint.
+# Live, a small image got its ids 11.5 s after the click, so 2.7 s ended the
+# ordinary image job as an error that turned into success seconds later. Still
+# a bound: confirmed the moment the ids show, refused the moment the bubble is
+# marked failed. The page thread reads nothing else meanwhile, and 30 s stays
+# well inside the 90 s after which it counts as hung.
+_IMAGE_CONFIRM_BUDGET_MS = 30_000
 
 # An image's send-file dialog, polled for after the file is set, this often and
 # for this long at most.
@@ -639,11 +647,12 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
     ``on_click()`` runs right after the click, before anything is read (the
     service's ledger line).
 
-    After the click the panel is polled like a text line's, for the same
-    budget: a new image of the account's own with its ids and no marker is
-    sent; a new one marked 发送失败 is refused; neither in time is
-    unconfirmed. The thread is not held for the upload beyond that: what the
-    index shows later settles the job (contract, ``douyin_send_media``).
+    After the click the panel is polled like a text line's, but for an
+    image's own budget, ``_IMAGE_CONFIRM_BUDGET_MS``: a new image of the
+    account's own with its ids and no marker is sent; a new one marked 发送失败
+    is refused; neither in time is unconfirmed. The thread is not held for the
+    upload beyond that: what the index shows later settles the job (contract,
+    ``douyin_send_media``).
     """
     pause = pause or chat.wait
 
@@ -721,7 +730,7 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
             return REASON_REFUSED
         return bool(now[0] - before[0])
 
-    answer = chat.wait_until(settled, _CONFIRM_BUDGET_MS, _CONFIRM_POLL_MS)
+    answer = chat.wait_until(settled, _IMAGE_CONFIRM_BUDGET_MS, _CONFIRM_POLL_MS)
     if answer is True:
         return LineOutcome(line, LINE_SENT, entered=True)
     if answer == REASON_REFUSED:

@@ -338,7 +338,7 @@ def origins(service):
 
 @pytest.mark.parametrize("after_ms", [30_000, 119_000], ids=["30s", "119s"])
 def test_an_image_stamped_long_after_its_click_is_still_the_apis(timed, clock, after_ms):
-    """Douyin may stamp an upload when it completes. The confirmation gives up at 2.7 s and is not lengthened (only
+    """Douyin may stamp an upload when it completes. The confirmation gives up at 30 s and is not lengthened (only
     the page thread reads the page): the message is matched when it comes, up to 120 s after the click."""
     clicked = clock()
     timed.sink.on_line_sent(SentLine(FAN, 0, "", image=True))
@@ -381,7 +381,7 @@ def test_two_images_sent_ten_seconds_apart_claim_their_messages_in_order(timed, 
 
 
 def test_an_image_job_left_unknown_is_confirmed_when_its_message_arrives_late(timed, channel, clock):
-    """No bubble inside the 2.7 s: the job is ``unknown``, and its reconciliation runs out ``inconclusive``. The
+    """No bubble inside the 30 s: the job is ``unknown``, and its reconciliation runs out ``inconclusive``. The
     message that comes later still settles it, as any own message of an ``unknown`` job does."""
     channel.on_submit = lambda h: channel.play(h, lines_outcome(1, ("unconfirmed",)))
     job = send(timed, uploaded(timed))["job"]

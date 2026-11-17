@@ -19,6 +19,7 @@ from douyin4u.outbound import (
     SendResult,
     composer_holds,
 )
+from douyin4u.page.chat_page import ChatPage, Read
 from fakes import ClickablePage, FakePage, FakeSendPage, confirmed, msg_rows, outcomes, panel, reported, row
 
 
@@ -685,3 +686,84 @@ def test_an_image_stopped_because_the_page_is_not_ready_clicks_nothing(stop):
 
     assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_NOT_SENT, REASON_PAGE_NOT_READY, False)
     assert (chat.cancelled, chat.sent, len(chat.files)) == (0, [], 1)
+
+
+# ------------------------------------ how long a click is waited on (douyin-mcp.md, ruled 2026-11-17)
+class _TimedPanel(_DialogChat):
+    """The panel after a click, on a clock only the waits move, so a budget of 30 s costs the test nothing.
+    ``bubbles(ms)`` says what the panel holds ``ms`` after the click (after the start, for a text line, which clicks
+    nothing). ``waited_ms``: how long the page thread has waited since the click."""
+
+    wait_until = ChatPage.wait_until  # the page thread's own, counted as it counts
+
+    def __init__(self, bubbles):
+        super().__init__()
+        self.bubbles, self.clock_ms, self.clicked_at = bubbles, 0, 0
+
+    @property
+    def waited_ms(self):
+        return self.clock_ms - self.clicked_at
+
+    def wait(self, ms):
+        self.clock_ms += ms
+
+    def send_file_modal(self, timeout_ms):
+        super().send_file_modal(timeout_ms)
+        self.clicked_at = self.clock_ms
+
+    def read_panel(self):
+        return Read(True, {"items": self.bubbles(self.waited_ms)})
+
+    def composer_state(self):
+        return Read(True, {"text": ""})
+
+
+def _image_bubble(marker, server_id=""):
+    return [{"is_me": True, "raw_type": 27, "marker": marker, "server_id": server_id}]
+
+
+def _send_the_image(chat):
+    from douyin4u.outbound import ImageLine, send_image_line
+
+    return send_image_line(chat, ImageLine(IMAGE), "小明", guard=lambda: "")
+
+
+def test_an_image_whose_ids_come_after_11_s_of_waiting_is_sent():
+    """Live, 2026-11-17: a small image's message was made 11.5 s after the click."""
+    chat = _TimedPanel(lambda ms: _image_bubble("" if ms >= 11_500 else "sending", "img-1" if ms >= 11_500 else ""))
+
+    outcome = _send_the_image(chat)
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_SENT, "", True)
+    assert chat.waited_ms == 11_500  # confirmed the moment the ids came, not at the end of the budget
+
+
+def test_an_image_marked_failed_after_10_s_is_refused_at_that_moment():
+    from douyin4u.outbound import REASON_REFUSED
+
+    chat = _TimedPanel(lambda ms: _image_bubble("failed" if ms >= 10_000 else "sending"))
+
+    outcome = _send_the_image(chat)
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_NOT_SENT, REASON_REFUSED, True)
+    assert chat.waited_ms == 10_000
+
+
+def test_an_image_with_nothing_in_30_s_is_unconfirmed_after_exactly_30_s():
+    chat = _TimedPanel(lambda ms: _image_bubble("sending"))
+
+    outcome = _send_the_image(chat)
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "confirm_timeout", True)
+    assert chat.waited_ms == 30_000
+
+
+def test_a_text_line_still_gives_up_at_2_7_s():
+    from douyin4u.outbound import confirm_sent
+
+    chat = _TimedPanel(lambda ms: [])
+
+    outcome = confirm_sent(chat, "你好呀", "你好呀", 0)
+
+    assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "confirm_timeout", True)
+    assert chat.waited_ms == 2_700

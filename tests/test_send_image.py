@@ -80,6 +80,7 @@ def dy(fake_page, fake_site, monkeypatch):
     monkeypatch.setattr(outbound, "sample_reading_ms", lambda chars: 10)
     monkeypatch.setattr(outbound, "_DIALOG_BUDGET_MS", 600)
     monkeypatch.setattr(outbound, "_CONFIRM_BUDGET_MS", 600)
+    monkeypatch.setattr(outbound, "_IMAGE_CONFIRM_BUDGET_MS", 600)
     fake_page.evaluate("s => window.__fake.load(s)", SCENARIO)
     client = Douyin(CDP_URL, sink=RecordingSink(), chat_url=f"{fake_site}/chat")
     client._page = fake_page
@@ -237,7 +238,7 @@ def test_an_image_the_page_marks_as_failed_is_refused(dy, fake_page, picture):
 
 
 def test_an_image_that_has_no_ids_within_the_budget_is_unconfirmed_never_sent(dy, fake_page, picture):
-    """The upload may take a minute: the page thread waits the text budget and
+    """The upload may take a minute: the page thread waits the image budget and
     lets go, and the job is reconciled from the index (contract, Jobs)."""
     _configure(fake_page, imageSend="hang")
 

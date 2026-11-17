@@ -154,7 +154,7 @@ _JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation")
 _LEDGER_SKEW_MS = 5_000
 # An image's own message is stamped by Douyin, which may be when the upload
 # completes: long after the click that put the line on the ledger, and the
-# service stops waiting for it at 2.7 s. So an image's line claims the message
+# service stops waiting for it at 30 s. So an image's line claims the message
 # stamped from ``_LEDGER_SKEW_MS`` before the click to this long after it.
 # The cost: the creator's own image to the same fan within these 120 s, while
 # the service's upload fails, reads ``api``.

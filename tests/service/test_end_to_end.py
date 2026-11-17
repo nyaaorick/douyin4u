@@ -365,6 +365,26 @@ def test_a_send_media_job_walks_the_dialog_to_locally_confirmed(agent):
     assert (own["direction"], own["origin"]) == ("outbound", "api")
 
 
+def test_a_slow_upload_keeps_its_job_running_to_locally_confirmed_and_never_unknown(agent):
+    """An image gets up to 30 s after its click, a text line 2.7 s (douyin-mcp.md, ruled 2026-11-17): the ids come 4 s
+    after the click here, past what the final review allowed, and the job is never told as unknown meanwhile."""
+    agent, page = agent
+    agent.ready_with(FAN)
+    page.evaluate("() => { window.__fake.config.imageAckDelayMs = 4000; }")
+    upload = agent.upload(png(), "slow.png")
+
+    sent = agent.send("douyin_send_media", conversation_id=FAN, request_id=f"e2e-slow-{uuid.uuid4().hex[:8]}",
+                      media_id=upload["media_id"], wait_ms=0)
+    seen = [sent["job"]["state"]]
+    while seen[-1] in ("queued", "running"):
+        seen.append(agent.data("douyin_get_job", job_id=sent["job"]["job_id"], wait_ms=500)["job"]["state"])
+    job = agent.data("douyin_get_job", job_id=sent["job"]["job_id"])["job"]
+
+    assert "running" in seen and seen[-1] == "locally_confirmed", seen
+    states = [e["to_state"] for e in job["events"]]
+    assert "unknown" not in states and states[-2:] == ["running", "locally_confirmed"], states
+
+
 def test_an_image_file_reaches_chrome_by_its_path_not_through_scripted_events(agent):
     """With ``is_local`` the driver hands Chrome the file's path (``DOM.setFileInputFiles``), and the page's
     ``change`` event is the browser's own. Without it the driver reads the file, builds a ``File`` in the page and
