@@ -26,6 +26,7 @@ from typing import NamedTuple
 
 from douyin4u.dymsg import TYPE_IMAGE
 from douyin4u.humanize import (
+    sample_click_to_type_ms,
     sample_inter_line_ms,
     sample_pre_enter_ms,
     sample_reading_ms,
@@ -402,13 +403,20 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
     # either one leaves the click below failing on an invisible element.
     chat.bring_to_front()
 
-    try:
-        chat.click_composer(timeout_ms=8000)
-        clear_composer(chat)
-    except Exception as e:
-        logger.error(f"[Douyin4u] could not focus the composer: {e}")
-        clear_composer(chat)
-        return not_sent(REASON_COMPOSER_CLICK_FAILED)
+    # A caret already in the composer -- the line before left it there, Enter
+    # does not move it -- is typed on without a click, as a person does: a
+    # click before every line would be a pattern of its own (review
+    # 2026-11-16, M1). Otherwise the click, and the beat before the first key.
+    state = chat.composer_state()
+    if not (state.ok and state.value.get("focused")):
+        try:
+            chat.click_composer(timeout_ms=8000)
+        except Exception as e:
+            logger.error(f"[Douyin4u] could not focus the composer: {e}")
+            clear_composer(chat)
+            return not_sent(REASON_COMPOSER_CLICK_FAILED)
+        pause(sample_click_to_type_ms())
+    clear_composer(chat)
 
     # Typing goes wherever the caret is. A composer that does not hold it
     # scatters the reply across the page instead of sending it, so this

@@ -17,6 +17,7 @@ from douyin4u.page.scripts import (
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
+    JS_VIEWPORT,
 )
 from douyin4u.ingest import PanelMessage
 
@@ -80,6 +81,9 @@ class FakePage:
         self.waits = []
         # serverIds JS_CONVERT_VOICE was run on.
         self.voice_converts = []
+        self.mouse = _FakeMouse(self)
+        # The click a hit test armed, landing when the mouse button comes up.
+        self.armed = None
 
     def bring_to_front(self):
         self.brought_to_front += 1
@@ -101,6 +105,8 @@ class FakePage:
         if js is JS_CONVERT_VOICE:
             self.voice_converts.append(args[0]["serverId"])
             return json.dumps({"voice_convert": "clicked"})
+        if js is JS_VIEWPORT:
+            return json.dumps({"width": 1280, "height": 800})
         if js is JS_SCROLL_TO_NEWEST:
             self.scrolled_back += 1
             return json.dumps({"scrolled_back": True, "before": 1400})
@@ -139,27 +145,17 @@ class ClickablePage(FakePage):
         super().__init__(*args, **kwargs)
         self.switch_after_ms = switch_after_ms
         self.clicked = []
+        self.waits_at_click = None
         self._switching = None  # [sec_uid, ms waited since its click]
 
     def locator(self, selector):
-        page = self
-
-        class _Row:
-            def __init__(self, index):
-                self.index = index
-
-            def click(self, timeout=None):
-                page.click_row(self.index)
-
-        class _Rows:
-            def nth(self, index):
-                return _Row(index)
-
-        return _Rows()
+        return _FakeRows(self)
 
     def click_row(self, index):
         target = next(r for r in self.roster if r.get("index") == index)
         self.clicked.append(target["sec_uid"])
+        # Where the waits stood when the click landed: the pointer's own come before it.
+        self.waits_at_click = len(self.waits)
         self._switching = [target["sec_uid"], 0]
         self._switch_if_due()
 
@@ -237,18 +233,72 @@ class _FakeContext:
 
 
 class _FakeLocator:
-    """Every locator the send path builds resolves to the same page-level
-    click -- which element it was is irrelevant here, only whether the click
-    landed and where the caret ended up."""
+    """A locator the send path clicks: a box to aim at, and a hit test that passes and arms the click, which
+    lands (``on_click()``) when the mouse button comes up. Which element it was is irrelevant here, only whether
+    the click landed and where the caret ended up."""
 
-    def __init__(self, page):
+    BOX = {"x": 100.0, "y": 100.0, "width": 200.0, "height": 40.0}
+
+    def __init__(self, page, on_click):
         self._page = page
+        self._on_click = on_click
 
     def nth(self, index):
         return self
 
-    def click(self, timeout=None):
-        self._page.click_element()
+    @property
+    def first(self):
+        return self
+
+    def locator(self, selector):
+        return self
+
+    def filter(self, **kwargs):
+        return self
+
+    def wait_for(self, state=None, timeout=None):
+        pass
+
+    def scroll_into_view_if_needed(self, timeout=None):
+        pass
+
+    def bounding_box(self, timeout=None):
+        return dict(self.BOX)
+
+    def evaluate(self, js, arg=None):
+        self._page.armed = lambda button: self._on_click()
+        return "true"
+
+
+class _FakeRows(_FakeLocator):
+    """The roster's rows: row *index* opens its conversation when clicked (ClickablePage.click_row)."""
+
+    def __init__(self, page):
+        super().__init__(page, on_click=None)
+
+    def nth(self, index):
+        return _FakeLocator(self._page, on_click=lambda: self._page.click_row(index))
+
+
+class _FakeMouse:
+    """Playwright's mouse: where it moved, and each button that went down; a click lands on the locator whose hit
+    test armed it as the button comes up."""
+
+    def __init__(self, page):
+        self._page = page
+        self.moves = []
+        self.presses = []
+
+    def move(self, x, y):
+        self.moves.append((x, y))
+
+    def down(self, button="left"):
+        self.presses.append(button)
+
+    def up(self, button="left"):
+        target, self._page.armed = self._page.armed, None
+        if target is not None:
+            target(button)
 
 
 class FakeSendPage(FakePage):
@@ -290,7 +340,7 @@ class FakeSendPage(FakePage):
         self.context = _FakeContext(self)
 
     def locator(self, selector):
-        return _FakeLocator(self)
+        return _FakeLocator(self, on_click=lambda: self.click_element())
 
     def click_element(self):
         self.focused = self.focus_after_click

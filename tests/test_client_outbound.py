@@ -202,7 +202,6 @@ def test_an_identical_bubble_sent_earlier_does_not_confirm_a_new_line(client):
     assert client._type_and_send_line("你好呀").reason == "confirm_timeout"
 
 
-@pytest.mark.xfail(strict=True, reason="S27/F32: the first keystroke follows the composer click by milliseconds")
 def test_the_first_key_waits_a_sampled_pause_after_the_composer_click():
     """Nobody types the instant their click lands (review 2026-11-16, M1)."""
     from douyin4u.outbound import send_line
@@ -507,7 +506,7 @@ def test_a_conversation_whose_panel_shows_at_once_is_opened_without_a_fixed_wait
     client._page = page
 
     assert client._open_conversation(1, "fan2") is True
-    assert page.waits == []
+    assert page.waits[page.waits_at_click:] == []
 
 
 def test_a_conversation_whose_panel_is_slow_is_still_opened(client):
@@ -518,7 +517,8 @@ def test_a_conversation_whose_panel_is_slow_is_still_opened(client):
     client._page = page
 
     assert client._open_conversation(1, "fan2") is True
-    assert sum(page.waits) >= 1200 and max(page.waits) <= 100
+    after = page.waits[page.waits_at_click:]
+    assert sum(after) >= 1200 and max(after) <= 100
 
 
 def test_a_click_that_opened_another_conversation_is_refused(client):

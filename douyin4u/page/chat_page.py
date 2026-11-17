@@ -27,16 +27,25 @@ import logging
 from typing import Any, NamedTuple
 
 from douyin4u import ime
-from douyin4u.humanize import sample_key_dwell_ms, sample_modifier_ms
+from douyin4u.humanize import (
+    plan_pointer_path,
+    sample_click_dwell_ms,
+    sample_key_dwell_ms,
+    sample_modifier_ms,
+    sample_point_in,
+    sample_settle_ms,
+)
 from douyin4u.page.scripts import (
     JS_CHECK_SELECTORS,
     JS_COMPOSER_STATE,
     JS_CONVERT_VOICE,
     JS_DETECT_STATE,
+    JS_HITS,
     JS_READ_FILE_MODAL,
     JS_READ_PANEL,
     JS_READ_ROSTER,
     JS_SCROLL_TO_NEWEST,
+    JS_VIEWPORT,
     script_arg,
 )
 from douyin4u.page.selectors import HEALTH_CHECKS, SELECTORS
@@ -77,6 +86,8 @@ class ChatPage:
         self.ime_mode = ime.MODE_ZH
         # The CDP session the IME's keys go through, opened on the first one.
         self._input = None
+        # Where the pointer was last moved to; None until the first move, which then starts somewhere on screen.
+        self._pointer = None
 
     # ------------------------------------------------------------- reads
     @property
@@ -166,11 +177,11 @@ class ChatPage:
         """Click roster row *index*: JS_READ_ROSTER's ``index`` counts matches
         of the same selector, which is what makes nth() click the row it
         describes. Raises when the click did not land."""
-        self.raw.locator(SELECTORS["row"]).nth(index).click(timeout=timeout_ms)
+        self._click(self.raw.locator(SELECTORS["row"]).nth(index), timeout_ms)
 
     def click_composer(self, timeout_ms: int) -> None:
         """Raises when the click did not land."""
-        self.raw.locator(SELECTORS["composer"]).click(timeout=timeout_ms)
+        self._click(self.raw.locator(SELECTORS["composer"]), timeout_ms)
 
     def set_file(self, path: str) -> None:
         """Hand the file at *path* to the composer's image input (the first
@@ -189,7 +200,48 @@ class ChatPage:
 
     def _click_in_file_modal(self, text: str, timeout_ms: int) -> None:
         buttons = self.raw.locator(SELECTORS["file_modal"]).locator(SELECTORS["file_modal_button"])
-        buttons.filter(has_text=text).first.click(timeout=timeout_ms)
+        self._click(buttons.filter(has_text=text).first, timeout_ms)
+
+    # ----------------------------------------------------------- pointer
+    def _click(self, locator, timeout_ms: int, button: str = "left") -> None:
+        """Click *locator*'s element as a hand does (review 2026-11-16, M1): the pointer moves there from where
+        it last was, along a path (humanize.plan_pointer_path), to a sampled point inside the element, settles,
+        and the button is held for a sampled dwell. Playwright's own click jumped to the exact centre (a half
+        pixel, in a box of odd size) and released the button the moment it was down. Raises when the element
+        is not visible within *timeout_ms*, or when something else lies over the point (JS_HITS)."""
+        locator.wait_for(state="visible", timeout=timeout_ms)
+        locator.scroll_into_view_if_needed(timeout=timeout_ms)
+        box = locator.bounding_box(timeout=timeout_ms)
+        if not box:
+            raise RuntimeError("the element to click has no box on screen")
+        x, y = sample_point_in(box)
+        self._point_at(x, y, min(box["width"], box["height"]))
+        if not json.loads(locator.evaluate(JS_HITS, {"x": x, "y": y})):
+            raise RuntimeError(f"something else lies over the element to click at ({x}, {y})")
+        self._press_button(button)
+
+    def _point_at(self, x: int, y: int, size: float) -> None:
+        """Move the pointer to (x, y), a target *size* px across, and let it settle there."""
+        start = self._pointer or self._somewhere_on_screen()
+        for wait, px, py in plan_pointer_path(start, (x, y), size):
+            self.wait(wait)
+            self.raw.mouse.move(px, py)
+            self._pointer = (px, py)
+        self.wait(sample_settle_ms())
+
+    def _press_button(self, button: str) -> None:
+        self.raw.mouse.down(button=button)
+        self.wait(sample_click_dwell_ms())
+        self.raw.mouse.up(button=button)
+
+    def _somewhere_on_screen(self):
+        """Where a pointer never moved here is taken to start: a sampled point of the viewport. The page may
+        have seen it elsewhere before this tab was attached; nothing tells where."""
+        try:
+            size = self._run(JS_VIEWPORT)
+            return sample_point_in({"x": 0, "y": 0, "width": size["width"], "height": size["height"]})
+        except Exception:
+            return (0, 0)
 
     def press(self, keys: str) -> None:
         """Press *keys* -- "Enter", or a chord such as "ControlOrMeta+KeyA" -- as a hand does: each modifier down

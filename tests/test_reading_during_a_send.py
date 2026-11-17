@@ -129,23 +129,23 @@ LINE = "一二三四五六七八九十" * 4
 
 
 def _keys(page) -> list:
-    """Every key the page is sent, typed text and Backspace alike, in order."""
+    """Every key the page is sent, as it goes down: a pinyin letter, a commit, typed text and Backspace alike."""
     keys = []
-    press = page.press_key
-    page.press_key = lambda key: (keys.append(key), press(key))
+    page.on_input = lambda: keys.append("key")
     return keys
 
 
 def test_a_challenge_the_beat_sees_inside_a_line_stops_its_typing_at_the_next_key():
     """G-08, the owner's rule: no keystroke during a challenge. It appears
-    1.2 s into a 40-character line; the beat inside the send's waits sees
-    it, and not one more key reaches the page: the line is not sent, its
+    5 s into a 40-character line (the click into the composer and the beat
+    after it take the first second or two); the beat inside the send's waits
+    sees it, and not one more key reaches the page: the line is not sent, its
     Enter never pressed, and nothing typed is cleared on that page either."""
     dy, page, clock, sink = _replying()
     keys = _keys(page)
     seen = {}
     dy.add_page_state_listener(lambda state, detail, at: seen.setdefault(state, len(keys)))
-    clock.at[1200] = lambda: page.state.update(challenge=True)
+    clock.at[5000] = lambda: page.state.update(challenge=True)
 
     report = dy._send_now("fan1", LINE)
 
@@ -167,7 +167,7 @@ def test_a_conversation_switched_inside_a_line_stops_its_typing_at_the_next_key(
             seen.setdefault("typed", len(keys))
         return state
     dy._detect_page_state = noting
-    clock.at[1200] = lambda: setattr(page, "active_sec_uid", "fan2")
+    clock.at[5000] = lambda: setattr(page, "active_sec_uid", "fan2")
 
     report = dy._send_now("fan1", LINE)
 

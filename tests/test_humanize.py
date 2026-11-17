@@ -34,12 +34,26 @@ _DAY = 86400
 
 # ------------------------------------------------------------- send estimate
 def _sampled_send_ms(lines, opens, rng):
-    """One send's sampled parts, the way outbound.py and the page wait them out: each line's planned keys as
+    """One send's sampled parts, the way outbound.py and the page wait them out: a click into the composer (and
+    on the row, when the conversation is opened) and the pause before the first key, each line's planned keys as
     timed, the beat before Enter and Enter held."""
     from douyin4u import ime
-    from douyin4u.humanize import sample_key_dwell_ms, time_keys
+    from douyin4u.humanize import (
+        plan_pointer_path,
+        sample_click_dwell_ms,
+        sample_click_to_type_ms,
+        sample_key_dwell_ms,
+        sample_settle_ms,
+        time_keys,
+    )
 
-    total = sample_reading_ms(len("\n".join(lines)), rng) if opens else 0
+    def click():
+        path = plan_pointer_path((0, 0), (500, 0), 40, rng)
+        return sum(wait for wait, _x, _y in path) + sample_settle_ms(rng) + sample_click_dwell_ms(rng)
+
+    total = click() + sample_click_to_type_ms(rng)
+    if opens:
+        total += click() + sample_reading_ms(len("\n".join(lines)), rng)
     mode = ime.MODE_ZH
     for position, line in enumerate(lines):
         if position:
@@ -125,7 +139,6 @@ def test_pre_enter_delay_stays_inside_its_clamp():
 
 
 # ------------------------------------------------------ dwell, points, paths (S27)
-F32 = "S27/F32: no dwell for keys or buttons, no click point, no pointer path"
 
 
 def test_a_key_or_a_button_is_held_down_for_a_sampled_dwell():
@@ -139,7 +152,6 @@ def test_a_key_or_a_button_is_held_down_for_a_sampled_dwell():
     assert all(50 <= ms <= 250 for ms in buttons) and len(set(buttons)) > 50
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_a_click_point_lies_inside_its_box_in_whole_pixels_and_spreads_around_the_centre():
     from douyin4u.humanize import sample_point_in
 
@@ -153,7 +165,6 @@ def test_a_click_point_lies_inside_its_box_in_whole_pixels_and_spreads_around_th
     assert abs(sum(x for x, _ in points) / len(points) - 220.5) < 5
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_a_pointer_path_reaches_its_target_in_curved_whole_pixel_steps_at_a_hands_speed():
     import math
 
@@ -173,7 +184,6 @@ def test_a_pointer_path_reaches_its_target_in_curved_whole_pixel_steps_at_a_hand
         assert off >= 2
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_a_short_pointer_move_takes_less_time_than_a_long_one():
     from douyin4u.humanize import plan_pointer_path
 

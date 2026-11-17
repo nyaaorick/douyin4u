@@ -314,6 +314,23 @@ JS_CONVERT_VOICE = _script(r"""
   return done('no_menu_item');
 """, is_async=True)
 
+# Is the point (arg.x, arg.y) on the element this runs on? Run through
+# Locator.evaluate, so the element comes first. What elementFromPoint finds
+# there must be the element or inside it: asked once the pointer has arrived
+# and before the button goes down, so a click never lands on whatever lies
+# over the element (a dialog, a menu), the check Playwright's own click made.
+JS_HITS = r"""(el, arg) => {
+  const hit = document.elementFromPoint(arg.x, arg.y);
+  return JSON.stringify(Boolean(hit) && (hit === el || el.contains(hit)));
+}
+"""
+
+# The viewport's size: where a pointer whose position is not known yet is
+# taken to be (ChatPage).
+JS_VIEWPORT = _script(r"""
+  return JSON.stringify({ width: window.innerWidth, height: window.innerHeight });
+""")
+
 # What the composer holds, and whether it still owns the caret.
 #
 # Both in one read because they are needed at the same moments (before typing,

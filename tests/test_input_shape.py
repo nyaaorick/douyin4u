@@ -31,7 +31,6 @@ SCENARIO = {
     "active": OTHER,
 }
 
-F32 = "S27/F32: keys and buttons have no dwell, and a click lands on an element's exact centre with no pointer path"
 
 
 def _is_han(char):
@@ -172,7 +171,6 @@ def test_every_key_is_held_down_for_a_sampled_dwell(sent):
     assert len({round(ms) for ms in held}) > len(held) / 3
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_a_click_lands_off_centre_in_whole_pixels_after_a_curved_pointer_path(sent):
     _report, events, boxes, _messages = sent
     clicks = _clicks(events)
@@ -198,14 +196,12 @@ def test_a_click_lands_off_centre_in_whole_pixels_after_a_curved_pointer_path(se
             assert off >= 2
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_a_mouse_button_is_held_down_for_a_sampled_dwell(sent):
     _report, events, _boxes, _messages = sent
 
     assert all(up["t"] - down["t"] >= 40 for _moves, down, up, _pointer in _clicks(events))
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_the_pointer_starts_each_path_where_the_last_click_left_it(sent):
     _report, events, _boxes, _messages = sent
     (_, first, _, _), (moves, second, _, _) = _clicks(events)[:2]
@@ -215,7 +211,6 @@ def test_the_pointer_starts_each_path_where_the_last_click_left_it(sent):
                                                                   (second["x"], second["y"])) / 2
 
 
-@pytest.mark.xfail(strict=True, reason=F32)
 def test_the_composer_is_clicked_once_for_a_two_line_reply(sent):
     """After Enter the caret stays in the composer, so a person types the next line without clicking it again."""
     _report, events, _boxes, _messages = sent

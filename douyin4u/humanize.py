@@ -124,6 +124,32 @@ _CLICK_TO_TYPE_MIN_MS = 200
 _CLICK_TO_TYPE_MAX_MS = 1000
 
 
+# A pointer's way to a click (S27; review 2026-11-16, M1): no mouse teleports to the exact centre of what it
+# clicks. The time a move takes follows Fitts's law (a + b * log2(1 + distance / size), jittered); its points are
+# reported about 60 times a second, along a bent line (a quadratic curve whose control point sits off the straight
+# one by a share of the distance, either side), with a minimum-jerk speed profile: slow away, fast in the middle,
+# slow into the target, as a hand reaches.
+_FITTS_A_MS = 120.0
+_FITTS_B_MS = 130.0
+_PATH_JITTER = 0.2
+_PATH_MIN_MS = 150
+_PATH_MAX_MS = 1500
+_PATH_STEP_MS = 16
+_PATH_MIN_STEPS = 4
+_PATH_BEND = (0.05, 0.2)
+# Where in an element a click lands, as a share of its width and height: around the middle, rarely the edge.
+_POINT_STDDEV = 0.17
+_POINT_LIMIT = 0.1
+# Arrived on the target, before the button goes down.
+_SETTLE_MEAN_MS = 110.0
+_SETTLE_STDDEV_MS = 40.0
+_SETTLE_MIN_MS = 40
+_SETTLE_MAX_MS = 300
+# What estimate_send_ms counts a click's move as: the roster or the dialog to the composer, about.
+_TYPICAL_MOVE_PX = 500
+_TYPICAL_TARGET_PX = 40
+
+
 def _clamp(value: float, low: int, high: int) -> int:
     return int(max(low, min(high, value)))
 
@@ -196,6 +222,58 @@ def sample_click_to_type_ms(rng=None) -> int:
     """From a click into the composer to the first key typed there."""
     return _gauss(rng, _CLICK_TO_TYPE_MEAN_MS, _CLICK_TO_TYPE_STDDEV_MS, _CLICK_TO_TYPE_MIN_MS,
                   _CLICK_TO_TYPE_MAX_MS)
+
+
+def sample_settle_ms(rng=None) -> int:
+    """The beat between the pointer arriving on its target and the button going down."""
+    return _gauss(rng, _SETTLE_MEAN_MS, _SETTLE_STDDEV_MS, _SETTLE_MIN_MS, _SETTLE_MAX_MS)
+
+
+def sample_point_in(box, rng=None) -> Tuple[int, int]:
+    """Where in *box* (a Playwright bounding box: x, y, width, height) a click lands: whole pixels, inside it and
+    off its very edge, spread around the middle -- not the exact centre a script would compute, which in a box of
+    odd size is a half pixel no mouse reports."""
+    r = _rng(rng)
+
+    def axis(start, length):
+        low, high = math.ceil(start + 1), math.floor(start + length - 1)
+        if high < low:
+            return int(round(start + length / 2))
+        share = min(max(r.gauss(0.5, _POINT_STDDEV), _POINT_LIMIT), 1 - _POINT_LIMIT)
+        return min(max(int(round(start + share * length)), low), high)
+
+    return axis(box["x"], box["width"]), axis(box["y"], box["height"])
+
+
+def plan_pointer_path(start, end, size: float, rng=None) -> list:
+    """The pointer's way from *start* to *end*, a target *size* px across: ``[(wait_ms, x, y), ...]``, each a
+    wait and then a move to (x, y) in whole pixels, the last onto *end*. See the constants above for the shape."""
+    r = _rng(rng)
+    (x0, y0), (x1, y1) = start, (int(end[0]), int(end[1]))
+    distance = math.hypot(x1 - x0, y1 - y0)
+    nominal = _FITTS_A_MS + _FITTS_B_MS * math.log2(1 + distance / max(size, 8))
+    duration = _clamp(nominal * (1 + r.uniform(-_PATH_JITTER, _PATH_JITTER)), _PATH_MIN_MS, _PATH_MAX_MS)
+    steps = max(_PATH_MIN_STEPS, int(round(duration / _PATH_STEP_MS)))
+    bend = r.uniform(*_PATH_BEND) * distance * r.choice((-1, 1))
+    normal = (-(y1 - y0) / distance, (x1 - x0) / distance) if distance else (0.0, 0.0)
+    cx, cy = (x0 + x1) / 2 + normal[0] * bend, (y0 + y1) / 2 + normal[1] * bend
+    shares = [r.uniform(0.7, 1.3) for _ in range(steps)]
+    scale = duration / sum(shares)
+    path, carried = [], 0.0
+    for step, share in enumerate(shares, start=1):
+        t = step / steps
+        s = 10 * t ** 3 - 15 * t ** 4 + 6 * t ** 5
+        point = (int(round((1 - s) ** 2 * x0 + 2 * (1 - s) * s * cx + s * s * x1)),
+                 int(round((1 - s) ** 2 * y0 + 2 * (1 - s) * s * cy + s * s * y1)))
+        if step == steps:
+            point = (x1, y1)
+        carried += share * scale
+        # A step that would not move the pointer is not reported: its time goes to the next one.
+        if (path and point == path[-1][1:]) or (not path and point == (x0, y0) and step < steps):
+            continue
+        path.append((int(round(carried)), point[0], point[1]))
+        carried = 0.0
+    return path
 
 
 def time_keys(keys, rng=None) -> list:
@@ -275,8 +353,11 @@ def estimate_send_ms(lines, opens: bool = False) -> int:
     it waits out: each line's planned keys (ime.plan_line) as time_keys
     times them -- their dwell, Shift's lead and lag, the gaps and thinking
     pauses after them and the look at the candidates before each commit --,
-    the beat before each Enter and Enter held, the gaps between lines, and
-    the reading pause when the conversation has to be opened first (*opens*).
+    the beat before each Enter and Enter held, the gaps between lines, one
+    click into the composer (a pointer's move of a typical length, the
+    button held) and the pause before the first key, and when the
+    conversation has to be opened first (*opens*) the click on its row and
+    the reading pause.
 
     What a host plans a deadline (a job's ``ttl_seconds``) and a rhythm with;
     computed here, beside the samplers, so the two cannot drift apart. Not
@@ -297,10 +378,14 @@ def estimate_send_ms(lines, opens: bool = False) -> int:
     dwell = mean(_KEY_DWELL_MEAN_MS, _KEY_DWELL_STDDEV_MS, _KEY_DWELL_MIN_MS, _KEY_DWELL_MAX_MS)
     modifier = mean(_MODIFIER_MEAN_MS, _MODIFIER_STDDEV_MS, _MODIFIER_MIN_MS, _MODIFIER_MAX_MS)
     candidates = mean(_CANDIDATES_MEAN_MS, _CANDIDATES_STDDEV_MS, _CANDIDATES_MIN_MS, _CANDIDATES_MAX_MS)
-    total = 0.0
+    click = (_FITTS_A_MS + _FITTS_B_MS * math.log2(1 + _TYPICAL_MOVE_PX / _TYPICAL_TARGET_PX)
+             + mean(_SETTLE_MEAN_MS, _SETTLE_STDDEV_MS, _SETTLE_MIN_MS, _SETTLE_MAX_MS)
+             + mean(_CLICK_DWELL_MEAN_MS, _CLICK_DWELL_STDDEV_MS, _CLICK_DWELL_MIN_MS, _CLICK_DWELL_MAX_MS))
+    total = click + mean(_CLICK_TO_TYPE_MEAN_MS, _CLICK_TO_TYPE_STDDEV_MS, _CLICK_TO_TYPE_MIN_MS,
+                         _CLICK_TO_TYPE_MAX_MS)
     if opens:
-        total += _scaled_mean(_READING_BASE_MS, _READING_PER_CHAR_MS, len("\n".join(lines)),
-                              _READING_MIN_MS, _READING_MAX_MS)
+        total += click + _scaled_mean(_READING_BASE_MS, _READING_PER_CHAR_MS, len("\n".join(lines)),
+                                      _READING_MIN_MS, _READING_MAX_MS)
     mode = ime.MODE_ZH
     for position, line in enumerate(lines):
         if position:
