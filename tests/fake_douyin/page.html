@@ -74,17 +74,28 @@ load a scenario, have a fan write, show a challenge, rename a fiber prop.
     // leaves it uploading for good.
     imageSend: 'send',
     imageAckDelayMs: 150,
+    // Where an image message's URLs point: this page's own origin, whose
+    // server (server.py) answers /origin/<id>, /large/<id> and /thumb/<id>
+    // with an encrypted test image. A test names another base to point them
+    // elsewhere.
+    imageBase: location.origin,
   };
+
+  // What an image message carries unless the test names its own: the key the
+  // server's ciphertext opens with, and the size of the picture inside it.
+  // They repeat fake_image.py's KEY_HEX and len(png()); a test keeps them equal.
+  const DEFAULT_SKEY = 'ab'.repeat(32);
+  const DEFAULT_DATA_SIZE = 77;
 
   // What an image message's content JSON carries (shape seen live
   // 2026-11-16): the AES key and, per variant, a list of signed URLs.
   const imageContent = (m) => ({
     resource_url: {
-      skey: m.skey || 'ab'.repeat(32),
-      data_size: m.dataSize || 1234,
-      origin_url_list: ['https://p3-sign.example/origin/' + m.serverId],
-      large_url_list: ['https://p3-sign.example/large/' + m.serverId],
-      thumb_url_list: ['https://p3-sign.example/thumb/' + m.serverId],
+      skey: m.skey || DEFAULT_SKEY,
+      data_size: m.dataSize || DEFAULT_DATA_SIZE,
+      origin_url_list: [config.imageBase + '/origin/' + m.serverId],
+      large_url_list: [config.imageBase + '/large/' + m.serverId],
+      thumb_url_list: [config.imageBase + '/thumb/' + m.serverId],
     },
     cover_width: 640,
     cover_height: 480,

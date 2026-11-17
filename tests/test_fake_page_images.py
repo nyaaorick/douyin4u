@@ -63,3 +63,50 @@ def test_the_generator_writes_the_ciphertext_where_it_is_told(tmp_path):
 
     assert fake_image.write(target) == len(fake_image.encrypted())
     assert target.read_bytes() == fake_image.encrypted()
+
+
+# ------------------------------------------------------------------------- the page's image messages
+def _image_of(page, **message):
+    """The image a scenario's one image message carries, read the way the client reads it off the page."""
+    page.evaluate("s => window.__fake.load(s)", {
+        "conversations": [{"secUid": FAN, "nickname": "小明", "shortId": "7001", "firstSeq": 1,
+                           "messages": [{"type": 27, **message}]}],
+        "active": FAN})
+    panel = json.loads(page.evaluate(JS_READ_PANEL, script_arg()))
+    (parsed,) = read_panel_messages(panel["items"], panel["active_short_id"]).messages
+    return parsed.image
+
+
+def test_an_image_message_names_the_pages_own_origin_by_default(fake_page, fake_site):
+    image = _image_of(fake_page)
+
+    assert image.urls["original"].startswith(f"{fake_site}/origin/")
+    assert image.urls["large"].startswith(f"{fake_site}/large/")
+    assert image.urls["thumbnail"].startswith(f"{fake_site}/thumb/")
+
+
+def test_the_image_base_is_the_pages_to_set(fake_page):
+    fake_page.evaluate("() => { window.__fake.config.imageBase = 'http://cdn.test:81'; }")
+
+    assert _image_of(fake_page).urls["large"].startswith("http://cdn.test:81/large/")
+
+
+def test_an_image_message_carries_the_fixtures_key_and_size_unless_it_brings_its_own(fake_page):
+    image = _image_of(fake_page)
+    assert (image.skey, image.data_size) == (fake_image.KEY_HEX, len(fake_image.png()))
+
+    own = _image_of(fake_page, skey="cd" * 32, dataSize=99)
+    assert (own.skey, own.data_size) == ("cd" * 32, 99)
+
+
+@pytest.mark.parametrize("variant", ["original", "large", "thumbnail"])
+def test_every_variant_url_of_an_image_message_decrypts_with_its_own_key_to_data_size_bytes(
+        fake_page, variant):
+    image = _image_of(fake_page)
+
+    with urllib.request.urlopen(image.urls[variant], timeout=5) as response:
+        body = response.read()
+    plain = AESGCM(bytes.fromhex(image.skey)).decrypt(body[:12], body[12:], None)
+
+    assert plain == fake_image.png()
+    assert len(plain) == image.data_size

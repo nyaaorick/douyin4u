@@ -14,6 +14,7 @@ import json
 import pytest
 
 from douyin4u import Douyin
+from fake_douyin import fake_image
 from fakes import CDP_URL
 from douyin4u.ingest import read_panel_messages
 from douyin4u.page.scripts import (
@@ -135,15 +136,15 @@ def test_a_renamed_text_bubble_class_keeps_the_text(fake_page):
     assert (first.kind, first.text) == ("text", "在吗")
 
 
-def test_an_images_key_and_urls_pass_through_the_panel_read(fake_page):
+def test_an_images_key_and_urls_pass_through_the_panel_read(fake_page, fake_site):
     load(fake_page)
 
     image = _messages(fake_page)[3]
 
     assert (image.kind, image.text) == ("image", None)
-    assert (image.image.skey, image.image.data_size) == ("ab" * 32, 1234)
+    assert (image.image.skey, image.image.data_size) == (fake_image.KEY_HEX, len(fake_image.png()))
     assert set(image.image.urls) == {"original", "large", "thumbnail"}
-    assert all(url.startswith("https://") for url in image.image.urls.values())
+    assert all(url.startswith(f"{fake_site}/") for url in image.image.urls.values())  # the page's own origin
 
 
 def test_a_bubble_the_server_has_not_acknowledged_carries_no_ids(fake_page):
