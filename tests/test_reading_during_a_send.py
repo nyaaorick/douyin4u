@@ -13,6 +13,8 @@ ledger, as a message from another device (contract, Latency rules).
 
 import time
 
+import pytest
+
 from douyin4u import Douyin
 from fakes import CDP_URL, FakeSendPage, msg_rows, panel, row
 
@@ -120,3 +122,57 @@ def test_outside_a_send_a_wait_is_one_plain_wait():
 
     assert page.waits == [2500]
 
+
+
+# -------------------------------------- what the beat inside a send sees (G-08)
+LINE = "一二三四五六七八九十" * 4
+
+
+def _keys(page) -> list:
+    """Every key the page is sent, typed text and Backspace alike, in order."""
+    keys = []
+    press = page.press_key
+    page.press_key = lambda key: (keys.append(key), press(key))
+    return keys
+
+
+@pytest.mark.xfail(strict=True, reason="G-08: the rest of the line is typed on a challenged page")
+def test_a_challenge_the_beat_sees_inside_a_line_stops_its_typing_at_the_next_key():
+    """G-08, the owner's rule: no keystroke during a challenge. It appears
+    1.2 s into a 40-character line; the beat inside the send's waits sees
+    it, and not one more key reaches the page: the line is not sent, its
+    Enter never pressed, and nothing typed is cleared on that page either."""
+    dy, page, clock, sink = _replying()
+    keys = _keys(page)
+    seen = {}
+    dy.add_page_state_listener(lambda state, detail, at: seen.setdefault(state, len(keys)))
+    clock.at[1200] = lambda: page.state.update(challenge=True)
+
+    report = dy._send_now("fan1", LINE)
+
+    assert [(o.outcome, o.reason, o.entered) for o in report.outcomes] == [("not_sent", "page_not_ready", False)]
+    assert len(keys) == seen["challenge"] and 0 < len(page.typed) < len(LINE)
+    assert page.delivered == []
+
+
+@pytest.mark.xfail(strict=True, reason="G-08: the rest of the line is typed into the conversation switched to")
+def test_a_conversation_switched_inside_a_line_stops_its_typing_at_the_next_key():
+    """The operator opens another fan mid-line: the rest would be typed into
+    that fan's composer and left there."""
+    dy, page, clock, sink = _replying()
+    keys = _keys(page)
+    detect, seen = dy._detect_page_state, {}
+
+    def noting():
+        state = detect()
+        if dy._open_sec_uid == "fan2":
+            seen.setdefault("typed", len(keys))
+        return state
+    dy._detect_page_state = noting
+    clock.at[1200] = lambda: setattr(page, "active_sec_uid", "fan2")
+
+    report = dy._send_now("fan1", LINE)
+
+    assert [(o.outcome, o.reason, o.entered) for o in report.outcomes] == [
+        ("not_sent", "wrong_conversation", False)]
+    assert len(keys) == seen["typed"] and page.delivered == []
