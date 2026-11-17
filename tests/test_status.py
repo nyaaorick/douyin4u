@@ -113,7 +113,6 @@ def _typing_client():
                         panel=panel(msg_rows(60, "在吗")))
     dy = Douyin(CDP_URL, clock=clock, sink=RecordingSink({"fan1": 60}))
     dy._page = page
-    dy._note_roster(page.roster)
     staleness = []
     wait = page.wait_for_timeout
 

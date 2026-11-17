@@ -447,6 +447,7 @@ class RecordingSink:
         self.positions = dict(positions or {})
         self.fail = fail
         self.calls = []
+        self.rosters = []
         self.delivered = []
 
     def position(self, sec_uid):
@@ -454,6 +455,7 @@ class RecordingSink:
 
     def on_roster(self, contacts):
         self.calls.append(("roster", [c["sec_uid"] for c in contacts]))
+        self.rosters.append(contacts)
         if self.fail == "roster":
             raise RuntimeError("the index cannot be written")
 

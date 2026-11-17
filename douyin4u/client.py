@@ -410,10 +410,6 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         self._commands = SendQueue()
         self._sent_listeners: List[SentListener] = []
 
-        # The one-to-one rows of the last roster read (page thread only): the
-        # panel read inside a send names its fan by them.
-        self._contacts = []
-
     @property
     def _page(self):
         """The Playwright page this client is attached to, or None.

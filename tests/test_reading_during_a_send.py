@@ -59,7 +59,6 @@ def _replying(**page_kw):
     sink = TimedSink(clock, {"fan1": 60})
     dy = Douyin(CDP_URL, sink=sink)
     dy._page = page
-    dy._note_roster(page.roster)  # the last scan's roster
     return dy, page, clock, sink
 
 
