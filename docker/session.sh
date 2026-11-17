@@ -35,10 +35,32 @@ start() {
   log "started $name (pid $!)"
 }
 
-# Stop in reverse order: the service (and the Chrome it owns) while the display still exists.
+# Stop in reverse order, each part gone before the next is told: the service (and the Chrome it owns) while the
+# display still exists. The service asks Chrome to close first (10 s, then a kill) and Chrome flushes its profile
+# through the X display, so an Xvfb stopped in the same instant leaves the profile as after a crash (the last
+# cookie writes lost, Chrome's restore bubble on the next start). Compose allows 30 s in all (stop_grace_period):
+# the service's own stop takes about 15 s at most, and the display parts leave at once.
+service_stop_s=20
+part_stop_s=2
+
+# Wait up to $2 seconds for process $1 to be gone, then kill it: one that will not stop must not hold the rest.
+await_exit() {
+  local pid=$1 limit=$(($2 * 10)) waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$limit" ]; then kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+}
+
 stop_all() {
-  local i
-  for ((i = ${#pids[@]} - 1; i >= 0; i--)); do kill -TERM "${pids[$i]}" 2>/dev/null || true; done
+  local i grace
+  for ((i = ${#pids[@]} - 1; i >= 0; i--)); do
+    kill -TERM "${pids[$i]}" 2>/dev/null || continue
+    grace=$part_stop_s
+    [ "$i" -eq $((${#pids[@]} - 1)) ] && grace=$service_stop_s  # the last one started is the service
+    await_exit "${pids[$i]}" "$grace"
+  done
   wait || true
 }
 trap 'log "stopping"; stop_all; exit 0' TERM INT

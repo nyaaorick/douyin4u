@@ -71,7 +71,6 @@ stop_all
     return log.read_text().split(), took
 
 
-@pytest.mark.xfail(strict=True, reason="G-10: stop_all sends SIGTERM to the service and to Xvfb in the same instant")
 def test_the_display_is_stopped_only_after_the_service_is_gone(tmp_path):
     lines, took = _stop(tmp_path, "slow.sh")
 
@@ -79,7 +78,6 @@ def test_the_display_is_stopped_only_after_the_service_is_gone(tmp_path):
     assert took < 5
 
 
-@pytest.mark.xfail(strict=True, reason="G-10: stop_all sends SIGTERM to the service and to Xvfb in the same instant")
 def test_a_service_that_will_not_stop_is_killed_after_its_time_and_the_display_goes_next(tmp_path):
     lines, took = _stop(tmp_path, "stuck.sh", service_stop_s=1)
 
