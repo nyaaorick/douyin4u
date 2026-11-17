@@ -52,7 +52,12 @@ def main(serve=None) -> int:
         return _refuse(f"the index in DOUYIN4U_DATA_DIR ({settings.data_dir}) {e}")
     except (OSError, sqlite3.Error) as e:
         return _refuse(f"the index in DOUYIN4U_DATA_DIR ({settings.data_dir}) cannot be opened: {e}")
-    (serve or app.serve)(service)
+    try:
+        (serve or app.serve)(service)
+    finally:
+        # Serving has ended and the lifespan has stopped the service: close the
+        # index's one connection so SQLite checkpoints its WAL on the way out.
+        service.store.close()
     return 0
 
 

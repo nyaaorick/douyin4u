@@ -63,18 +63,23 @@ def env(tmp_path, chrome):
 
 
 class Served:
-    """Stands in for uvicorn: keeps the service it was handed."""
+    """Stands in for uvicorn: keeps the service it was handed, and runs
+    *during* with it while "serving" (main() closes the index once serving
+    ends, so a test that drives the service does it here)."""
 
-    def __init__(self):
+    def __init__(self, during=None):
         self.service = None
+        self._during = during
 
     def __call__(self, service):
         self.service = service
+        if self._during is not None:
+            self._during(service)
 
 
-def _run(env, monkeypatch):
+def _run(env, monkeypatch, during=None):
     monkeypatch.setattr(entry.os, "environ", dict(env))
-    served = Served()
+    served = Served(during)
     code = entry.main(serve=served)
     return code, served
 
@@ -165,21 +170,25 @@ def test_first_start_is_the_first_ready_read_stored_once_and_never_moved(env, mo
     """G-01, owner 2026-11-16: the first-sight clock starts at the first time
     the page reads ready; until then nothing is new. A logout, a later login
     and a restart leave it where it is."""
-    code, first = _run(env, monkeypatch)
-    sink = first.service.sink
-    assert sink.first_start_ms() is None
-    sink.on_page_state("logged_out", None, 1_000)
-    assert sink.first_start_ms() is None
-    sink.on_page_state("ready", None, 2_000)
-    sink.on_page_state("logged_out", None, 3_000)
-    sink.on_page_state("ready", None, 4_000)
-    assert sink.first_start_ms() == 2_000
-    first.service.store.close()
+    seen = []
 
-    code, second = _run(env, monkeypatch)
-    second.service.sink.on_page_state("ready", None, 5_000)
-    assert second.service.sink.first_start_ms() == 2_000
-    second.service.store.close()
+    def first_run(service):
+        sink = service.sink
+        seen.append(sink.first_start_ms())
+        sink.on_page_state("logged_out", None, 1_000)
+        seen.append(sink.first_start_ms())
+        sink.on_page_state("ready", None, 2_000)
+        sink.on_page_state("logged_out", None, 3_000)
+        sink.on_page_state("ready", None, 4_000)
+        seen.append(sink.first_start_ms())
+
+    def second_run(service):
+        service.sink.on_page_state("ready", None, 5_000)
+        seen.append(service.sink.first_start_ms())
+
+    _run(env, monkeypatch, during=first_run)
+    _run(env, monkeypatch, during=second_run)
+    assert seen == [None, None, 2_000, 2_000]
 
 
 def test_an_index_from_before_the_page_was_recorded_is_refused(env, monkeypatch, capsys):
@@ -323,7 +332,6 @@ def test_sigterm_stops_chrome_and_exits_within_composes_grace(env, tmp_path):
             proc.wait(5)
 
 
-@pytest.mark.xfail(strict=True, reason="red: main() returns with the index's SQLite connection still open")
 def test_main_closes_the_index_once_serving_ends(env, monkeypatch):
     """When serving ends (uvicorn returns after SIGTERM and the lifespan's stop), the process closes the
     one connection the index holds, so SQLite checkpoints its WAL rather than leaving it to the next start's
