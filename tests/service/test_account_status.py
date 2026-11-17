@@ -68,6 +68,51 @@ def test_the_state_table(snapshot, lasted, flags, state, action):
     assert (derived.state, derived.next_action) == (state, action)
 
 
+# ------------------------------------- a repair that nobody is making any more (review 7, G-18)
+@pytest.mark.xfail(strict=True, reason="G-18: a thread that died or hung inside a repair reads starting for good")
+@pytest.mark.parametrize("snapshot, reason", [
+    (page("ready", running=False, repairing=True), "PAGE_THREAD_STOPPED"),
+    (page("ready", checked_ago=HEARTBEAT_STALE_MS + 1, repairing=True, lost=True), "PAGE_THREAD_HUNG"),
+], ids=["thread_died_inside_a_repair", "thread_hung_inside_a_repair"])
+def test_repairing_counts_only_while_the_page_thread_is_alive_and_checking(snapshot, reason):
+    """Only the page thread repairs: one that is gone or silent for 90 s is repairing nothing, and the state is
+    `failed` for a person, not `starting` until the service is restarted."""
+    derived = derive_state(snapshot, now_ms=NOW, page_since_ms=NOW)
+    assert (derived.state, derived.next_action, derived.reason_code) == ("failed", "check_runtime", reason)
+
+
+def test_a_repair_under_way_by_a_live_checking_thread_is_still_starting():
+    derived = derive_state(page("ready", lost=True, repairing=True, checked_ago=HEARTBEAT_STALE_MS - 1),
+                           now_ms=NOW, page_since_ms=NOW)
+    assert (derived.state, derived.next_action) == ("starting", "wait")
+
+
+@pytest.mark.xfail(strict=True, reason="G-18: a thread that never made its first check is never counted as hung")
+@pytest.mark.parametrize("silent_ms, state, action", [
+    (HEARTBEAT_STALE_MS - 1_000, "starting", "wait"),
+    (HEARTBEAT_STALE_MS + 1_000, "failed", "check_runtime"),
+], ids=["89s", "91s"])
+def test_a_thread_that_never_checked_is_hung_90_s_after_the_service_started(silent_ms, state, action):
+    """A first evaluate() that never returns leaves ``checked_at_ms`` null for good."""
+    snapshot = PageStatus(state="starting", thread_running=True, checked_at_ms=None)
+    derived = derive_state(snapshot, now_ms=NOW, page_since_ms=NOW - silent_ms, started_ms=NOW - silent_ms)
+    assert (derived.state, derived.next_action) == (state, action)
+
+
+@pytest.mark.xfail(strict=True, reason="G-18: a thread that never made its first check is never counted as hung")
+def test_the_monitor_counts_a_silent_thread_from_the_start_of_the_service(tmp_path):
+    clock = [NOW]
+    store = Store(str(tmp_path / "i.sqlite3"))
+    monitor = PageMonitor(store, clock=lambda: clock[0])
+    snapshot = PageStatus(state="starting", thread_running=True, checked_at_ms=None)
+
+    assert monitor.evaluate(snapshot)[0].state == "starting"
+    clock[0] += HEARTBEAT_STALE_MS + 1_000
+
+    derived = monitor.evaluate(snapshot)[0]
+    assert (derived.state, derived.reason_code) == ("failed", "PAGE_THREAD_HUNG")
+
+
 def test_receive_and_send_are_ready_only_in_ready():
     for state in ("starting", "logged_out", "restricted", "disconnected", "failed", "stopped"):
         block = readiness(state, display_set=True, send_cap_set=True, executor_running=True,
