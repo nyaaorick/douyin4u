@@ -332,6 +332,50 @@ def test_a_client_that_could_not_start_says_why_in_the_page_detail():
     assert status.thread_running is False and "/x" in status.detail
 
 
+class _Stopped(FakeDouyin):
+    """A client whose page thread is not running: ``why`` is its last_error,
+    and its last reading still says what the tab showed before."""
+
+    why = ""
+
+    def start(self):
+        self.start_answer, self.last_error = False, self.why
+        return False
+
+    def status(self):
+        return Status(state="ready", detail="what the tab showed before", checked_at_ms=now_ms(),
+                      thread_running=False)
+
+
+def _account_status_over(settings, client) -> dict:
+    service = Service(settings, DouyinChannel(CDP, client=client))
+    try:
+        service.start()
+        return service.account_status()
+    finally:
+        service.stop()
+        service.store.close()
+
+
+@pytest.mark.xfail(strict=True, reason="the account status replaces a refused launch's reason with "
+                                       "'the page thread is not checking the page'")
+def test_a_refused_chrome_launch_says_why_in_the_account_status(settings):
+    class Refused(_Stopped):
+        why = "could not start Chrome: '/x' is not an executable file"
+
+    status = _account_status_over(settings, Refused)
+
+    assert status["state"] == "failed" and status["next_action"]["code"] == "check_runtime"
+    assert status["page"]["detail"] == "could not start Chrome: '/x' is not an executable file"
+
+
+def test_a_page_thread_stopped_with_no_reason_is_never_reported_as_its_last_reading(settings):
+    status = _account_status_over(settings, _Stopped)
+
+    assert status["state"] == "failed"
+    assert "not checking" in status["page"]["detail"] and "before" not in status["page"]["detail"]
+
+
 def test_stop_withdraws_what_has_not_started_and_stops_the_client_within_a_bound(started):
     channel, client, ingest = started
     waiting = channel.submit_text(FAN, ["你好"])
