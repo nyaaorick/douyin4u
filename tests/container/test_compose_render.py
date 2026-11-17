@@ -89,6 +89,11 @@ def environment(service):
     return service.get("environment", {})
 
 
+def named_volumes(service):
+    """``{mount point: volume name}`` of the service's named volumes."""
+    return {v["target"]: v["source"] for v in service.get("volumes", []) if v["type"] == "volume"}
+
+
 # ------------------------------------------------------------------------------------------------- compose.yaml
 def test_base_publishes_the_mcp_port_and_novnc_on_host_loopback_only(render):
     service = render(BASE)["services"][SERVICE]
@@ -170,12 +175,36 @@ def test_fake_override_opens_a_full_day_window_and_small_send_caps(render):
     assert 0 < int(env["DOUYIN4U_MAX_SENDS_PER_HOUR"]) <= int(env["DOUYIN4U_MAX_SENDS_PER_DAY"]) <= 100
 
 
+def test_fake_override_runs_the_service_on_volumes_of_its_own(render):
+    """A fake-page run on the real service's volumes leaves its first start, its fake fans and its ledger in the index
+    the real service later opens (G-01), and a Chrome profile that has seen the fake page."""
+    real = named_volumes(render(BASE)["services"][SERVICE])
+    fake_config = render(BASE, FAKE)
+    fake = named_volumes(fake_config["services"][SERVICE])
+    assert set(real) == set(fake) == {"/profile", "/data"}
+    assert not set(real.values()) & set(fake.values())
+    assert all(name in fake_config["volumes"] for name in fake.values())
+
+
 def test_fake_service_waits_for_its_sidecar(render):
     config = render(BASE, FAKE)
     depends = config["services"][SERVICE]["depends_on"]
     ((name, condition),) = depends.items()
     assert condition["condition"] == "service_healthy"
     assert environment(config["services"][SERVICE])["DOUYIN4U_CHAT_URL"].startswith(f"http://{name}:")
+
+
+# ------------------------------------------------------------------------------------------------ every file
+@pytest.mark.parametrize("files", [(BASE,), (BASE, FAKE), (BASE, TUNNEL), (BASE, FAKE, TUNNEL)],
+                         ids=["base", "fake", "tunnel", "fake_and_tunnel"])
+def test_every_service_rotates_its_logs(render, files):
+    """Docker's default json-file driver keeps a container's whole output: the service logs for months."""
+    config = tunnel(render, *files)
+    for name, service in config["services"].items():
+        options = (service.get("logging") or {}).get("options") or {}
+        assert (service.get("logging") or {}).get("driver", "json-file") == "json-file", name
+        assert re.fullmatch(r"\d+[kmg]", options.get("max-size", "")), name
+        assert int(options.get("max-file", 0)) >= 2, name
 
 
 # ------------------------------------------------------------------------------------------ compose.tunnel.yaml

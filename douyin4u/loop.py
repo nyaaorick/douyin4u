@@ -129,6 +129,12 @@ _OPEN_POLL_MS = 100
 _OPEN_BUDGET_MS = 3000
 
 
+def _without_query(url: str) -> str:
+    """A URL as the page history, the log and the status may carry it: no query string and no fragment, which can
+    hold a ticket or a token (a login redirect's ``?ticket=...&next=...``)."""
+    return (url or "").split("?", 1)[0].split("#", 1)[0]
+
+
 class PageLoop:
     """The page thread's loop, mixed into ``Douyin``. See the module docstring."""
 
@@ -264,8 +270,10 @@ class PageLoop:
             self._check_selectors()
         if state == PAGE_READY:
             self._close_dialog_left_open()
-            self._run_sends()
-            if self._receiving:
+            # A send's guard can find a challenge or a logout: nothing more is
+            # touched in this tick (a scan clicks conversations and 转文字).
+            sends_went_through = self._run_sends()
+            if self._receiving and sends_went_through:
                 self._scan_inbound()
 
     def _close_dialog_left_open(self) -> None:
@@ -317,15 +325,17 @@ class PageLoop:
         and the job is queued again"). Every other command that is taken is
         finished whatever happens to it -- a caller blocked in ``send_text``
         must never be left waiting on one that raised.
+
+        False when it stopped because the page is not ready, True otherwise.
         """
         while not self._commands.empty():
             if self._guard():
-                return
+                return False
             self._close_dialog_left_open()
             try:
                 command = self._commands.get_nowait()
             except queue.Empty:
-                return
+                return True
             if not command._claim():
                 continue  # withdrawn by a caller that stopped waiting
             result = SendResult(STATUS_FAILED, 0, command.total)
@@ -350,7 +360,8 @@ class PageLoop:
             if blocked:
                 logger.info(f"[Douyin4u] send to {command.receiver} stays queued: the page is not ready "
                             "and nothing of it was sent")
-                return
+                return False
+        return True
 
     def _send_now(self, sec_uid: str, text: str, before_enter=None) -> SendReport:
         """Type one reply into *sec_uid*'s conversation; see outbound.send_reply."""
@@ -536,7 +547,7 @@ class PageLoop:
                 else f"next attempt in {int(_RETURN_RETRY_SECONDS)}s at the earliest")
         self._note_repair(
             f"the tab is not on the chat page after {number} return{'s' if number > 1 else ''} "
-            f"(now {landed or 'unreadable'}{why}); {then}"
+            f"(now {_without_query(landed) or 'unreadable'}{why}); {then}"
         )
 
     def _next_tick_ms(self) -> int:
@@ -582,7 +593,7 @@ class PageLoop:
         if state.get("logged_out"):
             return PAGE_LOGGED_OUT
         if not _on_chat_page(url, self.chat_url):
-            self._page_detail = url.split("?", 1)[0]
+            self._page_detail = _without_query(url)
             return PAGE_WRONG_PAGE
         if state.get("chat_ready"):
             return self._ready_or_not(state)

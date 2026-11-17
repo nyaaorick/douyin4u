@@ -11,3 +11,10 @@ dist/
 # a browser profile kept in the checkout is a real, logged-in Douyin session.
 # Never committed -- this is account credentials, not project data.
 /browser-profile/
+
+# Keys. compose.yaml's header suggests a .env beside it, and its secrets are files (the MCP bearer token, noVNC's
+# password, the tunnel token): none of them is ever committed (CLAUDE.md of the spec repo, DONT 2).
+.env
+*.token
+mcp_token*
+vnc_password*

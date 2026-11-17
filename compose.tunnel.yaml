@@ -13,7 +13,10 @@
 #   token. Without the policy the bearer token is the only gate on the open internet; with it, a second one. Check
 #   that the agent's MCP client can send those two headers before relying on the tunnel.
 # - The public host name's route (set on the Cloudflare side) points at http://douyin4u:8080, and at nothing else:
-#   not noVNC, not Chrome.
+#   not noVNC, not Chrome. Nothing here enforces it: cloudflared shares the Compose network with the service, and
+#   noVNC listens on every interface of its container (compose.yaml's header says why), so one more route, to
+#   http://douyin4u:6080, would put the logged-in browser on the internet behind the 8-character noVNC password. The
+#   Cloudflare dashboard is the only place that route can be added: keep it to one route.
 # - Rate limiting at Cloudflare's edge is recommended beside the policy.
 # Cloudflare terminates TLS and sees all the traffic, the bearer token included (accepted, as for wechat-heron).
 # douyin4u never treats an edge header as authentication: the bearer token is still required on every route but
@@ -36,6 +39,14 @@
 # The tunnel token reaches cloudflared only as a Compose secret built from DOUYIN4U_TUNNEL_TOKEN in the operator's
 # environment (file /run/secrets/douyin4u_tunnel_token, read through TUNNEL_TOKEN_FILE). It is never written into this
 # file, the rendered configuration, an image, or the MCP service's environment, and the service never reads it.
+
+# Docker's default json-file driver keeps all of a container's output for as long as the container exists, and this
+# service logs for months: rotate it (30 MB at most per container).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
 
 services:
   douyin4u:
@@ -62,6 +73,7 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    logging: *logging
     depends_on:
       douyin4u:
         condition: service_healthy

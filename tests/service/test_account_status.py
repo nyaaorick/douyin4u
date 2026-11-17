@@ -51,12 +51,12 @@ TABLE = [
     ("stale_selectors_ready", page("ready", selector_health=STALE), 0, {}, "failed", "upgrade_adapter"),
     ("stale_selectors_logged_out", page("logged_out", selector_health=STALE), 0, {}, "failed", "upgrade_adapter"),
     ("thread_stopped", page("ready", running=False), 0, {}, "failed", "check_runtime"),
-    ("thread_stopped_repairing", page("ready", running=False, repairing=True), 0, {}, "starting", "wait"),
+    ("thread_stopped_repairing", page("ready", running=False, repairing=True), 0, {}, "failed", "check_runtime"),
     ("tab_lost", page("ready", lost=True), 0, {}, "failed", "check_runtime"),
     ("tab_lost_repairing", page("ready", lost=True, repairing=True), 0, {}, "starting", "wait"),
     ("thread_hung", page("ready", checked_ago=HEARTBEAT_STALE_MS + 1), 0, {}, "failed", "check_runtime"),
     ("thread_hung_repairing", page("ready", checked_ago=HEARTBEAT_STALE_MS + 1, repairing=True), 0, {},
-     "starting", "wait"),
+     "failed", "check_runtime"),
     ("shutting_down", page("ready"), 0, {"shutting_down": True}, "stopped", "none"),
     ("index_not_writable", page("ready"), 0, {"index_writable": False}, "failed", "check_runtime"),
 ]
@@ -75,6 +75,48 @@ def test_wrong_page_is_failed_once_the_page_side_returns_it_no_more():
     spent = derive_state(PageStatus(state="wrong_page", thread_running=True, checked_at_ms=NOW - 1_000,
                                     returns_spent=True), now_ms=NOW, page_since_ms=NOW)
     assert (spent.state, spent.next_action) == ("failed", "check_runtime")
+
+
+# ------------------------------------- a repair that nobody is making any more (review 7, G-18)
+@pytest.mark.parametrize("snapshot, reason", [
+    (page("ready", running=False, repairing=True), "PAGE_THREAD_STOPPED"),
+    (page("ready", checked_ago=HEARTBEAT_STALE_MS + 1, repairing=True, lost=True), "PAGE_THREAD_HUNG"),
+], ids=["thread_died_inside_a_repair", "thread_hung_inside_a_repair"])
+def test_repairing_counts_only_while_the_page_thread_is_alive_and_checking(snapshot, reason):
+    """Only the page thread repairs: one that is gone or silent for 90 s is repairing nothing, and the state is
+    `failed` for a person, not `starting` until the service is restarted."""
+    derived = derive_state(snapshot, now_ms=NOW, page_since_ms=NOW)
+    assert (derived.state, derived.next_action, derived.reason_code) == ("failed", "check_runtime", reason)
+
+
+def test_a_repair_under_way_by_a_live_checking_thread_is_still_starting():
+    derived = derive_state(page("ready", lost=True, repairing=True, checked_ago=HEARTBEAT_STALE_MS - 1),
+                           now_ms=NOW, page_since_ms=NOW)
+    assert (derived.state, derived.next_action) == ("starting", "wait")
+
+
+@pytest.mark.parametrize("silent_ms, state, action", [
+    (HEARTBEAT_STALE_MS - 1_000, "starting", "wait"),
+    (HEARTBEAT_STALE_MS + 1_000, "failed", "check_runtime"),
+], ids=["89s", "91s"])
+def test_a_thread_that_never_checked_is_hung_90_s_after_the_service_started(silent_ms, state, action):
+    """A first evaluate() that never returns leaves ``checked_at_ms`` null for good."""
+    snapshot = PageStatus(state="starting", thread_running=True, checked_at_ms=None)
+    derived = derive_state(snapshot, now_ms=NOW, page_since_ms=NOW - silent_ms, started_ms=NOW - silent_ms)
+    assert (derived.state, derived.next_action) == (state, action)
+
+
+def test_the_monitor_counts_a_silent_thread_from_the_start_of_the_service(tmp_path):
+    clock = [NOW]
+    store = Store(str(tmp_path / "i.sqlite3"))
+    monitor = PageMonitor(store, clock=lambda: clock[0])
+    snapshot = PageStatus(state="starting", thread_running=True, checked_at_ms=None)
+
+    assert monitor.evaluate(snapshot)[0].state == "starting"
+    clock[0] += HEARTBEAT_STALE_MS + 1_000
+
+    derived = monitor.evaluate(snapshot)[0]
+    assert (derived.state, derived.reason_code) == ("failed", "PAGE_THREAD_HUNG")
 
 
 def test_receive_and_send_are_ready_only_in_ready():

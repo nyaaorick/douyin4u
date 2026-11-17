@@ -92,6 +92,37 @@ def test_a_row_without_readable_ids_stops_the_read_too():
     assert read.complete is False
 
 
+def _failed_bubble():
+    """The account's own bubble Douyin marked 发送失败: it never gets ids."""
+    return dict(_row(0, is_me=True), server_id="", seq="", created_at_ms=None, marker="failed")
+
+
+def test_an_own_bubble_marked_failed_is_skipped_and_counted_not_waited_for():
+    """It will never have ids, so stopping at it would hold back every message after it for as long as it stays on
+    the panel (review 7, G-09)."""
+    rows = _bubble(59) + [_failed_bubble()] + _bubble(61) + _bubble(62)
+
+    read = read_panel_messages(rows, SHORT)
+
+    assert [m.seq for m in read.messages] == [59, 61, 62]
+    assert read.complete is True
+    assert read.failed_own == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"marker": "sending"},                   # still uploading: its ids are on the way
+    {"marker": ""},                          # no marker: a page shape this code no longer reads
+    {"is_me": False},                        # a failed marker on the fan's own row means nothing
+], ids=["sending", "no_marker", "a_fans_row"])
+def test_every_other_row_without_ids_still_stops_the_read(change):
+    rows = _bubble(59) + [dict(_failed_bubble(), **change)] + _bubble(61)
+
+    read = read_panel_messages(rows, SHORT)
+
+    assert [m.seq for m in read.messages] == [59]
+    assert read.complete is False
+
+
 def test_an_empty_list_is_complete_and_empty():
     read = read_panel_messages([], SHORT)
     assert read.messages == [] and read.complete is True and read.foreign is False

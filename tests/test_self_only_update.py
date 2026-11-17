@@ -12,6 +12,8 @@ call that leaves the position where it is; the sink updates the stored message
 in place by its id (``ingest.Sink``).
 """
 
+import pytest
+
 from douyin4u import Douyin
 from fakes import CDP_URL, FakePage, RecordingSink, msg_rows, panel, row
 
@@ -88,8 +90,10 @@ def test_a_message_handed_out_already_flagged_is_not_offered_again():
 
 
 def test_a_message_the_sink_never_got_is_not_offered_however_it_reads():
-    """History a fan's first sight skipped, or what lies below the position
-    from before this process: the sink holds no such message to update."""
+    """History a fan's first sight skipped, or from before the host's first
+    start (this client has none): the sink holds no such message to update.
+    One made since the first start and handed out by an earlier run is offered:
+    see the restart tests below."""
     sink = RecordingMessagesSink({"fan1": 61})
     dy = _client(sink, msg_rows(60), _own(61))
     _flag(dy._page, 61)
@@ -141,3 +145,81 @@ def test_a_flip_in_a_conversation_that_is_not_open_is_read_from_the_roster_with_
 
     assert sink.messages == [[("fan2-70", False)], [("fan2-70", True)]]
     assert sink.calls[-1] == ("messages", "fan2", ["fan2-70"], 70)
+
+
+# ------------------------------------------- after a restart (review 7, G-15)
+FIRST_START = 1_789_000_000_000
+
+
+def _restarted(sink, *messages, **page):
+    """A client of a run that did not hand out the messages below: the host's first start is behind them."""
+    dy = Douyin(CDP_URL, sink=sink, first_start_ms=FIRST_START)
+    dy._page = FakePage(panel=panel(*messages), **page)
+    return dy
+
+
+def _after_the_first_start(seq):
+    return msg_rows(seq, "好的", is_me=True, created_at_ms=FIRST_START + seq * 1000)
+
+
+def test_a_flip_seen_after_a_restart_is_offered_once_in_a_call_that_leaves_the_position():
+    """The reply was indexed unflagged, the service restarted, and Douyin's flag shows on the next read: the message
+    is at the position, and the store would take the update -- it is the only delivery signal there is."""
+    sink = RecordingMessagesSink({"fan1": 61})
+    dy = _restarted(sink, msg_rows(60, created_at_ms=FIRST_START + 60_000), _after_the_first_start(61))
+    _flag(dy._page, 61)
+
+    _drain(dy)
+    _drain(dy)
+    _drain(dy)
+
+    assert sink.messages == [[("sid61", True)]]
+    assert sink.calls == [("messages", "fan1", ["sid61"], 61)]
+
+
+def test_a_flip_seen_after_a_restart_on_the_roster_of_a_conversation_that_is_not_open_is_offered_too():
+    sink = RecordingMessagesSink({"fan2": 70})
+    dy = Douyin(CDP_URL, sink=sink, first_start_ms=FIRST_START)
+    dy._open_conversation = lambda index, sec_uid: (_ for _ in ()).throw(AssertionError("no click"))
+    sent = row("fan2", index=1, last_seq=70, last_is_me=True, last_text="好的", last_at_ms=FIRST_START + 70_000)
+    sent["last"]["self_only"] = True
+    dy._page = FakePage(roster=[row("fan1", index=0, is_active=True), sent])
+
+    dy._read_from_roster(dy._page.roster, skip_sec_uid="fan1")
+    dy._read_from_roster(dy._page.roster, skip_sec_uid="fan1")
+
+    assert sink.messages == [[("fan2-70", True)]]
+
+
+def test_a_flagged_message_from_before_the_first_start_is_history_the_index_never_held():
+    """Offering it would store history (and the first-sight rule says history is never handed out)."""
+    sink = RecordingMessagesSink({"fan1": 61})
+    dy = _restarted(sink, msg_rows(60, created_at_ms=FIRST_START - 2000),
+                    msg_rows(61, "好的", is_me=True, created_at_ms=FIRST_START - 1000))
+    _flag(dy._page, 61)
+
+    _drain(dy)
+
+    assert sink.messages == []
+
+
+def test_a_message_handed_out_already_flagged_is_not_offered_again_after_the_first_start_too():
+    sink = RecordingMessagesSink({"fan1": 60})
+    dy = _restarted(sink, msg_rows(60, created_at_ms=FIRST_START + 60_000), _after_the_first_start(61))
+    _flag(dy._page, 61)
+
+    _drain(dy)
+    _drain(dy)
+
+    assert sink.messages == [[("sid61", True)]]
+
+
+def test_a_fans_flag_is_never_offered_after_a_restart_either():
+    sink = RecordingMessagesSink({"fan1": 61})
+    dy = _restarted(sink, msg_rows(60, created_at_ms=FIRST_START + 60_000),
+                    msg_rows(61, "在吗", created_at_ms=FIRST_START + 61_000))
+    _flag(dy._page, 61)
+
+    _drain(dy)
+
+    assert sink.messages == []

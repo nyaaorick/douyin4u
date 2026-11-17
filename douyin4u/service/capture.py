@@ -12,7 +12,7 @@ be reached is ``RUNTIME_UNAVAILABLE`` (``component: "display"``).
 
 A capture is kept as a file for the capture download route: ``ephemeral``
 for 15 minutes, ``retained`` for 7 days (wechat-heron's defaults); expired
-ones are pruned on the next capture.
+ones are pruned when the service starts and on the next capture.
 """
 
 import asyncio
@@ -94,16 +94,21 @@ class Captures:
     # ------------------------------------------------------------ the files
     def _store(self, capture_id: str, image: Image, expires_ms: int) -> None:
         os.makedirs(self._dir, exist_ok=True)
-        self._prune()
+        self.prune()
         with open(os.path.join(self._dir, f"{capture_id}.png"), "wb") as f:
             f.write(image.data)
         with open(os.path.join(self._dir, f"{capture_id}.json"), "w", encoding="utf-8") as f:
             json.dump({"expires_ms": expires_ms, "sha256": image.sha256, "width": image.width,
                        "height": image.height}, f)
 
-    def _prune(self) -> None:
+    def prune(self) -> None:
+        """Delete the captures that have expired; a directory not made yet holds none."""
         now = self._clock()
-        for name in os.listdir(self._dir):
+        try:
+            names = os.listdir(self._dir)
+        except OSError:
+            return
+        for name in names:
             if not name.endswith(".json"):
                 continue
             path = os.path.join(self._dir, name)

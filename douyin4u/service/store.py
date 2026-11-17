@@ -152,6 +152,13 @@ _JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation")
 # an old message with the same words is not this send's line. Earlier: a line
 # that never went out is not the creator's reply typed hours later.
 _LEDGER_SKEW_MS = 5_000
+# An image's own message is stamped by Douyin, which may be when the upload
+# completes: long after the click that put the line on the ledger, and the
+# service stops waiting for it at 2.7 s. So an image's line claims the message
+# stamped from ``_LEDGER_SKEW_MS`` before the click to this long after it.
+# The cost: the creator's own image to the same fan within these 120 s, while
+# the service's upload fails, reads ``api``.
+_LEDGER_IMAGE_LATE_MS = 120_000
 
 # A message as it is returned: its row plus the fan's name at read time.
 _MESSAGE_SELECT = (
@@ -373,8 +380,9 @@ class Store:
         ``api``: the ledger holds the line the service put on the page -- by
         server id when the send saw it, else the oldest unmatched line of the
         conversation with the same normalized text written within
-        ``_LEDGER_SKEW_MS`` of the message's time; a text that reduces to
-        nothing (emoji only) matches nothing. ``other_device``: no line
+        ``_LEDGER_SKEW_MS`` of the message's time (an image: up to
+        ``_LEDGER_IMAGE_LATE_MS`` before it); a text that reduces to nothing
+        (emoji only) matches nothing. ``other_device``: no line
         matches and the message was made while this process was recording
         every line it sent. ``unknown``: the service cannot tell (no time, or
         from before this process began).
@@ -387,9 +395,10 @@ class Store:
         when = msg.created_at_ms if msg.created_at_ms is not None else at
         text = "[image]" if msg.type == "image" else alnum_only(msg.text or "")
         if line is None and text:
+            late = _LEDGER_IMAGE_LATE_MS if msg.type == "image" else _LEDGER_SKEW_MS
             line = db.execute("SELECT id, job_id FROM sent_lines WHERE conversation_id = ? AND norm_text = ? "
                               "AND matched_message_id IS NULL AND at_ms BETWEEN ? AND ? ORDER BY id LIMIT 1",
-                              (conversation_id, text, when - _LEDGER_SKEW_MS, when + _LEDGER_SKEW_MS)).fetchone()
+                              (conversation_id, text, when - late, when + _LEDGER_SKEW_MS)).fetchone()
         if line is not None:
             db.execute("UPDATE sent_lines SET matched_message_id = ?, server_id = COALESCE(server_id, ?) "
                        "WHERE id = ?", (message_id, msg.server_id, line["id"]))
@@ -593,6 +602,16 @@ class Store:
             db.execute("INSERT INTO media (media_id, origin, path, filename, mime_type, size_bytes, sha256, "
                        "created_ms, expires_at_ms) VALUES (?, 'upload', ?, ?, ?, ?, ?, ?, ?)",
                        (media_id, path, filename, mime_type, size_bytes, sha256, self._clock(), expires_at_ms))
+
+    def reclaimable_upload_paths(self, now_ms: int) -> List[str]:
+        """Files of uploads that are past their expiry and wanted by nothing: no upload of the same picture (they
+        share one file, named by its hash) still in its time, and no queued or running job naming one. The rows stay,
+        so an expired upload is still ``MEDIA_EXPIRED`` and not an unknown id."""
+        wanted = ("SELECT media_id FROM jobs WHERE media_id IS NOT NULL AND state IN ('queued', 'running')")
+        return [r["path"] for r in self._rows(
+            "SELECT DISTINCT path FROM media WHERE origin = 'upload' AND expires_at_ms <= ? AND path NOT IN "
+            "(SELECT path FROM media WHERE origin = 'upload' AND "
+            f"(expires_at_ms > ? OR media_id IN ({wanted})))", (now_ms, now_ms))]
 
     def media(self, media_id: str) -> Optional[dict]:
         rows = self._rows("SELECT * FROM media WHERE media_id = ?", (media_id,))

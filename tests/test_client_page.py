@@ -241,6 +241,23 @@ def test_a_return_that_is_redirected_elsewhere_counts_as_failed(client):
     assert client._should_return_to_chat(now + 60) is False
 
 
+def test_a_return_that_lands_on_a_login_redirect_leaves_its_query_string_out_of_the_history(client):
+    """``page_events``, the log, ``douyin_get_diagnostics`` and ``page.detail`` (which the agent's model reads) must not
+    carry a ticket or a token in a redirect's query, as ``wrong_page``'s detail does not."""
+    landed = "https://www.douyin.com/passport/web/login?ticket=SECRET123&next=/chat#access_token=SECRET456"
+    client._page = FakePage(state=_state(), url=PROFILE_URL, goto_lands_on=landed)
+    heard = []
+    client.add_page_state_listener(lambda state, detail, at: heard.append(detail))
+    client._note_page_state("wrong_page")
+    now = client._wrong_page_since + _WRONG_PAGE_GRACE_SECONDS
+
+    client._return_to_chat_page(now)
+
+    assert any("https://www.douyin.com/passport/web/login" in (detail or "") for detail in heard)
+    assert not any("SECRET" in (detail or "") for detail in heard)
+    assert "SECRET" not in client._page_detail
+
+
 def test_leaving_the_chat_page_keeps_every_fans_mark(client):
     """A mark is a server-assigned sequence that a re-render does not change."""
     client._marks.advance("fan1", tracked(5))
@@ -273,7 +290,7 @@ def test_a_tick_leaves_a_tab_alone_during_its_grace_period(client):
 
 def test_a_ready_tick_runs_queued_sends_before_it_scans(client):
     order = []
-    client._run_sends = lambda: order.append("send")
+    client._run_sends = lambda: order.append("send") or True  # True: the page is still ready
     client._scan_inbound = lambda: order.append("scan")
 
     client._tick()
@@ -517,7 +534,7 @@ class FakeDriver:
         self._connect_error = connect_error
         self.stopped = 0
 
-    def connect_over_cdp(self, url):
+    def connect_over_cdp(self, url, **options):
         if self._connect_error is not None:
             raise self._connect_error
         return self._browser

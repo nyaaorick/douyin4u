@@ -365,6 +365,32 @@ def test_a_send_media_job_walks_the_dialog_to_locally_confirmed(agent):
     assert (own["direction"], own["origin"]) == ("outbound", "api")
 
 
+def test_an_image_file_reaches_chrome_by_its_path_not_through_scripted_events(agent):
+    """With ``is_local`` the driver hands Chrome the file's path (``DOM.setFileInputFiles``), and the page's
+    ``change`` event is the browser's own. Without it the driver reads the file, builds a ``File`` in the page and
+    dispatches ``input`` and ``change`` itself: ``isTrusted: false``, which the page can report (review 7, G-11)."""
+    agent, page = agent
+    agent.ready_with(FAN)
+    page.evaluate("""() => {
+        const input = document.querySelector('input[type="file"]');
+        window.__uploads = [];
+        input.addEventListener('change', (e) => window.__uploads.push({
+            trusted: e.isTrusted, name: input.files[0] && input.files[0].name, size: input.files[0] && input.files[0].size}),
+            true);
+        return true;
+    }""")
+    upload = agent.upload(png(), "e2e.png")
+
+    sent = agent.send("douyin_send_media", conversation_id=FAN, request_id=f"e2e-trust-{uuid.uuid4().hex[:8]}",
+                      media_id=upload["media_id"], wait_ms=60000)
+    job = agent.job_at_rest(sent["job"])
+
+    assert job["state"] == "locally_confirmed", job
+    (heard,) = page.evaluate("() => window.__uploads")
+    assert heard["trusted"] is True
+    assert heard["name"].endswith(".png") and heard["size"] == len(png())
+
+
 def test_a_service_whose_first_attach_fails_repairs_it_then_reports_failed_and_keeps_serving(tmp_path, monkeypatch):
     """No browser ever answers. The first attach fails at start, and the service takes the lost connection's
     bounded steps (6, waiting 1, 2, 4, 8, 16 s), `starting` meanwhile; spent, the account is `failed` with the

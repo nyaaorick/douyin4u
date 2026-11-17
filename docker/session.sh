@@ -35,10 +35,32 @@ start() {
   log "started $name (pid $!)"
 }
 
-# Stop in reverse order: the service (and the Chrome it owns) while the display still exists.
+# Stop in reverse order, each part gone before the next is told: the service (and the Chrome it owns) while the
+# display still exists. The service asks Chrome to close first (10 s, then a kill) and Chrome flushes its profile
+# through the X display, so an Xvfb stopped in the same instant leaves the profile as after a crash (the last
+# cookie writes lost, Chrome's restore bubble on the next start). Compose allows 30 s in all (stop_grace_period):
+# the service's own stop takes about 15 s at most, and the display parts leave at once.
+service_stop_s=20
+part_stop_s=2
+
+# Wait up to $2 seconds for process $1 to be gone, then kill it: one that will not stop must not hold the rest.
+await_exit() {
+  local pid=$1 limit=$(($2 * 10)) waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$limit" ]; then kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+}
+
 stop_all() {
-  local i
-  for ((i = ${#pids[@]} - 1; i >= 0; i--)); do kill -TERM "${pids[$i]}" 2>/dev/null || true; done
+  local i grace
+  for ((i = ${#pids[@]} - 1; i >= 0; i--)); do
+    kill -TERM "${pids[$i]}" 2>/dev/null || continue
+    grace=$part_stop_s
+    [ "$i" -eq $((${#pids[@]} - 1)) ] && grace=$service_stop_s  # the last one started is the service
+    await_exit "${pids[$i]}" "$grace"
+  done
   wait || true
 }
 trap 'log "stopping"; stop_all; exit 0' TERM INT
@@ -69,6 +91,11 @@ if [ "${DOUYIN4U_VNC:-on}" = "on" ]; then
     -passwdfile rm:/run/douyin4u/vnc-password
   # 0.0.0.0 inside the container's own network namespace: Docker forwards the published port to the container's
   # interface, not to its loopback. Compose publishes it on the host's 127.0.0.1 only (an SSH tunnel's end).
+  # What that leaves open (review 7, G-19): every other container on the Compose network reaches this port too
+  # (cloudflared under the tunnel override, the fake page's sidecar), because binding to the interface would not
+  # tell a published-port forward from a peer, and there is no firewall here to tell them apart (no NET_ADMIN).
+  # What stands between them and the browser is the VNC password (8 characters, entrypoint.sh). So a route set on
+  # the Cloudflare side must point at port 8080 and nothing else (compose.tunnel.yaml).
   start websockify websockify --web /usr/share/novnc "0.0.0.0:$novnc_port" "127.0.0.1:$vnc_port"
 else
   log "noVNC is off (DOUYIN4U_VNC=off): nobody can see or touch this display"
@@ -76,6 +103,14 @@ fi
 
 # The service alone gets the MCP bearer token, which the entrypoint left in a private file: read once, deleted at
 # once, exported inside this subshell only. The display stack above never saw it.
+# What that does not do (review 7, G-14): the environment a process was started with stays readable in
+# /proc/<pid>/environ whatever the process unsets later (proc(5)), by every process of the same uid, and Chrome, the
+# service's child, is one, as are x11vnc, websockify and an operator's `docker exec --user 1000 ps eww`. So the token
+# is kept from the display stack's own environment and from Chrome's (the service filters it out), not from a
+# process that is already running as uid 1000 and looks. Closing that means the service reading the token from the
+# private file itself (the contract's Configuration, DOUYIN4U_MCP_TOKEN_FILE, would then have a second reader). And
+# the mounted secret file keeps its host owner and mode: keep it 0600 and not owned by uid 1000, or the processes
+# above read /run/secrets/mcp_token directly.
 run_service() {
   local token_file=/run/douyin4u/mcp-token
   if [ -f "$token_file" ]; then

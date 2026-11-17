@@ -22,8 +22,9 @@ Clauses proven here (douyin-mcp.md, douyin_send_text; wechat-heron CON-SM-JOB):
   (executor_interrupted), and is reconciled by reading the conversation;
 - cancel withdraws only a job that has not started;
 - Message.origin: api (server id, else the ledger's oldest unmatched line with
-  equal normalized text written within 5 s of the message, either side; a
-  text that reduces to nothing never matches), other_device, unknown.
+  equal normalized text written within 5 s of the message, either side; an
+  image's line up to 120 s before it; a text that reduces to nothing never
+  matches), other_device, unknown.
 """
 
 import asyncio

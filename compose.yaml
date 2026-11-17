@@ -5,7 +5,8 @@
 # Build the image first; there is deliberately no `build:` section, so Compose cannot bypass docker/lock.env:
 #     docker/build.sh                       # linux/amd64 -> douyin4u:dev
 # Then, with two secrets in files outside the repository (the noVNC password, at least 8 characters, VNC uses the
-# first 8; and the MCP bearer token, one line of ASCII, which the agent sends as `Authorization: Bearer <token>`):
+# first 8; and the MCP bearer token, one line of ASCII of at least 32 characters, `openssl rand -hex 16` makes one, which
+# the agent sends as `Authorization: Bearer <token>`; the service refuses a shorter one):
 #     DOUYIN4U_VNC_PASSWORD_FILE=$HOME/.config/douyin4u/vnc_password \
 #     DOUYIN4U_MCP_TOKEN_FILE=$HOME/.config/douyin4u/mcp_token docker compose up -d
 #
@@ -16,6 +17,12 @@
 #             ssh -N -L 6080:127.0.0.1:6080 <server>
 #         then open http://127.0.0.1:6080/vnc.html and enter the password.
 # Chrome's debug port is never published: it listens on the container's own 127.0.0.1.
+#
+# noVNC is not private to the host's loopback inside the Compose network: it listens on 0.0.0.0 in the container,
+# because Docker forwards a published port to the container's interface and not to its loopback, so every other
+# container on this network (the fake page's sidecar, cloudflared under compose.tunnel.yaml) reaches port 6080 too.
+# It asks for the noVNC password (the first 8 characters of the file) and for nothing else. Keep that password
+# strong, and add no container to this network that you do not trust. A Cloudflare route must never point at 6080.
 #
 # The service refuses to start without a token and sends nothing until a send cap is set; it opens no conversation
 # until active hours are set. All three are fail-closed settings of yours, below.
@@ -44,6 +51,14 @@
 
 name: douyin4u
 
+# Docker's default json-file driver keeps all of a container's output for as long as the container exists, and this
+# service logs for months: rotate it (30 MB at most per container).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   douyin4u:
     image: ${DOUYIN4U_IMAGE:-douyin4u:dev}
@@ -51,6 +66,7 @@ services:
     # tini is PID 1 inside the image; Compose must not add a second init.
     init: false
     restart: unless-stopped
+    logging: *logging
     ports:
       - "127.0.0.1:${DOUYIN4U_PUBLISH_PORT:-8081}:8080"
       - "127.0.0.1:${DOUYIN4U_NOVNC_PORT:-6080}:6080"

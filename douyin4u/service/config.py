@@ -23,6 +23,9 @@ from urllib.parse import urlparse
 from douyin4u.browser import CHAT_URL, flags_problem, profile_lock_problem, resolve_browser_path, valid_chat_url
 from douyin4u.humanize import parse_daily_window
 
+# Behind the tunnel without its Access policy the bearer token is the only gate on the internet: a short one is no
+# gate. 32 characters is what `openssl rand -hex 16` makes.
+MIN_TOKEN_CHARS = 32
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
 DEFAULT_ALLOWED_ORIGINS = ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*")
 # Douyin's real chat page lives on this host; a chat URL on any other is fake-page mode.
@@ -164,6 +167,9 @@ def load_settings(env: Mapping[str, str] = None) -> Settings:
     if not token.isascii():
         # An HTTP header carries it as latin-1 bytes: a non-ASCII token could never match.
         raise ConfigError("DOUYIN4U_MCP_TOKEN must be ASCII: no request could ever carry it")
+    if len(token) < MIN_TOKEN_CHARS:
+        raise ConfigError(f"DOUYIN4U_MCP_TOKEN must be at least {MIN_TOKEN_CHARS} characters, got {len(token)}: "
+                          "it is the only gate when the service is reached over the internet")
     data_dir = (env.get("DOUYIN4U_DATA_DIR") or "").strip()
     if not data_dir or not os.path.isabs(data_dir):
         raise ConfigError("DOUYIN4U_DATA_DIR must be set to an absolute path: it holds every fan's position")

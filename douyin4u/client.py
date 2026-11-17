@@ -1,13 +1,13 @@
 # encoding:utf-8
 
-"""The Douyin client -- ``wcferry.Wcf``'s counterpart, over a real browser.
+"""The Douyin client: a real browser's chat page, driven the way its operator would.
 
 There is no vendor SDK to wrap: Douyin's official private-message API requires
 an authenticated enterprise/blue-V account and a review process, which a
 personal-account digital avatar cannot get. This client instead drives the
 same chat page a human operator would use, over Playwright attached to a
 browser via Chrome DevTools Protocol (``connect_over_cdp``), and presents it
-through the interface ``wcferry`` made familiar:
+as a small client:
 
 * ``start()`` attaches (starting the debug browser first if nothing listens),
 * ``enable_receiving_msg()`` + ``get_msg()`` hand out each new message once,
@@ -23,9 +23,8 @@ through the interface ``wcferry`` made familiar:
 
 It starts the browser itself but never logs in: opening a browser is
 mechanical and has one right answer, while authenticating a real account stays
-an operator action performed once, out of band, the same way ``wcferry``
-never logs WeChat in. A browser that comes up on the login screen is reported
-as ``logged_out`` and waits for a human.
+an operator action performed once, out of band. A browser that comes up on
+the login screen is reported as ``logged_out`` and waits for a human.
 
 **The page is the main site's chat, ``www.douyin.com/chat?isPopup=1``** -- the
 message window the right-hand sidebar of ``www.douyin.com/user/self`` opens.
@@ -55,7 +54,7 @@ probe that established them):
 so this client runs one dedicated thread for its whole life and that thread is
 the *only* one that ever touches ``self._page``. Everything public is safe
 from any other thread: ``submit_text`` queues a send for the page thread, and
-``send_text`` waits for its result, the way ``Wcf.send_text`` waits for spy.dll's.
+``send_text`` waits for its result.
 
 **Pacing is not decoration.** On 2026-09-15 the test account was logged out
 by risk control, a bot-verification widget having appeared first. The
@@ -388,6 +387,10 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # Fans whose "message ids unreadable" warning was already logged, so
         # a page Douyin changed does not flood the log every tick.
         self._ids_unreadable_warned = set()
+        # sec_uid -> how many of the account's own failed bubbles (no ids,
+        # marked 发送失败) its open panel was last logged as showing (see
+        # inbound._note_failed_bubbles).
+        self._failed_bubbles = {}
         # sec_uid -> how many complete reads of its open panel have shown a gap
         # (messages before the oldest on screen that were never read) since it
         # last showed none (see inbound._gap_waited_out).
@@ -395,10 +398,11 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # sec_uid -> when its open panel was first seen scrolled away from its
         # newest message this episode (see _note_behind).
         self._behind_since = {}
-        # The account's own messages handed to the sink unflagged, by server id,
-        # oldest first: what a later self_only flip is offered again for (see
+        # The account's own messages handed to the sink or offered again for a
+        # flip, by server id, oldest first, with the self_only flag the sink
+        # last had: what a later flip is offered again for (see
         # inbound._offer_flips).
-        self._unflagged = {}
+        self._own_flags = {}
         # A voice note held for its transcript: serverId -> (sec_uid,
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}
@@ -516,14 +520,14 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
 
     def get_msg(self, block: bool = True) -> "DyMsg":
         """The next new message. Raises ``queue.Empty`` after a second of
-        nothing, exactly as ``Wcf.get_msg`` does, so the same pump reads both."""
+        nothing, so a pump can read it like any queue."""
         return self._msg_queue.get(block, timeout=1)
 
     def get_contacts(self) -> list:
         """The one-to-one conversations on screen at the last inbound scan.
 
         Only what the roster currently renders -- there is no address book
-        behind the page to ask (see the RPA notes). A host that wants a
+        behind the page to ask. A host that wants a
         catalog accumulates these; ``roster_version`` says when to look again.
         """
         with self._roster_lock:

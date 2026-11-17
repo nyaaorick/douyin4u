@@ -248,3 +248,39 @@ def test_hung_grabs_never_starve_a_media_fetch(tmp_path, channel, monkeypatch):
         assert asyncio.run(scenario()).data["image"]["mime_type"] == "image/png"
     finally:
         svc.store.close()
+
+
+def test_captures_that_expired_while_the_service_was_down_are_pruned_at_start(settings, channel, grabber, clock):
+    """A retained capture lives 7 days and is pruned by the next capture: with no further screenshot, a service
+    restarted every few days kept its files for good (review 7, G-20)."""
+    import json
+    import os
+
+    directory = os.path.join(settings.data_dir, "captures")
+    os.makedirs(directory)
+
+    def keep(capture_id, expires_ms):
+        with open(os.path.join(directory, f"{capture_id}.png"), "wb") as f:
+            f.write(b"png")
+        with open(os.path.join(directory, f"{capture_id}.json"), "w", encoding="utf-8") as f:
+            json.dump({"expires_ms": expires_ms, "sha256": "0" * 64, "width": 1, "height": 1}, f)
+
+    keep("cap_old", clock() - 1)
+    keep("cap_live", clock() + 3_600_000)
+
+    svc = Service(settings, channel, grab=grabber, clock=clock)
+    try:
+        svc.start()
+        assert sorted(os.listdir(directory)) == ["cap_live.json", "cap_live.png"]
+    finally:
+        svc.stop()
+        svc.store.close()
+
+
+def test_a_service_with_no_captures_directory_starts(settings, channel, grabber, clock):
+    svc = Service(settings, channel, grab=grabber, clock=clock)
+    try:
+        svc.start()
+    finally:
+        svc.stop()
+        svc.store.close()

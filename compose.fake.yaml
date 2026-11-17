@@ -25,13 +25,32 @@
 #   its conversation at any hour. It cannot be 24 hours: a window whose ends are equal is empty, so one minute
 #   (23:59 China time) is left out.
 # - small send caps: a fake page is no reason to lift them; a runaway test stops at 100 messages.
+# - volumes of its own (douyin4u-fake-profile, douyin4u-fake-data), replacing the real service's: the index records the
+#   service's first start, every fan it saw and every line it sent, and Chrome's profile keeps what its pages stored.
+#   On the real service's volumes, a fake run would leave all of that for the real one to open days later (the fake
+#   fans in its chat list, the fake run's first start as its own). Reset the fake run with
+#   `docker compose -f compose.yaml -f compose.fake.yaml down --volumes`, which removes only these two.
 #
 # Never combine this with compose.tunnel.yaml to serve a fake page to the outside: the tunnel override pins the real
 # chat URL (list it last, as the tunnel file's header says), so a service behind the tunnel always drives Douyin's own
 # page and this sidecar then simply idles.
 
+# Docker's default json-file driver keeps all of a container's output for as long as the container exists, and this
+# service logs for months: rotate it (30 MB at most per container).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   douyin4u:
+    # !override replaces the real service's volume list instead of merging with it (by mount point), so no volume of
+    # the real service can stay in a fake run whatever it lists later. Needs Docker Compose 2.24 or later, as
+    # compose.tunnel.yaml does.
+    volumes: !override
+      - douyin4u-fake-profile:/profile
+      - douyin4u-fake-data:/data
     environment:
       DOUYIN4U_CHAT_URL: http://fakepage:8765/chat?isPopup=1
       DOUYIN4U_ACTIVE_HOURS: "00:00-23:59"
@@ -60,9 +79,14 @@ services:
     mem_limit: 128m
     pids_limit: 64
     restart: unless-stopped
+    logging: *logging
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/chat', timeout=3).read(1)"]
       interval: 5s
       timeout: 5s
       start_period: 5s
       retries: 6
+
+volumes:
+  douyin4u-fake-profile:
+  douyin4u-fake-data:

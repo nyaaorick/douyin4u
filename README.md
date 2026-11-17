@@ -60,9 +60,15 @@ docker/build.sh
 
 **2. Write two secret files, outside the repo.**
 
-- the MCP bearer token: one line of ASCII. The agent sends it as
+- the MCP bearer token: one line of ASCII, at least 32 characters
+  (`openssl rand -hex 16` makes one). The agent sends it as
   `Authorization: Bearer <token>`. Nothing starts without it.
 - the noVNC password: at least 8 characters (VNC checks the first 8).
+
+Both files are mounted as they are, with their host owner and mode: make them
+`0600`, and not owned by uid 1000 where you can, which is the container's
+service user. Otherwise the browser and the display stack, which run as that
+user, can read the token straight from the mount.
 
 **3. Start it.**
 
@@ -151,7 +157,10 @@ docker compose -f compose.yaml -f compose.fake.yaml up -d
 
 The file's header shows how to make a fan "write" on the fake page. A
 fake-page service is never tunnelled: the tunnel override pins the real chat
-page.
+page. It runs on volumes of its own (`douyin4u-fake-profile`,
+`douyin4u-fake-data`), so what a fake run leaves in the index, and in Chrome's
+profile, never reaches the real service; `down --volumes` with both files
+removes only those.
 
 ## Configuration
 
