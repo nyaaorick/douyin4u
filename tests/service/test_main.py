@@ -152,6 +152,13 @@ def test_the_page_side_is_configured_from_the_images_variables(env, monkeypatch)
     served.service.store.close()
 
 
+def test_the_reload_of_an_uncovered_chat_not_rendered_page_stays_at_its_off_default(env, monkeypatch):
+    """Ruled 2026-11-17: no variable of the service turns it on, so the client is built without the argument."""
+    code, served = _run(env, monkeypatch)
+    assert code == 0 and "reload_uncovered_not_rendered" not in served.service.channel._options
+    served.service.store.close()
+
+
 def test_without_active_hours_no_conversation_is_ever_opened(env, monkeypatch):
     env.pop("DOUYIN4U_ACTIVE_HOURS")
     code, served = _run(env, monkeypatch)

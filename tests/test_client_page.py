@@ -117,7 +117,8 @@ def test_a_roster_with_some_rows_unreadable_is_still_ready(client):
 
 def test_a_chat_with_something_over_it_is_not_ready(client):
     """The main site's login dialog is a modal over the chat page (measured
-    2026-11-16), so the chat under it renders and its markers are unknown."""
+    2026-11-16), so the chat under it renders: a chat with anything over it is
+    not ready, whatever the selectors name."""
     client._page = FakePage(state=_state(chat_ready=True, rows_found=3, rows_parsed=3, covered=True))
 
     assert client._detect_page_state() == "chat_not_rendered"

@@ -21,8 +21,9 @@ NOT_RENDERED = dict(READY, chat_ready=False)
 # What the main site's login dialog over a rendered chat reads as (review 7, G-02).
 COVERED = dict(READY, rows_found=3, rows_parsed=3, covered=True)
 UNPARSED = dict(READY, rows_found=3, rows_parsed=0)
-# The reload of an uncovered chat_not_rendered tab, off until the main site's
-# markers are recorded (ROADMAP 10k): the tests of the reload itself use it.
+# The reload of an uncovered chat_not_rendered tab stays off until a challenge
+# has been seen on the main site in a logged-in session and is recognised
+# (contract, Repair; ruled 2026-11-17): the tests of the reload itself use it.
 RELOAD_UNCOVERED = {"reload_uncovered_not_rendered": True}
 
 
@@ -221,12 +222,11 @@ def test_a_reload_that_fails_is_told_and_the_tab_read_again():
 
 @pytest.mark.parametrize("state", [NOT_RENDERED, COVERED, UNPARSED], ids=["no_chat", "covered", "rows_unreadable"])
 def test_a_chat_not_rendered_tab_is_never_reloaded_and_offers_no_reload(state):
-    """G-02 (final review, 2026-11-16): until the main site's logged-out and
-    challenge markers are recorded live, a logout or a challenge on this page
-    can read chat_not_rendered -- the login dialog over the chat, a fresh
-    profile with no roster and no composer. A reload there is under the
-    person scanning the QR. With no reload offered the service reads it
-    `failed` 60 s on."""
+    """G-02 (final review, 2026-11-16; kept, ruled 2026-11-17): a challenge
+    the selectors miss can read chat_not_rendered, as can a chat with
+    something over it and a fresh profile with no roster and no composer. A
+    reload there is under the person at the page. With no reload offered the
+    service reads it `failed` 60 s on."""
     clock = Clock()
     dy, page, _ = _stuck(clock, state)
     assert dy.status().reload_available is False
@@ -238,8 +238,9 @@ def test_a_chat_not_rendered_tab_is_never_reloaded_and_offers_no_reload(state):
 
 
 def test_with_its_switch_on_an_uncovered_chat_not_rendered_tab_is_reloaded_and_a_covered_one_never():
-    """The reload kept for after the markers are recorded (ROADMAP 10k): off
-    by default, and even on it never reloads a chat something covers."""
+    """The reload kept for the day a challenge has been seen on the main site
+    in a logged-in session and is recognised: off by default, and even on it
+    never reloads a chat something covers."""
     clock = Clock()
     for state, reloaded in ((NOT_RENDERED, ["load"]), (UNPARSED, ["load"]), (COVERED, [])):
         page = ChangingPage(READY, state)

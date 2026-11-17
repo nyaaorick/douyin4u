@@ -52,13 +52,20 @@ SELECTORS = {
     "menu_item": '[class*="MessageOperatePopBodybuttonItem"]',
     "menu_transcribe_text": "转文字",
     # Page state. The challenge list is matched by visibility, never presence:
-    # #nocaptcha-container sits 0x0 on every healthy page.
+    # #nocaptcha-container sits 0x0 on every healthy page. The first five are
+    # for the bot-verification widget seen on the creator-center page (none has
+    # been seen on this page); the last two are Douyin's second verification,
+    # recorded on this page 2026-11-17.
     "challenge": (
         '[id*="verifycenter"], [class*="verifycenter"], [id*="nocaptcha"],'
         ' [class*="nocaptcha"], [class*="captcha"],'
         ' [class*="second_verify_"], [class*="uc_verification_component"]'
     ),
-    # The creator-center login markers; this page's own were never recorded.
+    # The login dialog. `.douyin_login_new_class` was found on the
+    # creator-center page (2026-09) and is on this page's dialog too, on
+    # `#douyin-login-new-id` (recorded live 2026-11-17: a new profile read
+    # logged_out by it). `douyin-login-container-` is the creator-center page's
+    # and was not seen here.
     "logged_out": '.douyin_login_new_class, [class*="douyin-login-container-"]',
     # An image is sent through the composer's own file input: the first of the
     # page's (the image button's; the second is the upload component's replace

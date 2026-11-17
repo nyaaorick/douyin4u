@@ -286,11 +286,13 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
 
         ``reload_uncovered_not_rendered`` lets the hourly reload of a stuck
         tab take a ``chat_not_rendered`` one that nothing covers, as well as
-        ``page_unreadable``. Off until the main site's logged-out and
-        challenge markers are recorded live (ROADMAP 10k): a logout or a
-        challenge on this page can read ``chat_not_rendered`` until then, and
-        a reload there would be under the person logging in. A chat that
-        something covers is never reloaded.
+        ``page_unreadable``. It stays off (ruled 2026-11-17) until a
+        challenge of the main site has been seen in a logged-in session and
+        is recognised: a logged-out page is told now, but a challenge is
+        recorded only when Douyin shows one, and one whose markup the
+        selectors miss takes the chat's place, reads ``chat_not_rendered``
+        with nothing over it, and would be reloaded under the person clearing
+        it. A chat that something covers is never reloaded.
 
         ``last_reload_ms`` and ``restart_times_ms`` are the times (epoch ms, the ``clock``'s) of the tab's last
         reload and of the restarts of Chrome this client made, as a host that outlives it kept them: the repair

@@ -26,8 +26,9 @@ fails is a loss like any other and gets the same steps (``_begin_running``),
 unless Chrome's launch was refused, which no step can mend. A tab that is there and
 stuck -- ``page_unreadable`` for 60 s -- is reloaded, at most once an hour
 (``_reload_if_stuck``); a logged-out or challenged page is never touched, and
-neither is ``chat_not_rendered``, which a logout or a challenge this page's
-markers miss can read as (``_reload_allowed``).
+neither is ``chat_not_rendered``, which a challenge the selectors miss can read
+as: that reload stays off until a main-site challenge has been seen in a
+logged-in session and is recognised (``_reload_allowed``).
 Both budgets outlive this client: a host that restarts (a crash loop included) must not hand a fresh one to the
 next, so ``Douyin`` takes the time of the last reload and the times of the last restarts in at construction and
 reports them out, through ``on_repair_times``, each time one is spent, before the page is touched or Chrome is
@@ -275,12 +276,14 @@ class BrowserSupervisor:
     def _reload_allowed(self, state: str) -> bool:
         """May a tab in *state*, the reading just taken, be reloaded?
 
-        ``chat_not_rendered`` is not (final review, 2026-11-16): until the main
-        site's logged-out and challenge markers are recorded live, the login
-        dialog over the chat, a fresh profile with no chat and a challenge the
-        selectors miss all read so, and a reload would be under the person at
-        the page. With ``reload_uncovered_not_rendered`` an uncovered one is;
-        a chat something covers never is. Every other state may be."""
+        ``chat_not_rendered`` is not (final review, 2026-11-16; kept, ruled
+        2026-11-17): a fresh profile with no chat and a challenge the selectors
+        miss both read so, and a reload would be under the person at the page.
+        The switch, ``reload_uncovered_not_rendered``, stays off until a
+        challenge of the main site has been seen in a logged-in session and is
+        recognised: the logged-out half of the matter is met, the challenge
+        half is recorded only when Douyin shows one. With it on, an uncovered
+        one is; a chat something covers never is. Every other state may be."""
         if state != "chat_not_rendered":
             return True
         return self._reload_uncovered_not_rendered and not self._covered

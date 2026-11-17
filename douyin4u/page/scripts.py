@@ -438,10 +438,11 @@ JS_READ_FILE_MODAL = _script(r"""
 # offsetParent is null for position:fixed elements and a challenge overlay is
 # very plausibly fixed.
 #
-# The logged-out markers are the creator-center ones; this page's own login
-# screen has not been seen yet. A logout it does not recognise still stops the
-# channel -- no roster and no composer reads as `chat_not_rendered` -- it is
-# just named less precisely. So is an inbox with no conversations at all.
+# The logged-out marker is a class found on the creator-center page, and this
+# page's login dialog carries it too (recorded live 2026-11-17; selectors.py).
+# A logout it does not recognise would still stop the channel -- no roster and
+# no composer reads as `chat_not_rendered` -- it is just named less precisely.
+# So is an inbox with no conversations at all.
 #
 # Two more answers keep a page the client cannot use from reading as ready:
 #
@@ -452,8 +453,9 @@ JS_READ_FILE_MODAL = _script(r"""
 # - `covered`: whether something lies on top of the composer or the first
 #   row, asked with elementFromPoint at their centres, so it needs no
 #   selector for what covers them. The main site's login dialog is a modal
-#   over the chat page (measured 2026-11-16) whose markers were never
-#   recorded; a chat rendered under it would otherwise read as ready. A centre
+#   over the chat page (measured 2026-11-16; its markers recorded 2026-11-17),
+#   and a challenge whose markup the selectors miss may lie over it as well:
+#   a chat rendered under either would otherwise read as ready. A centre
 #   outside the viewport is not evidence of anything and does not count.
 #
 # `open_sec_uid` is the conversation the page has open, read the way the
