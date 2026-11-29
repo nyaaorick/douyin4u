@@ -804,7 +804,7 @@ def test_the_open_conversation_is_drained_as_soon_as_it_moves(client):
         panel=panel(msg_rows(61, "在吗")),
     )
 
-    assert client.catch_up_open_conversation() is True
+    assert client.catch_up_inbound() is True
     assert [m.content for m in drained(client)] == ["在吗"]
 
 
@@ -812,6 +812,8 @@ def test_a_between_tick_read_never_opens_a_conversation(client):
     """The whole point of splitting the cadences: clicking is what has to stay
     on the jittered tick, so this path must never click."""
     client._sink.positions["fan1"] = 60
+    client._sink.positions["fan2"] = 5
+    _hours_open(client)
     client._page = FakePage(
         roster=[
             row("fan1", index=0, is_active=True, last_seq="61"),
@@ -821,7 +823,7 @@ def test_a_between_tick_read_never_opens_a_conversation(client):
     )
     client._open_conversation = lambda index, sec_uid: pytest.fail("must not click between ticks")
 
-    client.catch_up_open_conversation()
+    client.catch_up_inbound()
 
 
 def test_a_quiet_conversation_costs_only_the_roster_read(client):
@@ -831,9 +833,157 @@ def test_a_quiet_conversation_costs_only_the_roster_read(client):
         panel=panel(msg_rows(61, "在吗")),
     )
 
-    assert client.catch_up_open_conversation() is False
+    assert client.catch_up_inbound() is False
     # The panel is never serialized when the roster says nothing moved.
     assert not any("header_text" in js for js in client._page.evaluated)
+
+
+def test_a_between_tick_read_delivers_a_single_new_message_from_an_unopened_conversation(client):
+    """D4U-11b: a single next message in an unopened conversation is indexed on
+    the fast read without waiting for the next 2-5 s scan tick, without opening
+    the conversation, without reading the quiet open panel, and exactly once."""
+    client._sink.positions["fan1"] = 60
+    client._sink.positions["fan2"] = 10
+    _hours_open(client)
+    client._page = FakePage(
+        roster=[
+            row("fan1", index=0, is_active=True, last_seq="60"),
+            row("fan2", index=1, is_active=False, last_seq="11", last_text="在吗"),
+        ],
+        panel=panel(msg_rows(60, "旧消息")),
+    )
+    client._open_conversation = lambda index, sec_uid: pytest.fail("must not click between ticks")
+
+    assert client.catch_up_inbound() is True
+    (msg,) = drained(client)
+    assert (msg.id, msg.seq, msg.content) == ("fan2-11", 11, "在吗")
+    assert client._sink.position("fan2") == 11
+    assert not any("header_text" in js for js in client._page.evaluated)
+
+    # A second fast read sees no change and delivers nothing.
+    assert client.catch_up_inbound() is False
+    assert drained(client) == []
+
+
+def test_a_between_tick_read_reports_roster_only_when_it_changes(client):
+    """Fast reads run several times a second, so idle reads skip on_roster
+    to avoid flushing SQLite; _scan_inbound still reports on_roster every tick."""
+    client._sink.positions["fan1"] = 60
+    client._sink.positions["fan2"] = 10
+    client._page = FakePage(
+        roster=[
+            row("fan1", index=0, is_active=True, last_seq="60"),
+            row("fan2", index=1, is_active=False, last_seq="10", last_text="旧的"),
+        ],
+        panel=panel(msg_rows(60, "旧消息")),
+    )
+
+    client._scan_inbound()
+    assert len(client._sink.rosters) == 1
+
+    # Unchanged roster: fast reads skip on_roster.
+    assert client.catch_up_inbound() is False
+    assert client.catch_up_inbound() is False
+    assert len(client._sink.rosters) == 1
+
+    # New message changes last_seq: fast read reports roster once and delivers.
+    client._page.roster[1] = row("fan2", index=1, is_active=False, last_seq="11", last_text="新的")
+    assert client.catch_up_inbound() is True
+    assert len(client._sink.rosters) == 2
+    assert [m.content for m in drained(client)] == ["新的"]
+
+    # Next idle fast read skips on_roster again; a full tick still reports it.
+    assert client.catch_up_inbound() is False
+    assert len(client._sink.rosters) == 2
+    client._scan_inbound()
+    assert len(client._sink.rosters) == 3
+
+
+def test_a_between_tick_read_never_clicks_transcribe_or_opens_burst_or_voice(client, no_voice_delay):
+    """Strict read-only boundary: bursts and voice notes in unopened chats stay
+    unopened until _tick(), and an untranscribed fan voice note in the open chat
+    is held without clicking 转文字 until _tick(); once transcribed, fast read
+    delivers it immediately."""
+    client._sink.positions["fan1"] = 60
+    client._sink.positions["fan2"] = 10
+    client._sink.positions["fan3"] = 20
+    _hours_open(client)
+    client._page = FakePage(
+        roster=[
+            row("fan1", index=0, is_active=True, last_seq="61"),
+            row("fan2", index=1, is_active=False, last_seq="15", last_text="连发"),
+            row("fan3", index=2, is_active=False, last_seq="21", last_kind="voice", last_text=""),
+        ],
+        panel=panel(msg_rows(61, "", kind="voice", server_id="v61")),
+    )
+    client._open_conversation = lambda index, sec_uid: pytest.fail("must not click between ticks")
+
+    assert client.catch_up_inbound() is False
+    assert client._page.voice_converts == []
+    assert drained(client) == []
+    assert (client._sink.position("fan1"), client._sink.position("fan2"), client._sink.position("fan3")) == (60, 10, 20)
+
+    # Once the transcript appears on the open panel, fast read delivers it with no click.
+    client._page.panel = panel(msg_rows(61, "你好语音", kind="voice", server_id="v61"))
+    assert client.catch_up_inbound() is True
+    assert client._page.voice_converts == []
+    assert [(m.type, m.content) for m in drained(client)] == [("voice", "你好语音")]
+
+
+def test_a_between_tick_read_baselines_history_and_offers_self_only_flips(client):
+    """Unopened history baselines (STEP_BASELINE) and self_only flips
+    (_offer_flips) are also handled on fast reads without opening anything."""
+    client._sink.positions["fan3"] = 70
+    client._own_flags["fan3-70"] = False
+    _hours_open(client)
+    flipped = row("fan3", index=1, is_active=False, last_seq=70, last_is_me=True, last_text="好的")
+    flipped["last"]["self_only"] = True
+    client._page = FakePage(roster=[
+        row("fan2", index=0, is_active=False, last_seq=7),
+        flipped,
+    ])
+    client._open_conversation = lambda index, sec_uid: pytest.fail("must not click between ticks")
+
+    assert client.catch_up_inbound() is True
+    assert client._sink.position("fan2") == 7
+    (msg,) = drained(client)
+    assert (msg.id, msg.self_only, client._sink.position("fan3")) == ("fan3-70", True, 70)
+
+    # Neither baseline nor flip repeats on the next read.
+    assert client.catch_up_inbound() is False
+    assert drained(client) == []
+
+
+def test_a_between_tick_read_stops_when_the_sink_refuses_the_roster(client):
+    """Fail closed: if on_roster raises, nothing is delivered and the roster is
+    retried on the next read once the sink recovers."""
+    client._sink.positions["fan2"] = 10
+    client._sink.fail = "roster"
+    client._page = FakePage(roster=[row("fan2", index=0, is_active=False, last_seq=11, last_text="在吗")])
+
+    assert client.catch_up_inbound() is False
+    assert drained(client) == []
+    assert client._sink.position("fan2") == 10
+
+    client._sink.fail = False
+    assert client.catch_up_inbound() is True
+    assert [m.content for m in drained(client)] == ["在吗"]
+
+
+def test_idle_fast_reads_unopened_message_without_running_a_tick(client):
+    """_idle() invokes catch_up_inbound() on the _FAST_READ_MS (~200 ms)
+    cadence so an unopened single message is indexed well within 1 s without
+    waiting for _scan_inbound()."""
+    client._page_state = "ready"
+    client._running = True
+    client._sink.positions["fan2"] = 10
+    client._page = FakePage(roster=[row("fan2", index=0, is_active=False, last_seq=11, last_text="马上到")])
+    client._scan_inbound = lambda: pytest.fail("must not run full tick during idle")
+
+    client._idle(350)
+
+    assert [m.content for m in drained(client)] == ["马上到"]
+    assert client._sink.position("fan2") == 11
 
 
 # ----------------------------------------------------------- seen_at_ms (11a)

@@ -7,14 +7,15 @@ through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
 ``_reopen_after``, ``_ids_unreadable_warned``, ``_failed_bubbles``, ``_gap_reads``, ``_own_flags``,
-``_seen_at``, ``_behind_since``, ``_voice_due``, ``_voice_waits``, ``_send_target`` -- and on the client's
+``_seen_at``, ``_last_roster``, ``_behind_since``, ``_voice_due``, ``_voice_waits``, ``_send_target`` -- and on the client's
 ``_open_conversation``, ``_one_to_one_rows`` and ``_guard``.
 
 What counts as *new* is decided in ingest.py, by message id; this module is
 the order of operations around it:
 
 1. The conversation already open is drained every tick, and read again
-   between ticks the moment it moves (``catch_up_open_conversation``).
+   between ticks the moment it moves alongside every other conversation the
+   roster alone can index (``catch_up_inbound``), with no clicks.
 2. Every other conversation is read from the roster first (Q4): a newest
    message one past the fan's position is indexed from the roster with
    nothing opened (``ingest.roster_step``). At most one conversation is
@@ -138,10 +139,7 @@ class InboundScanMixin:
         # cannot take it stops the scan: what is read next would have nowhere
         # to go either.
         contacts = self._one_to_one_rows(roster)
-        try:
-            self._sink.on_roster(contacts)
-        except Exception as e:
-            logger.error(f"[Douyin4u] the sink did not take the roster, so nothing is read this tick: {e}")
+        if not self._report_roster(contacts, always=True):
             return
 
         self._note_roster_seen(roster)
@@ -181,6 +179,22 @@ class InboundScanMixin:
         now = time.localtime()
         return now.tm_hour * 60 + now.tm_min
 
+    def _report_roster(self, contacts: list, *, always: bool) -> bool:
+        """Hand *contacts* to the sink; False when the sink refused it.
+        When *always* is False, skip the write if nothing changed since the
+        last accepted roster so fast between-tick reads do not flush the index
+        while the page is idle."""
+        if not always and contacts == self._last_roster:
+            return True
+        snapshot = [dict(row) for row in contacts]
+        try:
+            self._sink.on_roster(contacts)
+        except Exception as e:
+            logger.error(f"[Douyin4u] the sink did not take the roster, so nothing is read this tick: {e}")
+            return False
+        self._last_roster = snapshot
+        return True
+
     def _read_from_roster(self, roster: list, skip_sec_uid) -> bool:
         """Index what the roster alone can say, with nothing opened (Q4):
         each conversation but the open one whose newest message is the next
@@ -188,6 +202,14 @@ class InboundScanMixin:
         (``ingest.roster_step``). Both directions: the account's own message
         typed on another device is read the same way. False when the sink
         refused something, and nothing more is read this tick."""
+        ok, _progressed = self._read_roster_rows(roster, skip_sec_uid)
+        return ok
+
+    def _read_roster_rows(self, roster: list, skip_sec_uid):
+        """``(ok, progressed)``: ``_read_from_roster``'s work, also saying
+        whether any conversation delivered a message, set a baseline or
+        offered a ``self_only`` flip."""
+        progressed = False
         for row in roster:
             sec_uid = row.get("sec_uid")
             if not sec_uid or row.get("is_group") or sec_uid == skip_sec_uid:
@@ -197,19 +219,24 @@ class InboundScanMixin:
                 self._note_seen([step.message])
             if step.action == STEP_QUIET and step.message is not None:
                 # Already past the position: only a self_only flip is news.
+                was_flagged = self._own_flags.get(step.message.server_id) is True
                 if not self._offer_flips(sec_uid, [step.message]):
-                    return False
+                    return False, progressed
+                if not was_flagged and self._own_flags.get(step.message.server_id) is True:
+                    progressed = True
             elif step.action == STEP_DELIVER:
                 if not self._hand_out(sec_uid, [step.message]):
-                    return False
+                    return False, progressed
+                progressed = True
             elif step.action == STEP_BASELINE:
                 if not self._deliver(sec_uid, [], step.message.seq):
-                    return False
+                    return False, progressed
+                progressed = True
                 logger.info(
                     f"[Douyin4u] first sight of {sec_uid} on the roster: starting after its message "
                     f"#{step.message.seq}, which is history; nothing is opened"
                 )
-        return True
+        return True, progressed
 
     def _pick_candidate(self, roster: list, skip_sec_uid) -> dict:
         """Which not-currently-open conversation is worth a real click this
@@ -254,34 +281,43 @@ class InboundScanMixin:
         return newest is not None and newest > position
 
     # ------------------------------------------------------- between ticks
-    def catch_up_open_conversation(self) -> bool:
-        """Drain the conversation already on screen the moment it moves.
+    def catch_up_inbound(self) -> bool:
+        """Read what the page already shows between ticks, with no clicks.
 
-        Called from the idle wait between ticks, far more often than the tick
-        itself, because everything it does is a **read**: the roster and the
-        panel are plain ``evaluate()`` calls that run inside the browser and
-        leave no server-visible trace. Only the click that opens a *different*
-        conversation has to stay on the deliberately jittered tick -- measured
-        2026-09-18, a message sat 12s between appearing on the page and
-        reaching the host, most of it simply waiting for the next tick.
+        Called from the idle wait between ticks far more often than the tick
+        itself, because every step here is a read-only ``evaluate()`` inside
+        the browser that leaves no server-visible trace. Drains the open
+        conversation when it has moved (read-only: never clicks 转文字 and
+        never scrolls) and indexes every other conversation the roster alone
+        can read (a single next message, a history baseline, a ``self_only``
+        flip). Only real clicks -- opening another conversation for a burst or
+        a voice note, or clicking 转文字 -- stay on the jittered tick (and
+        inside ``active_hours``).
 
-        Opens nothing and records nothing but the position, which moves only
-        past messages handed out: a read that stopped early -- at a bubble the
-        server has not acknowledged yet -- leaves the conversation changed,
-        and the next read takes up the rest.
+        The roster is handed to the sink only when it has changed since the
+        last accepted read, so idle reads do not flush the index several times
+        a second. Returns True when the open conversation was drained up to
+        date or the roster indexed or updated another conversation.
         """
         read = self._chat.read_roster()
         if not read.ok or not read.value.rows:
             return False
         roster = read.value.rows
-        active = _active_row(roster)
-        if active is None or not self._changed(active["sec_uid"], active):
+        contacts = self._one_to_one_rows(roster)
+        if not self._report_roster(contacts, always=False):
             return False
-        self._note_roster_seen([active])
-        return self._drain_open_panel(active["sec_uid"], roster)
+
+        self._note_roster_seen(roster)
+        active = _active_row(roster)
+        active_sec_uid = active["sec_uid"] if active else None
+        progressed = False
+        if active is not None and self._changed(active_sec_uid, active):
+            progressed = self._drain_open_panel(active_sec_uid, roster, read_only=True)
+        roster_ok, roster_progressed = self._read_roster_rows(roster, skip_sec_uid=active_sec_uid)
+        return (progressed or roster_progressed) and roster_ok
 
     # ----------------------------------------------------------------- drain
-    def _drain_open_panel(self, sec_uid: str, roster: list) -> bool:
+    def _drain_open_panel(self, sec_uid: str, roster: list, *, read_only: bool = False) -> bool:
         """Hand out every message past *sec_uid*'s mark. True only when the
         conversation is now read up to date: the read could be trusted, it
         did not stop early at a row without ids (``complete``), and the panel
@@ -297,12 +333,12 @@ class InboundScanMixin:
         -- which is a conversation still loading, since no roster row exists
         without a message.
         """
-        up_to_date = self._drain(sec_uid, roster)
+        up_to_date = self._drain(sec_uid, roster, read_only=read_only)
         if up_to_date:
             self._reopen_after.pop(sec_uid, None)
         return up_to_date
 
-    def _drain(self, sec_uid: str, roster: list) -> bool:
+    def _drain(self, sec_uid: str, roster: list, *, read_only: bool = False) -> bool:
         panel_read = self._chat.read_panel()
         if not panel_read.ok:
             return False
@@ -330,9 +366,11 @@ class InboundScanMixin:
             return False
         behind = panel_is_behind(read.messages, newest_seq(row), panel.get("scrolled_px"))
         self._note_behind(sec_uid, behind, newest_seq(row), read.messages[-1].seq)
-        # A send typing into this conversation reads it and touches nothing.
+        # A send typing into this conversation or a read-only fast read reads
+        # it and touches nothing (no scroll, no 转文字 click).
         sending = self._send_target is not None
-        if behind and not sending:
+        interactive = not sending and not read_only
+        if behind and interactive:
             self._scroll_back_if_left_too_long(sec_uid)
 
         up_to_date = read.complete and not behind
@@ -362,7 +400,7 @@ class InboundScanMixin:
         new = messages_after(read.messages, position)
         if up_to_date:
             self._forget_voice_notes_gone(sec_uid, new)
-        ready, holding = self._hold_for_voice_text(sec_uid, new)
+        ready, holding = self._hold_for_voice_text(sec_uid, new, allow_click=interactive)
         if ready:
             if not self._hand_out(sec_uid, ready, gap_before=lost or None):
                 return False
@@ -406,7 +444,7 @@ class InboundScanMixin:
         return False
 
     # ----------------------------------------------------------------- voice
-    def _hold_for_voice_text(self, sec_uid: str, new: list):
+    def _hold_for_voice_text(self, sec_uid: str, new: list, *, allow_click: bool = True):
         """``(ready, holding)``: the messages that may be handed out now, and
         whether a fan's voice note stopped the rest until its transcript is in.
 
@@ -427,11 +465,12 @@ class InboundScanMixin:
                 continue
             clicked = self._voice_waits.get(message.server_id)
             if clicked is None:
-                if self._send_target is not None or self._guard(sec_uid):
-                    # 转文字 is never clicked during a send, nor on a page that
-                    # is not ready or shows another conversation (a challenge
-                    # has come up since the tick read it): the note waits, and
-                    # its delay starts once it may be clicked.
+                if not allow_click or self._send_target is not None or self._guard(sec_uid):
+                    # 转文字 is never clicked during a send or a read-only fast
+                    # read, nor on a page that is not ready or shows another
+                    # conversation (a challenge has come up since the tick read
+                    # it): the note waits, and its delay starts once it may be
+                    # clicked.
                     return ready, True
                 now = time.time()
                 _owner, due = self._voice_due.setdefault(

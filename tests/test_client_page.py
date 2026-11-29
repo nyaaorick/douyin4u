@@ -450,10 +450,10 @@ def test_an_idle_wait_with_nothing_queued_leaves_the_page_state_alone(client):
 def test_a_failed_between_tick_read_does_not_stop_the_client(client, caplog):
     client._page_state = "ready"
     client._running = True
-    client.catch_up_open_conversation = lambda: (_ for _ in ()).throw(RuntimeError("read blew up"))
+    client.catch_up_inbound = lambda: (_ for _ in ()).throw(RuntimeError("read blew up"))
 
     with caplog.at_level(logging.ERROR):
-        client._idle(1400)
+        client._idle(400)
 
     assert client._running is True
     assert any("between-tick read failed" in r.message for r in caplog.records)
