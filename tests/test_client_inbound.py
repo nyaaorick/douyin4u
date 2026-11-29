@@ -834,3 +834,67 @@ def test_a_quiet_conversation_costs_only_the_roster_read(client):
     assert client.catch_up_open_conversation() is False
     # The panel is never serialized when the roster says nothing moved.
     assert not any("header_text" in js for js in client._page.evaluated)
+
+
+# ----------------------------------------------------------- seen_at_ms (11a)
+def test_seen_at_ms_records_first_sight_on_panel_and_roster_once(monkeypatch):
+    from douyin4u import inbound
+
+    now = [1000]
+    dy = Douyin(CDP_URL, sink=RecordingSink({"fan1": 60, "fan2": 9}), clock=lambda: now[0])
+    dy._page = FakePage(
+        roster=[
+            row("fan1", index=0, is_active=True, last_seq="61"),
+            row("fan2", index=1, is_active=False, last_seq="10", last_text="在吗"),
+        ],
+        panel=panel(msg_rows(61, "你好", server_id="fan1-61")),
+    )
+
+    dy._scan_inbound()
+    got = drained(dy)
+    assert [(m.id, m.seen_at_ms) for m in got] == [("fan1-61", 1000), ("fan2-10", 1000)]
+
+    # A voice note held for transcript keeps the timestamp of the first read that showed it.
+    monkeypatch.setattr(inbound, "sample_voice_delay_ms", lambda: 0)
+    now[0] = 2000
+    dy._page.panel = panel(msg_rows(61, "你好", server_id="fan1-61"), msg_rows(62, "", kind="voice", server_id="v62"))
+    drain(dy)  # first sight of v62 -> right-clicked and held
+    assert drained(dy) == []
+
+    now[0] = 5000
+    dy._page.panel = panel(msg_rows(61, "你好", server_id="fan1-61"),
+                           msg_rows(62, "语音转文字", kind="voice", server_id="v62"))
+    out, _ = drain(dy)
+    assert [(m.id, m.seen_at_ms) for m in out] == [("v62", 2000)]
+
+
+def test_seen_at_ms_keeps_roster_first_sight_when_burst_is_opened_later():
+    now = [3000]
+    dy = Douyin(CDP_URL, sink=RecordingSink({"fan2": 9}), clock=lambda: now[0])
+    # Burst of 2 messages on a non-open conversation: roster shows #11 at t=3000 (not opened outside active hours).
+    dy._page = FakePage(
+        roster=[row("fan2", index=0, is_active=False, last_seq="11", last_text="第二句")],
+        panel=panel(msg_rows(10, "第一句", server_id="fan2-10"), msg_rows(11, "第二句", server_id="fan2-11")),
+        active_sec_uid="fan2",
+    )
+    dy._scan_inbound()
+    assert drained(dy) == []
+
+    # Opened later at t=7000: #11 keeps its earlier roster seen_at (3000), while #10 was first seen on panel (7000).
+    now[0] = 7000
+    out, _ = drain(dy, sec_uid="fan2")
+    assert [(m.id, m.seen_at_ms) for m in out] == [("fan2-10", 7000), ("fan2-11", 3000)]
+
+
+def test_seen_at_ms_keeps_first_read_across_gap_wait():
+    now = [4000]
+    dy = Douyin(CDP_URL, sink=RecordingSink({"fan1": 1}), clock=lambda: now[0])
+    dy._page = FakePage(panel=panel(msg_rows(10, "断层后", server_id="gap-10")))
+
+    assert drain(dy) == ([], False)  # gap wait 1
+    now[0] = 6000
+    assert drain(dy) == ([], False)  # gap wait 2
+    now[0] = 9000
+    out, trusted = drain(dy)         # delivered on 3rd read
+    assert trusted is True
+    assert [(m.id, m.gap_before, m.seen_at_ms) for m in out] == [("gap-10", 8, 4000)]

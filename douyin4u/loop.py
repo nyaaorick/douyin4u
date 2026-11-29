@@ -334,7 +334,7 @@ class PageLoop:
                 command = self._commands.get_nowait()
             except queue.Empty:
                 return True
-            if not command._claim():
+            if not command._claim(self._clock()):
                 continue  # withdrawn by a caller that stopped waiting
             result = SendResult()
             blocked = ""
@@ -385,6 +385,7 @@ class PageLoop:
                 before_enter=before_enter,
                 guard=lambda: self._guard(sec_uid),
                 pause=self._send_pause,
+                clock=self._clock,
                 **steps,
             )
         finally:
@@ -392,7 +393,7 @@ class PageLoop:
 
     def _type_and_send_line(self, text: str, before_enter=None, guard=None) -> LineOutcome:
         """Type and send one line into the open conversation; see outbound.send_line."""
-        return send_line(self._chat, text, before_enter, guard, pause=self._send_pause)
+        return send_line(self._chat, text, before_enter, guard, pause=self._send_pause, clock=self._clock)
 
     def _send_pause(self, ms: int) -> None:
         """A wait inside a send: the heartbeat goes on, and the conversation

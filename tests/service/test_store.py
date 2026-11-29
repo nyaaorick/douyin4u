@@ -148,3 +148,34 @@ def test_no_row_is_on_screen_before_this_run_reads_the_roster(db_path):
     store.close()
     again = Store(db_path, clock=lambda: 6)
     assert again.chat(FAN)["on_screen"] == 0  # a send to it is TARGET_UNVERIFIABLE until the next read
+
+
+def test_messages_record_seen_at_and_indexed_at_once_and_upgrade_leaves_old_rows_null(db_path):
+    """D4U-11a: new messages store seen_at_ms and indexed_at_ms (never overwritten on redelivery
+    or self_only flip); rows indexed before the columns existed stay NULL (never observed_at_ms)."""
+    store = Store(db_path, clock=lambda: 1000)
+    store.on_messages(FAN, [PageMessage(server_id="old", seq=1, is_self=False, type="text", text="旧消息")], position=1)
+    store.close()
+    with sqlite3.connect(db_path) as db:
+        db.execute("ALTER TABLE messages DROP COLUMN seen_at_ms")
+        db.execute("ALTER TABLE messages DROP COLUMN indexed_at_ms")
+        db.execute("ALTER TABLE jobs DROP COLUMN timings")
+
+    upgraded = Store(db_path, clock=lambda: 5000)
+    upgraded.on_messages(
+        FAN,
+        [PageMessage(server_id="new", seq=2, is_self=True, type="text", text="新消息", seen_at_ms=4800)],
+        position=2,
+    )
+    # Redelivery with self_only=True and a different clock/seen_at never overwrites timings.
+    upgraded._clock = lambda: 9000
+    upgraded.on_messages(
+        FAN,
+        [PageMessage(server_id="new", seq=2, is_self=True, type="text", text="新消息", self_only=True, seen_at_ms=8900)],
+        position=2,
+    )
+    old_row, new_row = upgraded.messages_after(0, limit=10)
+    assert old_row["observed_at_ms"] == 1000
+    assert old_row["seen_at_ms"] is None and old_row["indexed_at_ms"] is None
+    assert (new_row["seen_at_ms"], new_row["indexed_at_ms"], new_row["self_only"]) == (4800, 5000, 1)
+    upgraded.close()

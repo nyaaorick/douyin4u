@@ -108,7 +108,7 @@ PageStateListener = Callable[[str, Optional[str], int], None]
 
 def _wall_ms() -> int:
     """The default clock: epoch milliseconds."""
-    return int(time.time() * 1000)
+    return time.time_ns() // 1_000_000
 
 
 class SendHandle:
@@ -148,6 +148,9 @@ class SendHandle:
         # The image file's path for an image send (``text`` is empty then).
         self.image = image
         self.result: Optional[SendResult] = None
+        # When the page thread first claimed this send (the client's clock,
+        # epoch ms), written once.
+        self.handed_at_ms: Optional[int] = None
         self._done = threading.Event()
         self._state = "pending"
         self._lock = threading.Lock()
@@ -176,11 +179,13 @@ class SendHandle:
         self._finish(SendResult(reason=reason))
         return True
 
-    def _claim(self) -> bool:
+    def _claim(self, at_ms: Optional[int] = None) -> bool:
         with self._lock:
             if self._state != "pending":
                 return False
             self._state = "started"
+            if self.handed_at_ms is None and at_ms is not None:
+                self.handed_at_ms = at_ms
         self._changed()
         return True
 
@@ -389,6 +394,9 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # last had: what a later flip is offered again for (see
         # inbound._offer_flips).
         self._own_flags = {}
+        # First-seen epoch ms (the client's clock) per message server id,
+        # oldest first (see inbound._note_seen).
+        self._seen_at = {}
         # A voice note held for its transcript: serverId -> (sec_uid,
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}

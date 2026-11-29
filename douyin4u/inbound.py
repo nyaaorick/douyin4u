@@ -7,7 +7,7 @@ through the client's own thread-bound ``self._chat`` (see client.py's module
 docstring on threading). It relies on attributes ``Douyin.__init__`` sets --
 ``_chat``, ``_sink``, ``_first_start_ms``, ``_active_hours``,
 ``_reopen_after``, ``_ids_unreadable_warned``, ``_failed_bubbles``, ``_gap_reads``, ``_own_flags``,
-``_behind_since``, ``_voice_due``, ``_voice_waits``, ``_send_target`` -- and on the client's
+``_seen_at``, ``_behind_since``, ``_voice_due``, ``_voice_waits``, ``_send_target`` -- and on the client's
 ``_open_conversation``, ``_one_to_one_rows`` and ``_guard``.
 
 What counts as *new* is decided in ingest.py, by message id; this module is
@@ -64,6 +64,7 @@ from douyin4u.ingest import (
     is_history,
     messages_after,
     newest_at_ms,
+    newest_message,
     newest_seq,
     panel_is_behind,
     read_panel_messages,
@@ -108,6 +109,10 @@ _GAP_READS_WAITED = 2
 # within minutes of the send, and only a message the page still shows can be
 # seen flipping.
 _OWN_FLAGS_MAX = 1000
+# How many messages' first-seen timestamps (``server_id -> epoch ms``) are
+# kept, the oldest dropped first: enough to cover every message held for a
+# voice transcript, a gap wait, or an unopened conversation on the roster.
+_SEEN_AT_MAX = 4000
 
 
 def _active_row(roster: list):
@@ -139,6 +144,7 @@ class InboundScanMixin:
             logger.error(f"[Douyin4u] the sink did not take the roster, so nothing is read this tick: {e}")
             return
 
+        self._note_roster_seen(roster)
         active = _active_row(roster)
         if active is not None:
             self._drain_open_panel(active["sec_uid"], roster)
@@ -187,6 +193,8 @@ class InboundScanMixin:
             if not sec_uid or row.get("is_group") or sec_uid == skip_sec_uid:
                 continue
             step = roster_step(row, self._sink.position(sec_uid), self._first_start_ms)
+            if step.message is not None:
+                self._note_seen([step.message])
             if step.action == STEP_QUIET and step.message is not None:
                 # Already past the position: only a self_only flip is news.
                 if not self._offer_flips(sec_uid, [step.message]):
@@ -269,6 +277,7 @@ class InboundScanMixin:
         active = _active_row(roster)
         if active is None or not self._changed(active["sec_uid"], active):
             return False
+        self._note_roster_seen([active])
         return self._drain_open_panel(active["sec_uid"], roster)
 
     # ----------------------------------------------------------------- drain
@@ -314,6 +323,7 @@ class InboundScanMixin:
                 self._warn_ids_unreadable(sec_uid)
             return False
 
+        self._note_seen(read.messages)
         self._note_failed_bubbles(sec_uid, read.failed_own)
         row = next((r for r in roster if r.get("sec_uid") == sec_uid), None) or {}
         if not self._offer_flips(sec_uid, read.messages):
@@ -601,8 +611,32 @@ class InboundScanMixin:
             "the page and page/selectors.py needs updating"
         )
 
+    def _note_seen(self, messages) -> None:
+        """Record the first time each message's server id was read on the page
+        (the client's clock), once per id."""
+        if not messages:
+            return
+        at_ms = None
+        for message in messages:
+            if message.server_id not in self._seen_at:
+                if at_ms is None:
+                    at_ms = self._clock()
+                self._seen_at[message.server_id] = at_ms
+        while len(self._seen_at) > _SEEN_AT_MAX:
+            del self._seen_at[next(iter(self._seen_at))]
+
+    def _note_roster_seen(self, roster: list) -> None:
+        messages = []
+        for row in roster:
+            if not row.get("sec_uid") or row.get("is_group"):
+                continue
+            message = newest_message(row)
+            if message is not None:
+                messages.append(message)
+        self._note_seen(messages)
+
     @staticmethod
-    def _dymsg(message) -> DyMsg:
+    def _dymsg(message, seen_at_ms=None) -> DyMsg:
         """One panel message as it is handed out. Whose conversation it is is the sink's ``sec_uid``."""
         return DyMsg(
             id=message.server_id,
@@ -614,13 +648,14 @@ class InboundScanMixin:
             self_only=message.self_only,
             raw_type=message.raw_type,
             image=message.image,
+            seen_at_ms=seen_at_ms,
         )
 
     def _hand_out(self, sec_uid: str, new: list, gap_before=None) -> bool:
         """Hand the new messages to the sink, oldest first, and move the
         fan's position past them; False when the sink refused them.
         ``gap_before`` goes on the first one (see ``DyMsg``)."""
-        messages = [self._dymsg(message) for message in new]
+        messages = [self._dymsg(message, self._seen_at.get(message.server_id)) for message in new]
         if gap_before:
             messages[0] = dataclasses.replace(messages[0], gap_before=gap_before)
         if not self._deliver(sec_uid, messages, new[-1].seq):
@@ -655,7 +690,7 @@ class InboundScanMixin:
                    and (m.server_id in self._own_flags or not is_history(m, self._first_start_ms))]
         if not flipped:
             return True
-        if not self._deliver(sec_uid, [self._dymsg(m) for m in flipped], position):
+        if not self._deliver(sec_uid, [self._dymsg(m, self._seen_at.get(m.server_id)) for m in flipped], position):
             return False
         for message in flipped:
             self._own_flags[message.server_id] = True

@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS messages (
     media_id        TEXT,
     job_id          TEXT,
     gap_before      INTEGER,
+    seen_at_ms      INTEGER,
+    indexed_at_ms   INTEGER,
     UNIQUE (conversation_id, server_id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, seq);
@@ -108,7 +110,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_ms       INTEGER NOT NULL,
     started_ms       INTEGER,
     finished_ms      INTEGER,
-    deadline_ms      INTEGER NOT NULL
+    deadline_ms      INTEGER NOT NULL,
+    timings          TEXT
 );
 CREATE TABLE IF NOT EXISTS job_events (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,12 +144,16 @@ CREATE TABLE IF NOT EXISTS page_events (
 
 _MESSAGE_COLUMNS = (
     "seq, message_id, conversation_id, server_id, source_seq, direction, type, raw_type, text, "
-    "sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id, gap_before"
+    "sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id, gap_before, seen_at_ms, indexed_at_ms"
 )
 # Columns added after the first schema, with their type: an index written
 # before them gains them when it is opened.
-_ADDED_COLUMNS = {"messages": (("gap_before", "INTEGER"),), "chats": (("last_seq", "INTEGER"),)}
-_JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation")
+_ADDED_COLUMNS = {
+    "messages": (("gap_before", "INTEGER"), ("seen_at_ms", "INTEGER"), ("indexed_at_ms", "INTEGER")),
+    "chats": (("last_seq", "INTEGER"),),
+    "jobs": (("timings", "TEXT"),),
+}
+_JOB_JSON = ("payload", "blocked_reason", "result", "error", "reconciliation", "timings")
 # An own message may claim, by text, a ledger line written within this long of
 # the message's own time, either side (clock skew, a late listener). Later:
 # an old message with the same words is not this send's line. Earlier: a line
@@ -164,7 +171,8 @@ _LEDGER_IMAGE_LATE_MS = 120_000
 _MESSAGE_SELECT = (
     "SELECT m.seq, m.message_id, m.conversation_id, m.server_id, m.source_seq, m.direction, m.type, "
     "m.raw_type, m.text, m.sent_at_ms, m.observed_at_ms, m.origin, m.self_only, m.media_id, m.job_id, "
-    "m.gap_before, c.display_name AS chat_name FROM messages m LEFT JOIN chats c ON c.conversation_id = m.conversation_id"
+    "m.gap_before, m.seen_at_ms, m.indexed_at_ms, c.display_name AS chat_name "
+    "FROM messages m LEFT JOIN chats c ON c.conversation_id = m.conversation_id"
 )
 
 
@@ -385,11 +393,13 @@ class Store:
                           if msg.is_self else (None, None))
         cursor = db.execute(
             "INSERT INTO messages (message_id, conversation_id, server_id, source_seq, direction, type, "
-            "raw_type, text, sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id, gap_before) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "raw_type, text, sent_at_ms, observed_at_ms, origin, self_only, media_id, job_id, gap_before, "
+            "seen_at_ms, indexed_at_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (message_id, conversation_id, msg.server_id, msg.seq,
              "outbound" if msg.is_self else "inbound", msg.type, msg.raw_type, msg.text,
-             msg.created_at_ms, at, origin, int(bool(msg.self_only)), media_id, job_id, msg.gap_before),
+             msg.created_at_ms, at, origin, int(bool(msg.self_only)), media_id, job_id, msg.gap_before,
+             msg.seen_at_ms, at),
         )
         if msg.created_at_ms is not None:
             db.execute("UPDATE chats SET last_message_at_ms = MAX(COALESCE(last_message_at_ms, 0), ?) "

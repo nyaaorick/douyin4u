@@ -295,7 +295,45 @@ def test_a_fan_message_on_the_page_comes_out_through_the_cursor(agent):
     got = {(m["conversation_id"], m["text"], m["direction"], m["origin"]) for m in seen}
     assert got == {(FAN, "新消息", "inbound", None), (OTHER, "你好呀", "inbound", None)}
     assert all("gap_before" not in m for m in seen)  # history before first sight is not a gap
+    for message in seen:
+        timings = message["timings"]
+        assert isinstance(timings["seen_at"], int) and isinstance(timings["indexed_at"], int)
+        assert timings["seen_at"] <= timings["indexed_at"]
     assert _fake_state(page)["active"] == FAN  # nothing was opened to read OTHER
+
+
+def test_a_two_line_send_text_job_reports_ordered_write_once_timings(agent):
+    """D4U-11a acceptance #1: a two-line reply on the fake page reports every stage timestamp
+    in order and never overwrites them once written."""
+    agent, page = agent
+    agent.ready_with(FAN)
+    cursor = agent.latest_cursor()
+
+    sent = agent.send("douyin_send_text", conversation_id=FAN, request_id=f"e2e-2line-{uuid.uuid4().hex[:8]}",
+                      text="第一行\n第二行", wait_ms=60000)
+    job = agent.job_at_rest(sent["job"])
+
+    assert job["state"] == "locally_confirmed", job
+    assert (job["result"]["lines_total"], job["result"]["lines_sent"]) == (2, 2)
+    got = agent.data("douyin_get_job", job_id=job["job_id"])["job"]
+    t = got["timings"]
+    assert len(t["lines"]) == 2
+    l0, l1 = t["lines"]
+    stamps = [
+        t["queued_at"], t["handed_at"], t["started_at"],
+        l0["first_key_at"], l0["enter_at"], l0["confirmed_at"],
+        l1["first_key_at"], l1["enter_at"], l1["confirmed_at"],
+        t["ended_at"],
+    ]
+    assert all(isinstance(v, int) for v in stamps), t
+    assert stamps == sorted(stamps), t
+
+    # Once the outbound messages are ingested (updating confirmation.message_id), timings stay identical.
+    seen = agent.next_messages(cursor, conversation_id=FAN,
+                               until=lambda msgs: sum(m["text"] in ("第一行", "第二行") for m in msgs) >= 2)
+    assert all(isinstance(m["timings"]["seen_at"], int) and isinstance(m["timings"]["indexed_at"], int) for m in seen)
+    later = agent.data("douyin_get_job", job_id=job["job_id"])["job"]
+    assert later["timings"] == t
 
 
 def test_a_send_text_job_is_locally_confirmed_and_its_message_reads_api(agent):
