@@ -17,7 +17,6 @@ Clauses proven here:
   password file once it has read it, so a start again has to put it back).
 """
 
-import json
 import re
 import shutil
 import subprocess
@@ -175,14 +174,6 @@ def _pids(stack, name, extra="-"):
     return [int(p) for p in stack.exec("python3", "-c", PIDS, name, extra).stdout.split()]
 
 
-def _inspect(stack):
-    state = json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .State}}", stack.container_id()],
-                                      capture_output=True, text=True, check=True).stdout)
-    return state["StartedAt"], state["Running"], json.loads(subprocess.run(
-        ["docker", "inspect", "-f", "{{json .RestartCount}}", stack.container_id()],
-        capture_output=True, text=True, check=True).stdout)
-
-
 def _until(predicate, seconds, what):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -205,7 +196,7 @@ def test_a_crashed_x11vnc_or_websockify_is_started_again_in_place_and_nothing_el
     stack = idle_stack
     pytest.importorskip("cryptography")
     assert _vnc_login(stack, stack.password) == 0
-    started, running, restarts = _inspect(stack)
+    started, running, restarts = stack.inspect_state()
     service_before = _pids(stack, "sleep", "infinity")
     vnc_before, web_before = _pids(stack, "x11vnc"), _pids(stack, "websockify")
     assert running and len(vnc_before) == 1 and len(web_before) == 1 and len(service_before) == 1
@@ -216,7 +207,7 @@ def test_a_crashed_x11vnc_or_websockify_is_started_again_in_place_and_nothing_el
     _until(lambda: _pids(stack, "x11vnc") not in ([], vnc_before) and _pids(stack, "websockify") not in ([], web_before),
            40, "x11vnc and websockify to be started again")
     _until(lambda: _try_login(stack), 40, "noVNC to take the password again")
-    assert (_inspect(stack), _pids(stack, "sleep", "infinity")) == ((started, True, restarts), service_before)
+    assert (stack.inspect_state(), _pids(stack, "sleep", "infinity")) == ((started, True, restarts), service_before)
     assert stack.exec("test", "-e", "/run/douyin4u/vnc-password", check=False).returncode != 0  # read and deleted again
 
 
