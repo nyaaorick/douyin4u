@@ -166,6 +166,83 @@ page. It runs on volumes of its own (`douyin4u-fake-profile`,
 profile, never reaches the real service; `down --volumes` with both files
 removes only those.
 
+### Running natively on macOS (development)
+
+For local development you can run `python -m douyin4u.service` directly on
+macOS without Docker, driving a local Chrome binary (such as Chrome for
+Testing) on your desktop.
+
+**1. Install the dev environment** (see [Development and tests](#development-and-tests)
+below):
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[mcp,test]'
+```
+
+**2. Keep the profile and data directories outside the repo.** Both
+`DOUYIN4U_PROFILE_DIR` and `DOUYIN4U_DATA_DIR` must be absolute paths and
+must live outside the git checkout, for example under
+`$HOME/.local/share/douyin4u/`:
+
+- `$HOME/.local/share/douyin4u/profile` (`DOUYIN4U_PROFILE_DIR`): Chrome's
+  dedicated profile holding the logged-in Douyin session. Treat it as a
+  credential — never place it inside the repo or commit it to git, and do not
+  point it at your everyday Chrome profile.
+- `$HOME/.local/share/douyin4u/data` (`DOUYIN4U_DATA_DIR`): the SQLite
+  message index, uploads and captures. Each index is bound to the host of its
+  `DOUYIN4U_CHAT_URL`; use separate directories (for example under `/tmp` or
+  `$HOME/.cache/douyin4u/fake/`) when testing against `tests/fake_douyin/server.py`
+  so fake data never mixes with a real account.
+
+**3. Set the environment variables and start the service.** Pass
+`docker/chrome-flags` via `DOUYIN4U_CHROME_FLAGS_FILE` so Chrome starts with
+the same flags as in the container (leaving it unset is also supported: the
+launcher adds only `--user-data-dir`, `--remote-debugging-port` and the chat
+URL, and initializes Chrome's `First Run` sentinel in the profile so no
+`chrome://intro/welcome` tab opens). Leave `DOUYIN4U_DISPLAY` unset on macOS:
+without an X display, `douyin_get_screenshot` returns `RUNTIME_UNAVAILABLE`
+(`component: "display"`) by contract while the account still reaches `ready`.
+
+| Variable | Required | Notes |
+|---|---|---|
+| `DOUYIN4U_MCP_TOKEN` | Yes | Bearer token, ASCII, at least 32 characters (e.g. `openssl rand -hex 16`) |
+| `DOUYIN4U_CHROME` | Yes | Full path to the browser executable inside the `.app` bundle (not the `.app` folder itself) |
+| `DOUYIN4U_PROFILE_DIR` | Yes | Absolute path outside the repo for the dedicated Chrome profile |
+| `DOUYIN4U_DATA_DIR` | Yes | Absolute path outside the repo for the SQLite index and media state |
+| `DOUYIN4U_CDP_PORT` | Yes | Loopback debug port, `1`–`65535`, never `9222` (e.g. `38917`) |
+| `DOUYIN4U_CHROME_FLAGS_FILE` | Recommended | Path to `docker/chrome-flags` to match container launch flags |
+| `DOUYIN4U_ACTIVE_HOURS` | Recommended | Creator's active window, `HH:MM-HH:MM` in local time; unset never opens conversations |
+| `DOUYIN4U_MAX_SENDS_PER_HOUR`, `DOUYIN4U_MAX_SENDS_PER_DAY` | Recommended | Hard send caps; if either is unset, all sends are refused (`UNSUPPORTED`) |
+| `DOUYIN4U_HOST`, `DOUYIN4U_PORT` | Optional | Listen address and port (default `127.0.0.1` and `8080`) |
+| `DOUYIN4U_CHAT_URL` | Optional | Defaults to `https://www.douyin.com/chat?isPopup=1`; set to `http://127.0.0.1:<port>/chat?isPopup=1` for the fake page |
+
+```bash
+export DOUYIN4U_MCP_TOKEN=$(openssl rand -hex 16)
+export DOUYIN4U_CHROME="/path/to/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+export DOUYIN4U_CHROME_FLAGS_FILE="$(pwd)/docker/chrome-flags"
+export DOUYIN4U_PROFILE_DIR="$HOME/.local/share/douyin4u/profile"
+export DOUYIN4U_DATA_DIR="$HOME/.local/share/douyin4u/data"
+export DOUYIN4U_CDP_PORT=38917
+export DOUYIN4U_ACTIVE_HOURS="09:00-23:30"
+export DOUYIN4U_MAX_SENDS_PER_HOUR=10
+export DOUYIN4U_MAX_SENDS_PER_DAY=50
+# Optional: set DOUYIN4U_CHAT_URL="http://127.0.0.1:8765/chat?isPopup=1" to drive tests/fake_douyin/server.py
+# Leave DOUYIN4U_DISPLAY unset on macOS (no X server).
+
+.venv/bin/python -m douyin4u.service
+```
+
+**4. Log in with your own account.** The service starts Chrome on your desktop
+directly on the chat page tab and never logs in on its own. Scan the QR code
+in that browser window with the Douyin app, and complete any second
+verification (face or SMS code) directly in the window — no noVNC or SSH
+tunnel is needed natively. `douyin_account_status` reads `logged_out` until
+the scan, `restricted` (`complete_security_verification`) during second
+verification, and `ready` once complete. The session stays in
+`DOUYIN4U_PROFILE_DIR` across restarts; stop the service with `Ctrl+C` (or
+`SIGTERM`) so Chrome flushes the profile cleanly before exiting.
+
 ## Configuration
 
 The service reads its settings from its environment, all under the
