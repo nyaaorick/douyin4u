@@ -280,6 +280,30 @@ def test_gap_before_survives_an_index_made_before_the_field(tmp_path):
     assert m["gap_before"] == 8
 
 
+def test_message_timings_reports_seen_at_and_indexed_at_and_nulls_for_pre_upgrade_rows(tmp_path):
+    """douyin_list_messages (11a): epoch ms timings on new messages; both null for messages indexed before the field."""
+    import sqlite3
+
+    path = str(tmp_path / "index.sqlite3")
+    first = Store(path, clock=lambda: 1_700_000_001_000)
+    first.on_messages(FAN, [msg("before", 1)], position=1)
+    first.close()
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE messages DROP COLUMN seen_at_ms")
+        db.execute("ALTER TABLE messages DROP COLUMN indexed_at_ms")
+
+    again = Store(path, clock=lambda: 1_700_000_005_000)
+    again.on_messages(
+        FAN,
+        [dataclasses.replace(msg("after", 2), seen_at_ms=1_700_000_004_700)],
+        position=2,
+    )
+    old_msg, new_msg = call_messages(Ctx(again))["messages"]
+    assert old_msg["timings"] == {"seen_at": None, "indexed_at": None}
+    assert new_msg["timings"] == {"seen_at": 1_700_000_004_700, "indexed_at": 1_700_000_005_000}
+    again.close()
+
+
 def test_a_voice_note_without_transcript_has_null_text(ctx, store):
     store.on_messages(FAN, [PageMessage(server_id="v", seq=1, is_self=False, type="voice")], position=1)
     (m,) = call_messages(ctx)["messages"]

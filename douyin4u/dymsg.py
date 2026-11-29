@@ -54,6 +54,8 @@ class DyMsg:
     ``id`` is Douyin's own ``serverId``; ``seq`` its server-assigned position
     in the conversation, which is what "new" is decided on (see ingest.py).
     ``created_at_ms`` is the send time as the page reports it, or None.
+    ``seen_at_ms`` is when the page thread first read this message's id on the
+    page (the client's clock, epoch ms), or None.
     """
 
     id: str
@@ -66,3 +68,4 @@ class DyMsg:
     raw_type: Optional[int] = None
     image: Optional[DyImage] = None
     gap_before: Optional[int] = None
+    seen_at_ms: Optional[int] = None

@@ -124,11 +124,61 @@ def _sha(*parts) -> str:
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def _empty_line_timings() -> dict:
+    return {"first_key_at": None, "enter_at": None, "confirmed_at": None}
+
+
+def _new_timings(queued_at: Optional[int], lines_total: int) -> dict:
+    return {
+        "queued_at": queued_at,
+        "handed_at": None,
+        "started_at": None,
+        "lines": [_empty_line_timings() for _ in range(lines_total)],
+        "ended_at": None,
+    }
+
+
+def _merge_timings(job: dict, *, handed_at: Optional[int] = None, started_at: Optional[int] = None,
+                   lines=(), ended_at: Optional[int] = None) -> dict:
+    """Merge stage timestamps into ``job['timings']`` with write-once semantics:
+    every non-null field already written stays unchanged."""
+    existing = job.get("timings")
+    if existing is None:
+        merged = _new_timings(None, job["lines_total"])
+    else:
+        merged = {
+            "queued_at": existing.get("queued_at"),
+            "handed_at": existing.get("handed_at"),
+            "started_at": existing.get("started_at"),
+            "lines": [dict(entry) for entry in (existing.get("lines") or [])],
+            "ended_at": existing.get("ended_at"),
+        }
+        while len(merged["lines"]) < job["lines_total"]:
+            merged["lines"].append(_empty_line_timings())
+    if merged["handed_at"] is None and handed_at is not None:
+        merged["handed_at"] = handed_at
+    if merged["started_at"] is None and started_at is not None:
+        merged["started_at"] = started_at
+    for line in lines:
+        if 0 <= line.index < len(merged["lines"]):
+            slot = merged["lines"][line.index]
+            if slot["first_key_at"] is None and line.first_key_at_ms is not None:
+                slot["first_key_at"] = line.first_key_at_ms
+            if slot["enter_at"] is None and line.enter_at_ms is not None:
+                slot["enter_at"] = line.enter_at_ms
+            if slot["confirmed_at"] is None and line.confirmed_at_ms is not None:
+                slot["confirmed_at"] = line.confirmed_at_ms
+    if merged["ended_at"] is None and ended_at is not None:
+        merged["ended_at"] = ended_at
+    return merged
+
+
 def job_out(job: dict, account_id: str, events=None) -> dict:
     """The contract's ``Job``."""
     def stamp(ms):
         return None if ms is None else ms_to_timestamp(ms)
 
+    timings = _merge_timings(job)
     return {
         "job_id": job["job_id"], "type": job["type"], "state": job["state"],
         "request_id": job["request_id"], "account_id": account_id,
@@ -141,6 +191,7 @@ def job_out(job: dict, account_id: str, events=None) -> dict:
         "blocked_reason": job["blocked_reason"], "result": job["result"], "error": job["error"],
         "reconciliation": job["reconciliation"],
         "retry_of": job["retry_of"], "retried_by": job["retried_by"],
+        "timings": timings,
         "events": None if events is None else [
             {"seq": e["seq"], "at": ms_to_timestamp(e["at_ms"]), "from_state": e["from_state"],
              "to_state": e["to_state"], "step": e["step"], "detail": e["detail"], "capture_id": None}
@@ -194,11 +245,14 @@ class Jobs:
         """A send that will never report: ``unknown``, ``executor_interrupted``, to reconcile."""
         seen = sum(1 for r in self._store.sent_lines_of(job["job_id"]) if r["confirmed"] or r["matched_message_id"])
         details = {"cause": "executor_interrupted", "lines_sent": seen, "lines_total": job["lines_total"]}
+        now = self._clock()
         if self._store.transition(job["job_id"], (job["state"],), "unknown",
                                   {"error": _error("OUTCOME_UNKNOWN", details), "lines_sent": seen,
                                    "attempt": max(job["attempt"], 1), "commit_attempted": 1,
-                                   "reconciliation": self._pending()}, detail={"cause": "executor_interrupted"}):
-            self._next_check[job["job_id"]] = self._clock()
+                                   "reconciliation": self._pending(),
+                                   "timings": _merge_timings(job, ended_at=now)},
+                                  detail={"cause": "executor_interrupted"}):
+            self._next_check[job["job_id"]] = now
             self._notify()
 
     def start(self) -> None:
@@ -283,6 +337,7 @@ class Jobs:
                 "lines_total": lines_total, "max_attempts": MAX_ATTEMPTS, "retry_of": inp.retry_of,
                 "blocked_reason": self._blocked_reason(self._service.evaluate()[1]),
                 "created_ms": now, "updated_ms": now, "deadline_ms": now + ttl * 1000,
+                "timings": _new_timings(now, lines_total),
             }
             try:
                 job = self._store.create_job(fields, retry_of=inp.retry_of)
@@ -380,7 +435,9 @@ class Jobs:
                 if not current[2].cancel():
                     raise ServiceError("JOB_NOT_CANCELLABLE", "The send has started.", details={"state": "running"})
                 self._withdrawn.add(job_id)
-            done = self._store.transition(job_id, ("queued",), "cancelled", {"finished_ms": self._clock()},
+            now = self._clock()
+            done = self._store.transition(job_id, ("queued",), "cancelled",
+                                          {"finished_ms": now, "timings": _merge_timings(job, ended_at=now)},
                                           detail={"reason": reason} if reason else None)
         if done is None:
             job = self.get(job_id=job_id)
@@ -489,8 +546,10 @@ class Jobs:
 
     def _expire_one(self, job: dict) -> None:
         error = _error("JOB_EXPIRED", {"deadline_at": ms_to_timestamp(job["deadline_ms"])})
+        now = self._clock()
         if self._store.transition(job["job_id"], ("queued",), "failed",
-                                  {"error": error, "finished_ms": self._clock()}):
+                                  {"error": error, "finished_ms": now,
+                                   "timings": _merge_timings(job, ended_at=now)}):
             self._notify()
 
     def _run(self, job_id: str) -> None:
@@ -502,7 +561,10 @@ class Jobs:
             if refusal is not None:
                 # Never running, no commit marker: nothing was typed.
                 error = ServiceError(**refusal).to_object()
-                self._store.transition(job_id, ("queued",), "failed", {"error": error, "finished_ms": self._clock()},
+                now = self._clock()
+                self._store.transition(job_id, ("queued",), "failed",
+                                       {"error": error, "finished_ms": now,
+                                        "timings": _merge_timings(job, ended_at=now)},
                                        detail={"code": error["code"], "reason": error["details"]["reason"]})
                 self._notify()
                 return
@@ -526,10 +588,21 @@ class Jobs:
             # From here the page thread may be typing: the job never stays
             # queued (it would be handed over again) and never stays running
             # with its outcome unwritten, whatever the disk says.
-            running = self._durably(f"{job_id}: the running write", lambda: self._store.transition(
-                job_id, ("queued",), "running",
-                {"started_ms": self._clock(), "attempt": job["attempt"] + 1, "commit_attempted": 1},
-                step="send_started"))
+            running_at = self._clock()
+            handed_at = getattr(handle, "handed_at_ms", None)
+            if handed_at is None:
+                handed_at = running_at
+            timings = _merge_timings(job, handed_at=handed_at, started_at=running_at)
+            try:
+                running = self._durably(f"{job_id}: the running write", lambda: self._store.transition(
+                    job_id, ("queued",), "running",
+                    {"started_ms": running_at, "attempt": job["attempt"] + 1, "commit_attempted": 1,
+                     "timings": timings},
+                    step="send_started"))
+            finally:
+                ack = getattr(handle, "_running_ack", None)
+                if ack is not None:
+                    ack.set()
             self._notify()
             if running is None:
                 if not self._stop.is_set():
@@ -538,6 +611,9 @@ class Jobs:
             if self._wait_for_done(running, handle):
                 self._durably(f"{job_id}: the outcome write", lambda: self._finish(job_id, handle.outcome))
         finally:
+            ack = getattr(handle, "_running_ack", None)
+            if ack is not None:
+                ack.set()
             with self._lock:
                 # A send the page thread still holds, started and not ended (the
                 # service is stopping, or gave it up as interrupted), stays
@@ -649,16 +725,20 @@ class Jobs:
         now = self._clock()
         if broken or any(line.outcome == "unconfirmed" for line in lines):
             cause = "adapter_error_after_commit" if broken or outcome.raised else "confirm_timeout"
+            timings = _merge_timings(job, lines=lines, ended_at=now)
             self._store.transition(job_id, ("running",), "unknown",
                                    {"error": _error("OUTCOME_UNKNOWN", {"cause": cause, **counts}),
-                                    "lines_sent": sent, "reconciliation": self._pending()},
+                                    "lines_sent": sent, "reconciliation": self._pending(),
+                                    "timings": timings},
                                    step="local_result_observed", detail={"cause": cause, **counts})
             self._next_check[job_id] = now
             self._reconcile(job_id, count=True)
         elif total and sent == total:
+            timings = _merge_timings(job, lines=lines, ended_at=now)
             self._store.transition(job_id, ("running",), "locally_confirmed",
                                    {"result": self._result(job_id, total, sent), "lines_sent": sent,
-                                    "finished_ms": now}, step="local_result_observed", detail=counts)
+                                    "finished_ms": now, "timings": timings},
+                                   step="local_result_observed", detail=counts)
         elif sent == 0:
             first = lines[0] if lines else None
             if first is not None and first.outcome == "not_sent" and first.reason == "suspended":
@@ -674,9 +754,11 @@ class Jobs:
                                         or {"code": "ACCOUNT_NOT_READY", "account_state": derived.state}},
                                        detail={"reason": "suspended"})
             else:
-                self._fail(job_id, self._first_failure(job, first), now, counts)
+                self._fail(job_id, self._first_failure(job, first), now, counts,
+                           _merge_timings(job, lines=lines, ended_at=now))
         else:
-            self._fail(job_id, _error("SEND_PARTIAL", counts), now, counts)
+            self._fail(job_id, _error("SEND_PARTIAL", counts), now, counts,
+                       _merge_timings(job, lines=lines, ended_at=now))
         self._notify()
 
     def _first_failure(self, job: dict, first) -> dict:
@@ -688,9 +770,10 @@ class Jobs:
             return _error(code, {"conversation_id": job["conversation_id"], "identity_status": "stale"})
         return _error(code, {"step": reason or "send", "line_index": first.index if first else 0})
 
-    def _fail(self, job_id: str, error: dict, now: int, counts: dict) -> None:
+    def _fail(self, job_id: str, error: dict, now: int, counts: dict, timings: dict) -> None:
         self._store.transition(job_id, ("running",), "failed",
-                               {"error": error, "lines_sent": counts["lines_sent"], "finished_ms": now},
+                               {"error": error, "lines_sent": counts["lines_sent"], "finished_ms": now,
+                                "timings": timings},
                                step="local_result_observed", detail={"code": error["code"], **counts})
 
     def _result(self, job_id: str, total: int, sent: int) -> dict:

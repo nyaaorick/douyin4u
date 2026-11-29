@@ -158,7 +158,10 @@ def test_a_reply_made_only_of_emoji_passes_on_presence_alone():
 def test_a_typed_line_confirmed_by_its_own_new_bubble_counts_as_sent(client):
     client._page = FakeSendPage()
 
-    assert client._type_and_send_line("你好呀") == ("你好呀", LINE_SENT, "", True)
+    outcome = client._type_and_send_line("你好呀")
+
+    assert (outcome.line, outcome.outcome, outcome.reason, outcome.entered) == ("你好呀", LINE_SENT, "", True)
+    assert outcome.first_key_at_ms <= outcome.enter_at_ms <= outcome.confirmed_at_ms
     assert client._page.delivered == ["你好呀"]
 
 
@@ -422,7 +425,8 @@ def test_a_line_whose_send_raised_after_its_enter_is_unconfirmed(client):
     report = client._send_now("fan1", "一\n二\n三")
 
     assert (report.sent, len(report.lines)) == (1, 3)
-    assert report.outcomes[1] == ("二", LINE_UNCONFIRMED, "error_after_enter", True)
+    o = report.outcomes[1]
+    assert (o.line, o.outcome, o.reason, o.entered) == ("二", LINE_UNCONFIRMED, "error_after_enter", True)
 
 
 # ------------------------------------------------- Enter, and no bubble yet
@@ -767,3 +771,60 @@ def test_a_text_line_still_gives_up_at_2_7_s():
 
     assert (outcome.outcome, outcome.reason, outcome.entered) == (LINE_UNCONFIRMED, "confirm_timeout", True)
     assert chat.waited_ms == 2_700
+
+
+# ------------------------------------------------------- stage timings (11a)
+def test_send_line_records_first_key_enter_and_confirmed_timestamps():
+    from douyin4u.outbound import send_line
+
+    ticks = iter([1000, 1500, 1800])
+    page = FakeSendPage()
+    outcome = send_line(ChatPage(page), "你好", clock=lambda: next(ticks))
+
+    assert outcome.outcome == LINE_SENT
+    assert (outcome.first_key_at_ms, outcome.enter_at_ms, outcome.confirmed_at_ms) == (1000, 1500, 1800)
+
+
+def test_send_line_leaves_confirmed_at_null_when_unconfirmed_or_refused():
+    from douyin4u.outbound import send_line
+
+    for behaviour, expected_outcome in (("empty_only", LINE_UNCONFIRMED), ("keep", LINE_NOT_SENT)):
+        ticks = iter([2000, 2400])
+        page = FakeSendPage(enter_behaviour=behaviour)
+        outcome = send_line(ChatPage(page), "你好", clock=lambda: next(ticks))
+        assert outcome.outcome == expected_outcome
+        assert (outcome.first_key_at_ms, outcome.enter_at_ms, outcome.confirmed_at_ms) == (2000, 2400, None)
+
+
+def test_send_line_leaves_timings_null_when_stopped_before_first_key():
+    from douyin4u.outbound import send_line
+
+    page = FakeSendPage(focus_after_click=False)
+    outcome = send_line(ChatPage(page), "你好", clock=lambda: 9999)
+
+    assert outcome.outcome == LINE_NOT_SENT
+    assert (outcome.first_key_at_ms, outcome.enter_at_ms, outcome.confirmed_at_ms) == (None, None, None)
+
+
+def test_send_image_line_records_click_and_confirmed_timestamps():
+    from douyin4u.outbound import ImageLine, send_image_line
+
+    chat = _TimedPanel(lambda ms: _image_bubble("" if ms >= 500 else "sending", "img-1" if ms >= 500 else ""))
+    outcome = send_image_line(chat, ImageLine(IMAGE), "小明", guard=lambda: "", clock=lambda: 5000 + chat.clock_ms)
+
+    assert outcome.outcome == LINE_SENT
+    assert outcome.first_key_at_ms is None
+    assert outcome.enter_at_ms == 5000 + chat.clicked_at
+    assert outcome.confirmed_at_ms == outcome.enter_at_ms + 500
+
+
+def test_send_handle_records_handed_at_once():
+    from douyin4u.client import SendHandle
+
+    handle = SendHandle("fan1", "你好")
+    assert handle.handed_at_ms is None
+    assert handle._claim(1100) is True
+    assert handle.handed_at_ms == 1100
+    handle._release()
+    assert handle._claim(2200) is True
+    assert handle.handed_at_ms == 1100  # write-once: release and re-claim keeps first value

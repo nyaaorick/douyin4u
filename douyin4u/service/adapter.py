@@ -82,6 +82,10 @@ logger = logging.getLogger(__name__)
 # compose gives the container 30 s, and Chrome's own stop may take 15 of them
 # (SIGTERM, 10 s, SIGKILL, 5 s).
 STOP_WAIT_SECONDS = 5.0
+# How long the page thread waits after claiming a send for the job executor
+# to persist ``running`` (and its started_at) before typing begins: normally a
+# few milliseconds, bounded so a failing disk never stalls the page thread.
+_RUNNING_ACK_WAIT_S = 0.5
 
 # ============================================================ the outcome table
 # Why a line never reached its Enter, in the library's words -> the port's.
@@ -103,19 +107,24 @@ RAISED_REASONS = (REASON_RAISED, REASON_ERROR_AFTER_ENTER, REASON_ENTER_FAILED)
 
 def line_result(index: int, line: LineOutcome) -> LineResult:
     """One line's outcome in the port's vocabulary (``port.LineResult``)."""
+    timings = {
+        "first_key_at_ms": line.first_key_at_ms,
+        "enter_at_ms": line.enter_at_ms,
+        "confirmed_at_ms": line.confirmed_at_ms,
+    }
     if line.entered:
         if line.outcome == LINE_SENT:
-            return LineResult(index, "sent")
+            return LineResult(index, "sent", **timings)
         if line.outcome == LINE_NOT_SENT and line.reason == REASON_REFUSED:
-            return LineResult(index, "rejected")
+            return LineResult(index, "rejected", **timings)
         # Enter was pressed and nothing says the line stayed: it may be on
         # the fan's screen.
-        return LineResult(index, "unconfirmed")
+        return LineResult(index, "unconfirmed", **timings)
     if line.outcome == LINE_NOT_SENT:
-        return LineResult(index, "not_sent", NOT_SENT_REASONS.get(line.reason, NOT_SENT_OTHERWISE))
+        return LineResult(index, "not_sent", NOT_SENT_REASONS.get(line.reason, NOT_SENT_OTHERWISE), **timings)
     # "sent" or "unconfirmed" with no Enter is a claim the library never
     # makes; read it the safe way.
-    return LineResult(index, "unconfirmed")
+    return LineResult(index, "unconfirmed", **timings)
 
 
 def _given_back(total: int) -> SendOutcome:
@@ -152,7 +161,7 @@ def page_message(msg) -> PageMessage:
         image = PageImage(skey=msg.image.skey, urls=dict(msg.image.urls), data_size=msg.image.data_size)
     return PageMessage(server_id=msg.id, seq=msg.seq, is_self=msg.is_self, type=msg.type, text=msg.content,
                        raw_type=msg.raw_type, created_at_ms=msg.created_at_ms, self_only=msg.self_only,
-                       image=image, gap_before=msg.gap_before)
+                       image=image, gap_before=msg.gap_before, seen_at_ms=msg.seen_at_ms)
 
 
 class LibrarySink:
@@ -188,15 +197,18 @@ class _Send:
     lines the page thread reported entered, which is each one's index.
     """
 
-    def __init__(self, conversation_id: str, total: int):
+    def __init__(self, conversation_id: str, total: int, *, wait_running: bool = False):
         self.conversation_id = conversation_id
         self.total = total
         self.started = threading.Event()
         self.done = threading.Event()
         self.outcome: Optional[SendOutcome] = None
+        self.handed_at_ms: Optional[int] = None
         self.entered = 0
         self.library = None
         self._given_back = False
+        self._wait_running = wait_running
+        self._running_ack = threading.Event()
 
     def cancel(self) -> bool:
         """True: withdrawn, it will never run. False once the page thread has it."""
@@ -209,8 +221,13 @@ class _Send:
                 self.outcome = (_given_back(self.total) if self._given_back
                                 else send_outcome(library.result, self.total, self.entered))
             self.done.set()
+            self._running_ack.set()
         elif library.started:
+            if self.handed_at_ms is None and library.handed_at_ms is not None:
+                self.handed_at_ms = library.handed_at_ms
             self.started.set()
+            if self._wait_running:
+                self._running_ack.wait(_RUNNING_ACK_WAIT_S)
         elif self.started.is_set():
             # Given back unstarted: withdrawn here, so only the service's own
             # queue holds it. The cancel ends it, and comes back through this
@@ -263,6 +280,7 @@ class DouyinChannel:
         with self._lock:
             unfinished = list(self._unfinished)
         for send in unfinished:
+            send._running_ack.set()
             send.cancel()
         if self._client is not None:
             self._client.cleanup(wait_seconds=STOP_WAIT_SECONDS)
@@ -290,12 +308,14 @@ class DouyinChannel:
             # The service splits a reply with the library's reply_lines; lines
             # the library would split otherwise would be a different send.
             raise ValueError("the lines are not ones the library sends as given (one stripped, non-empty line each)")
-        send = self._track(_Send(conversation_id, len(lines)))
+        wait_running = bool(getattr(self._sink, "has_job_executor", False))
+        send = self._track(_Send(conversation_id, len(lines), wait_running=wait_running))
         send.library = self._client.submit_text(text, conversation_id, on_change=self._changed(send))
         return send
 
     def submit_image(self, conversation_id: str, path: str) -> _Send:
-        send = self._track(_Send(conversation_id, 1))
+        wait_running = bool(getattr(self._sink, "has_job_executor", False))
+        send = self._track(_Send(conversation_id, 1, wait_running=wait_running))
         send.library = self._client.submit_image(conversation_id, path, on_change=self._changed(send))
         return send
 

@@ -142,6 +142,7 @@ def message_out(row: dict, account_id: str) -> dict:
         # messages only; an inbound message has none to report.
         "origin": row["origin"] if is_self else None,
         "self_only": bool(row["self_only"]),
+        "timings": {"seen_at": row.get("seen_at_ms"), "indexed_at": row.get("indexed_at_ms")},
     }
     if row.get("gap_before") is not None:
         # Only on the first message delivered past a gap: absent, not null,

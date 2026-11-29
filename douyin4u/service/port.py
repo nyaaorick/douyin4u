@@ -146,6 +146,7 @@ class PageMessage:
     self_only: bool = False
     image: Optional[PageImage] = field(default=None)
     gap_before: Optional[int] = None
+    seen_at_ms: Optional[int] = None
 
 
 # ================================================================ sending
@@ -169,6 +170,9 @@ class LineResult:
     outcome: str
     reason: Optional[str] = None
     server_id: Optional[str] = None
+    first_key_at_ms: Optional[int] = None
+    enter_at_ms: Optional[int] = None
+    confirmed_at_ms: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -189,14 +193,16 @@ class SendHandle(Protocol):
     """One queued send, from submission to its outcome.
 
     ``started`` is set by the page thread before the first keystroke;
-    ``cancel()`` withdraws a send that has not started (True: it will never
-    run) and refuses one that has; ``done`` is set once ``outcome`` holds the
-    result. Thread-safe.
+    ``handed_at_ms`` is when the page thread claimed the send (epoch ms),
+    or None before it did; ``cancel()`` withdraws a send that has not started
+    (True: it will never run) and refuses one that has; ``done`` is set once
+    ``outcome`` holds the result. Thread-safe.
     """
 
     started: threading.Event
     done: threading.Event
     outcome: Optional[SendOutcome]
+    handed_at_ms: Optional[int]
 
     def cancel(self) -> bool: ...
 

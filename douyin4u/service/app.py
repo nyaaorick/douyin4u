@@ -75,6 +75,10 @@ class Sink:
         self._lock = threading.Lock()
         self._failing = set()
 
+    @property
+    def has_job_executor(self) -> bool:
+        return self._service.jobs.running
+
     def first_start_ms(self) -> Optional[int]:
         return self._service.store.first_start_ms()
 

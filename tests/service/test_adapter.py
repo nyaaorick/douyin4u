@@ -275,9 +275,9 @@ def test_a_message_maps_to_the_port_image_and_gap_included():
     image = DyImage(skey="ab" * 32, urls={"large": "https://p3-sign.douyinpic.com/l"}, data_size=1234)
     msgs = [
         DyMsg(id="s40", seq=40, type="image", content=None, is_self=False, created_at_ms=5,
-              raw_type=27, image=image, gap_before=36),
+              raw_type=27, image=image, gap_before=36, seen_at_ms=50),
         DyMsg(id="s41", seq=41, type="text", content="我的", is_self=True, created_at_ms=6,
-              self_only=True, raw_type=7),
+              self_only=True, raw_type=7, seen_at_ms=60),
     ]
     LibrarySink(ingest).on_messages(FAN, msgs, 41)
     (_, conversation, page_messages, position), = ingest.calls
@@ -285,10 +285,28 @@ def test_a_message_maps_to_the_port_image_and_gap_included():
     assert page_messages == [
         PageMessage(server_id="s40", seq=40, is_self=False, type="image", text=None, raw_type=27,
                     created_at_ms=5, image=PageImage(skey="ab" * 32, urls={"large": "https://p3-sign.douyinpic.com/l"},
-                                                     data_size=1234), gap_before=36),
+                                                     data_size=1234), gap_before=36, seen_at_ms=50),
         PageMessage(server_id="s41", seq=41, is_self=True, type="text", text="我的", raw_type=7,
-                    created_at_ms=6, self_only=True),
+                    created_at_ms=6, self_only=True, seen_at_ms=60),
     ]
+
+
+def test_line_result_and_send_handle_carry_stage_timings(started):
+    channel, client, ingest = started
+    handle = channel.submit_text(FAN, ["一", "二"])
+    library = client.handles[0]
+
+    library._claim(1000)
+    assert handle.handed_at_ms == 1000
+    library._finish(SendResult((
+        LineOutcome("一", LINE_SENT, "", True, first_key_at_ms=1100, enter_at_ms=1300, confirmed_at_ms=1400),
+        LineOutcome("二", LINE_UNCONFIRMED, "confirm_timeout", True, first_key_at_ms=1500, enter_at_ms=1700),
+    )))
+
+    assert handle.outcome.lines == (
+        LineResult(0, "sent", first_key_at_ms=1100, enter_at_ms=1300, confirmed_at_ms=1400),
+        LineResult(1, "unconfirmed", first_key_at_ms=1500, enter_at_ms=1700, confirmed_at_ms=None),
+    )
 
 
 # ========================================================= the client's life

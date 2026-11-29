@@ -20,7 +20,7 @@ Two rules shape everything here:
 """
 
 import logging
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from douyin4u.dymsg import TYPE_IMAGE
 from douyin4u.humanize import (
@@ -151,17 +151,21 @@ class SendStopped(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+        self.first_key_at_ms: Optional[int] = None
 
 
 class LineOutcome(NamedTuple):
     """One line's fate: ``outcome`` is LINE_SENT, LINE_NOT_SENT or
     LINE_UNCONFIRMED, ``reason`` why it is not sent, ``entered`` whether
-    Enter was pressed for it."""
+    Enter was pressed for it, and optional stage timestamps (epoch ms)."""
 
     line: str
     outcome: str
     reason: str = ""
     entered: bool = False
+    first_key_at_ms: Optional[int] = None
+    enter_at_ms: Optional[int] = None
+    confirmed_at_ms: Optional[int] = None
 
 
 class SendResult(NamedTuple):
@@ -208,16 +212,18 @@ class SendReport:
         self.outcomes.append(outcome)
         self._current = None
 
-    def interrupt(self, reason: str = REASON_RAISED) -> None:
+    def interrupt(self, reason: str = REASON_RAISED, *, first_key_at_ms: Optional[int] = None) -> None:
         """An error, or a stop (``SendStopped``, *reason*), ended the send.
         The line in progress, if any, ends unconfirmed when its Enter was
         reached, else not sent."""
         if self._current is None:
             self.reason = self.reason or reason
         elif self._entered:
-            self.finish(LineOutcome(self._current, LINE_UNCONFIRMED, REASON_ERROR_AFTER_ENTER, True))
+            self.finish(LineOutcome(self._current, LINE_UNCONFIRMED, REASON_ERROR_AFTER_ENTER, True,
+                                    first_key_at_ms=first_key_at_ms))
         else:
-            self.finish(LineOutcome(self._current, LINE_NOT_SENT, reason))
+            self.finish(LineOutcome(self._current, LINE_NOT_SENT, reason,
+                                    first_key_at_ms=first_key_at_ms))
 
     @property
     def sent(self) -> int:
@@ -229,7 +235,7 @@ class SendReport:
 
 
 def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
-               notify_sent, before_enter=None, guard=None, pause=None) -> SendReport:
+               notify_sent, before_enter=None, guard=None, pause=None, clock=None) -> SendReport:
     """Type and send one reply, a line per message; the ``SendReport``.
 
     How many lines went out is what a host's quota should be charged for: a
@@ -257,7 +263,7 @@ def send_reply(chat, sec_uid: str, text: str, *, open_conversation, type_line,
                     guard=guard, pause=pause or chat.wait)
     except SendStopped as e:
         logger.error(f"[Douyin4u] send to {sec_uid} stopped where it was: {e.reason}")
-        report.interrupt(e.reason)
+        report.interrupt(e.reason, first_key_at_ms=e.first_key_at_ms)
     except Exception as e:
         logger.error(f"[Douyin4u] send to {sec_uid} failed partway: {e}")
         report.interrupt()
@@ -353,7 +359,7 @@ def _guard_stop(guard, when: str, line: str) -> str:
     return reason
 
 
-def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> LineOutcome:
+def send_line(chat, text: str, before_enter=None, guard=None, pause=None, clock=None) -> LineOutcome:
     """Type one line into the open conversation and send it; its outcome.
 
     ``guard()``, when given, answers "" when the page may be touched and a
@@ -368,8 +374,13 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
     nothing more done to the page.
     """
     pause = pause or chat.wait
+    now = clock or (lambda: None)
+    first_key_at = None
+    enter_at = None
+
     def not_sent(reason, entered=False):
-        return LineOutcome(text, LINE_NOT_SENT, reason, entered)
+        return LineOutcome(text, LINE_NOT_SENT, reason, entered,
+                           first_key_at_ms=first_key_at, enter_at_ms=enter_at)
 
     reason = _guard_stop(guard, "before its first key", text)
     if reason:
@@ -425,9 +436,11 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
             logger.error("[Douyin4u] the panel cannot be read, so this line could not be confirmed; not typing it")
             return not_sent(REASON_PANEL_UNREADABLE)
 
+    first_key_at = now()
     try:
         type_like_a_person(chat, text, pause)
-    except SendStopped:
+    except SendStopped as e:
+        e.first_key_at_ms = first_key_at
         raise  # the page may not be touched: what was typed stays
     except Exception as e:
         logger.error(f"[Douyin4u] could not type into composer: {e}")
@@ -446,7 +459,11 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
         return not_sent(REASON_READBACK_MISMATCH if state.ok else REASON_COMPOSER_UNREADABLE)
 
     # The beat where a person re-reads what they just wrote.
-    pause(sample_pre_enter_ms())
+    try:
+        pause(sample_pre_enter_ms())
+    except SendStopped as e:
+        e.first_key_at_ms = first_key_at
+        raise
     reason = _guard_stop(guard, "before its Enter", text)
     if reason:
         return not_sent(reason)
@@ -460,13 +477,16 @@ def send_line(chat, text: str, before_enter=None, guard=None, pause=None) -> Lin
             logger.error(f"[Douyin4u] the hook before Enter failed, so the line was not sent: {e}")
             clear_composer(chat)
             return not_sent(REASON_COMMIT_HOOK_FAILED)
+    enter_at = now()
     try:
         chat.press("Enter")
     except Exception as e:
         logger.error(f"[Douyin4u] Enter key press failed: {e}")
         # Whether the key reached the page is not known.
-        return LineOutcome(text, LINE_UNCONFIRMED, REASON_ENTER_FAILED, entered=True)
-    return confirm_sent(chat, text, expected, baseline)
+        return LineOutcome(text, LINE_UNCONFIRMED, REASON_ENTER_FAILED, entered=True,
+                           first_key_at_ms=first_key_at, enter_at_ms=enter_at)
+    return confirm_sent(chat, text, expected, baseline,
+                        clock=clock, first_key_at_ms=first_key_at, enter_at_ms=enter_at)
 
 
 def own_bubble_count(chat, expected: str):
@@ -488,7 +508,9 @@ def own_bubble_count(chat, expected: str):
     )
 
 
-def confirm_sent(chat, text: str, expected: str, baseline) -> LineOutcome:
+def confirm_sent(chat, text: str, expected: str, baseline, *,
+                 clock=None, first_key_at_ms: Optional[int] = None,
+                 enter_at_ms: Optional[int] = None) -> LineOutcome:
     """After Enter: what the page says became of the line.
 
     The panel is polled until a new bubble of the account's own reads as the
@@ -517,7 +539,10 @@ def confirm_sent(chat, text: str, expected: str, baseline) -> LineOutcome:
 
     answer = chat.wait_until(settled, _CONFIRM_BUDGET_MS, _CONFIRM_POLL_MS)
     if answer is True and expected:
-        return LineOutcome(text, LINE_SENT, entered=True)
+        confirmed_at = clock() if clock is not None else None
+        return LineOutcome(text, LINE_SENT, entered=True,
+                           first_key_at_ms=first_key_at_ms, enter_at_ms=enter_at_ms,
+                           confirmed_at_ms=confirmed_at)
 
     after = chat.composer_state()
     # An unreadable composer is not taken as "kept the line".
@@ -525,14 +550,16 @@ def confirm_sent(chat, text: str, expected: str, baseline) -> LineOutcome:
         # Something blocked the send: a length cap, a rate limit, a filter.
         logger.error(f"[Douyin4u] line was not sent (composer still holds text): {text[:40]!r}")
         clear_composer(chat)
-        return LineOutcome(text, LINE_NOT_SENT, REASON_REFUSED, entered=True)
+        return LineOutcome(text, LINE_NOT_SENT, REASON_REFUSED, entered=True,
+                           first_key_at_ms=first_key_at_ms, enter_at_ms=enter_at_ms)
     reason = REASON_UNCONFIRMABLE if not expected else (
         answer if answer == REASON_PANEL_UNREADABLE else REASON_CONFIRM_TIMEOUT)
     logger.error(
         f"[Douyin4u] no bubble of this line confirmed it ({reason}), so whether "
         f"it reached the fan is not known: {text[:40]!r}"
     )
-    return LineOutcome(text, LINE_UNCONFIRMED, reason, entered=True)
+    return LineOutcome(text, LINE_UNCONFIRMED, reason, entered=True,
+                       first_key_at_ms=first_key_at_ms, enter_at_ms=enter_at_ms)
 
 
 def type_like_a_person(chat, text: str, pause=None):
@@ -586,7 +613,7 @@ def clear_composer(chat):
 
 # ================================================================ an image
 def send_image(chat, sec_uid: str, path: str, *, open_conversation, notify_sent,
-               before_enter=None, guard=None, pause=None) -> SendReport:
+               before_enter=None, guard=None, pause=None, clock=None) -> SendReport:
     """Send the image file at *path* to *sec_uid*'s conversation; the
     ``SendReport`` of its one line (an ``ImageLine``).
 
@@ -611,7 +638,7 @@ def send_image(chat, sec_uid: str, path: str, *, open_conversation, notify_sent,
             report.entering()
 
         outcome = send_image_line(chat, line, row.get("nickname") or "", commit, guard, pause,
-                                  on_click=lambda: notify_sent(sec_uid, line))
+                                  on_click=lambda: notify_sent(sec_uid, line), clock=clock)
         report.finish(outcome)
         if outcome.outcome != LINE_SENT:
             logger.error(f"[Douyin4u] image to {sec_uid} not confirmed ({outcome.outcome}: {outcome.reason})")
@@ -627,7 +654,7 @@ def send_image(chat, sec_uid: str, path: str, *, open_conversation, notify_sent,
 
 
 def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, guard=None,
-                    pause=None, on_click=None) -> LineOutcome:
+                    pause=None, on_click=None, clock=None) -> LineOutcome:
     """Send the image *line* names into the open conversation, through the
     composer's file input and the dialog it opens; its outcome.
 
@@ -710,6 +737,8 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
             cancel_file_dialog(chat)
             return not_sent(REASON_COMMIT_HOOK_FAILED)
 
+    now = clock or (lambda: None)
+    enter_at = now()
     clicked = None
     try:
         chat.send_file_modal(_DIALOG_CLICK_MS)
@@ -720,7 +749,7 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
     if clicked is not None:
         logger.error(f"[Douyin4u] the click on the dialog's send button raised: {clicked}")
         # Whether it reached the page is not known.
-        return LineOutcome(line, LINE_UNCONFIRMED, REASON_ENTER_FAILED, entered=True)
+        return LineOutcome(line, LINE_UNCONFIRMED, REASON_ENTER_FAILED, entered=True, enter_at_ms=enter_at)
 
     def settled():
         now = own_images(chat)
@@ -732,13 +761,13 @@ def send_image_line(chat, line: ImageLine, nickname: str, before_enter=None, gua
 
     answer = chat.wait_until(settled, _IMAGE_CONFIRM_BUDGET_MS, _CONFIRM_POLL_MS)
     if answer is True:
-        return LineOutcome(line, LINE_SENT, entered=True)
+        return LineOutcome(line, LINE_SENT, entered=True, enter_at_ms=enter_at, confirmed_at_ms=now())
     if answer == REASON_REFUSED:
         logger.error("[Douyin4u] the page marked the image as not sent")
-        return LineOutcome(line, LINE_NOT_SENT, REASON_REFUSED, entered=True)
+        return LineOutcome(line, LINE_NOT_SENT, REASON_REFUSED, entered=True, enter_at_ms=enter_at)
     reason = REASON_PANEL_UNREADABLE if answer == REASON_PANEL_UNREADABLE else REASON_CONFIRM_TIMEOUT
     logger.error(f"[Douyin4u] no delivered image bubble confirmed the send ({reason}), so whether it reached the fan is not known")
-    return LineOutcome(line, LINE_UNCONFIRMED, reason, entered=True)
+    return LineOutcome(line, LINE_UNCONFIRMED, reason, entered=True, enter_at_ms=enter_at)
 
 
 def own_images(chat):

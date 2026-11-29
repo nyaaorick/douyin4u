@@ -25,6 +25,7 @@ class FakeHandle:
         self.started = threading.Event()
         self.done = threading.Event()
         self.outcome = None
+        self.handed_at_ms = None
         self._state = "pending"
         self._lock = threading.Lock()
 
@@ -37,11 +38,13 @@ class FakeHandle:
             return True
 
     # the fake page thread's side
-    def begin(self) -> bool:
+    def begin(self, at_ms=None) -> bool:
         with self._lock:
             if self._state != "pending":
                 return False
             self._state = "started"
+            if self.handed_at_ms is None and at_ms is not None:
+                self.handed_at_ms = at_ms
             self.started.set()
             return True
 
@@ -51,9 +54,12 @@ class FakeHandle:
 
 
 def lines_outcome(total, *results, raised=None):
-    """``SendOutcome`` from (outcome, reason, server_id) per line, in order."""
+    """``SendOutcome`` from ``LineResult`` or ``(outcome, reason, server_id)`` per line, in order."""
     lines = []
     for index, item in enumerate(results):
+        if isinstance(item, LineResult):
+            lines.append(item)
+            continue
         outcome, reason, server_id = (tuple(item) + (None, None))[:3]
         lines.append(LineResult(index=index, outcome=outcome, reason=reason, server_id=server_id))
     return SendOutcome(lines_total=total, lines=tuple(lines), raised=raised)

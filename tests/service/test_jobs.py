@@ -1053,3 +1053,143 @@ def test_a_send_that_starts_and_ends_between_two_polls_keeps_its_outcome(service
     done = wait_for(service, job["job_id"], "failed", timeout=3)
     assert done["error"]["code"] == "TARGET_VERIFICATION_FAILED"
     assert len(channel.submitted) == 1  # max_attempts 1: never handed again
+
+
+# ======================================================== stage timings (11a)
+def test_job_timings_track_two_line_stages_in_order_across_states(service, channel, clock):
+    """douyin_send_text (11a): queued_at -> handed_at -> started_at -> per-line stages -> ended_at,
+    null until reached, returned by douyin_get_job in every state."""
+    from douyin4u.service.port import LineResult
+
+    gate = threading.Event()
+    started = threading.Event()
+
+    def run(handle):
+        def worker():
+            clock.offset += 100
+            handle.begin(clock())
+            started.set()
+            gate.wait(5)
+            t = clock()
+            line0 = LineResult(0, "sent", first_key_at_ms=t + 10, enter_at_ms=t + 20, confirmed_at_ms=t + 30)
+            line1 = LineResult(1, "sent", first_key_at_ms=t + 40, enter_at_ms=t + 50, confirmed_at_ms=t + 60)
+            clock.offset += 100
+            for lr in (line0, line1):
+                service.sink.on_line_sent(SentLine(handle.conversation_id, lr.index, handle.lines[lr.index]))
+            handle.finish(lines_outcome(2, line0, line1))
+        threading.Thread(target=worker, daemon=True).start()
+
+    channel.set(state="loading")
+    submitted = submit(service, "第一行\n第二行")["job"]
+    assert submitted["state"] == "queued"
+    qt = submitted["timings"]
+    assert isinstance(qt["queued_at"], int)
+    assert qt["handed_at"] is None and qt["started_at"] is None and qt["ended_at"] is None
+    assert qt["lines"] == [
+        {"first_key_at": None, "enter_at": None, "confirmed_at": None},
+        {"first_key_at": None, "enter_at": None, "confirmed_at": None},
+    ]
+
+    channel.on_submit = run
+    channel.set(state="ready")
+    assert started.wait(5)
+    wait_for(service, submitted["job_id"], "running")
+    rt = call(get_job, GetJobInput, service, job_id=submitted["job_id"])["job"]["timings"]
+    assert rt["queued_at"] == qt["queued_at"]
+    assert rt["queued_at"] <= rt["handed_at"] <= rt["started_at"]
+    assert rt["ended_at"] is None
+
+    gate.set()
+    wait_for(service, submitted["job_id"], "locally_confirmed")
+    dt = call(get_job, GetJobInput, service, job_id=submitted["job_id"])["job"]["timings"]
+    assert (dt["queued_at"], dt["handed_at"], dt["started_at"]) == (qt["queued_at"], rt["handed_at"], rt["started_at"])
+    l0, l1 = dt["lines"]
+    assert (dt["queued_at"] <= dt["handed_at"] <= dt["started_at"]
+            <= l0["first_key_at"] <= l0["enter_at"] <= l0["confirmed_at"]
+            <= l1["first_key_at"] <= l1["enter_at"] <= l1["confirmed_at"]
+            <= dt["ended_at"])
+
+
+def test_job_timings_are_write_once_across_suspend_requeue_and_reconciliation(service, channel, clock):
+    """handed_at and started_at survive a suspended requeue unchanged; ended_at written on unknown
+    is not overwritten when reconciliation later confirms the job."""
+    from douyin4u.service.port import LineResult
+
+    attempts = []
+
+    def run(handle):
+        def worker():
+            attempts.append(handle)
+            clock.offset += 100
+            handle.begin(clock())
+            if len(attempts) == 1:
+                channel.set(state="logged_out")
+                handle.finish(lines_outcome(1, ("not_sent", "suspended")))
+            else:
+                t = clock() + 50
+                clock.offset += 100
+                service.sink.on_line_sent(SentLine(handle.conversation_id, 0, handle.lines[0]))
+                handle.finish(lines_outcome(1, LineResult(0, "unconfirmed", first_key_at_ms=t, enter_at_ms=t + 10)))
+        threading.Thread(target=worker, daemon=True).start()
+
+    channel.on_submit = run
+    job_id = submit(service, "重排测试")["job"]["job_id"]
+    # Wait until requeued after first attempt suspended.
+    deadline = time.monotonic() + 5
+    while True:
+        current = service.store.job(job_id)
+        if len(attempts) == 1 and current["state"] == "queued" and (current["timings"] or {}).get("started_at"):
+            break
+        assert time.monotonic() < deadline, current
+        time.sleep(0.02)
+    first_timings = current["timings"]
+    assert first_timings["handed_at"] is not None and first_timings["started_at"] is not None
+    assert first_timings["ended_at"] is None  # returning to queued is not coming to rest
+
+    # Resume -> second attempt runs and ends unknown (unconfirmed line).
+    clock.offset += 6000
+    channel.set(state="ready")
+    service.sink.on_page_state("logged_out", None, clock())
+    service.sink.on_page_state("ready", None, clock())
+    service.sink.on_roster([RosterRow(FAN, "Fan One")])
+
+    unknown = wait_for(service, job_id, "unknown")
+    ut = unknown["timings"]
+    assert (ut["handed_at"], ut["started_at"]) == (first_timings["handed_at"], first_timings["started_at"])
+    assert ut["lines"][0]["first_key_at"] is not None and ut["lines"][0]["enter_at"] is not None
+    assert ut["lines"][0]["confirmed_at"] is None
+    assert ut["ended_at"] is not None
+
+    # Reconciliation confirms the job later: ended_at stays what it was when entering unknown.
+    clock.offset += 1000
+    service.sink.on_messages(FAN, [own("s1", "重排测试", at=clock())], position=1)
+    confirmed = wait_for(service, job_id, "locally_confirmed")
+    assert confirmed["timings"] == ut
+
+
+def test_cancelled_and_legacy_null_timings_jobs(service, channel):
+    channel.set(state="loading")
+    job = submit(service, "一\n二")["job"]
+    cancelled = call(cancel_job, CancelJobInput, service, job_id=job["job_id"])["job"]
+    ct = cancelled["timings"]
+    assert ct["queued_at"] is not None and ct["ended_at"] is not None and ct["queued_at"] <= ct["ended_at"]
+    assert ct["handed_at"] is None and ct["started_at"] is None
+    assert ct["lines"] == [
+        {"first_key_at": None, "enter_at": None, "confirmed_at": None},
+        {"first_key_at": None, "enter_at": None, "confirmed_at": None},
+    ]
+
+    # Simulate a historical job row from an index written before jobs.timings existed.
+    with service.store._write() as db:
+        db.execute("UPDATE jobs SET timings = NULL WHERE job_id = ?", (job["job_id"],))
+    legacy = call(get_job, GetJobInput, service, job_id=job["job_id"])["job"]
+    assert legacy["timings"] == {
+        "queued_at": None,
+        "handed_at": None,
+        "started_at": None,
+        "lines": [
+            {"first_key_at": None, "enter_at": None, "confirmed_at": None},
+            {"first_key_at": None, "enter_at": None, "confirmed_at": None},
+        ],
+        "ended_at": None,
+    }
