@@ -301,6 +301,13 @@ class DouyinChannel:
         return PageStatus(**fields)
 
     # ------------------------------------------------------------ sends
+    def refresh_roster(self, timeout_s: float = 2.0) -> bool:
+        """Ask the page thread for one immediate read-only roster read."""
+        client = self._client
+        if client is None:
+            return False
+        return bool(client.refresh_roster(timeout_s=timeout_s))
+
     def submit_text(self, conversation_id: str, lines: Sequence[str]) -> _Send:
         lines = list(lines)
         text = "\n".join(lines)

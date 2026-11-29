@@ -54,7 +54,7 @@ from douyin4u.page.selectors import HEALTH_CHECKS, SELECTORS
 logger = logging.getLogger(__name__)
 
 # After the right click on a voice note, its menu is polled for 转文字 this often, and for this long at most.
-_MENU_POLL_MS = 100
+_MENU_POLL_MS = 25
 _MENU_BUDGET_MS = 1500
 # How often a click whose point something else lies over aims again, and the beat before it does: what
 # Playwright's own click waited out (an element still animating in, a tooltip fading).

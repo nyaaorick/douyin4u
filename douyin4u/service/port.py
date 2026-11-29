@@ -275,6 +275,10 @@ class Channel(Protocol):
 
     def page_status(self) -> PageStatus: ...
 
+    def refresh_roster(self, timeout_s: float = 2.0) -> bool:
+        """Ask the page thread for one immediate read-only roster read (and
+        read-only inbound sync) before a send hand-over; True once it landed."""
+
     def submit_text(self, conversation_id: str, lines: Sequence[str]) -> SendHandle:
         """Queue ``lines`` for the conversation, each its own message, in order."""
 

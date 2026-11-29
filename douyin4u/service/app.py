@@ -95,6 +95,7 @@ class Sink:
 
     def on_roster(self, rows) -> None:
         self._write("on_roster", self._service.store.on_roster, rows)
+        self._service.jobs.wake()
 
     def on_messages(self, conversation_id, messages, position) -> None:
         rows = self._write("on_messages", self._service.store.on_messages, conversation_id, messages, position)
@@ -107,6 +108,7 @@ class Sink:
             self._service.store.note_ready(at_ms)
         else:
             self._service.jobs.page_left_ready()
+        self._service.jobs.wake()
 
     def on_line_sent(self, line) -> None:
         self._write("on_line_sent", self._service.jobs.on_line_sent, line)

@@ -63,6 +63,8 @@ class FakeDouyin:
         self.sent_listeners, self.state_listeners, self.handles = [], [], []
         self.start_answer, self.last_error, self.cleaned = True, "", []
         self.state = "ready"
+        self.roster_refreshes = []
+        self.refresh_roster_answer = True
         FakeDouyin.made.append(self)
 
     def add_sent_listener(self, callback):
@@ -76,6 +78,10 @@ class FakeDouyin:
 
     def status(self):
         return Status(state=self.state, checked_at_ms=now_ms(), thread_running=self.start_answer)
+
+    def refresh_roster(self, timeout_s=2.0):
+        self.roster_refreshes.append(timeout_s)
+        return self.refresh_roster_answer
 
     def submit_text(self, msg, receiver, *, before_enter=None, on_change=None):
         return self._queued(LibraryHandle(receiver, msg, on_change=on_change))
@@ -617,3 +623,15 @@ def test_lines_the_service_splits_run_through_to_the_library(service):
                                         wait_ms=0), ToolCtx(svc, "default")))
     library = _until(lambda: client.handles and client.handles[0], what="the hand-over")
     assert reply_lines(library.text) == ["一", "二", "三"]
+
+
+def test_refresh_roster_delegates_to_the_client_and_is_false_before_start(started):
+    channel, client, _ingest = started
+    assert DouyinChannel(CDP, client=FakeDouyin).refresh_roster() is False
+
+    assert channel.refresh_roster(timeout_s=1.25) is True
+    assert client.roster_refreshes == [1.25]
+
+    client.refresh_roster_answer = False
+    assert channel.refresh_roster(timeout_s=0.5) is False
+    assert client.roster_refreshes == [1.25, 0.5]

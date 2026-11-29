@@ -81,7 +81,7 @@ from douyin4u.browser import CHAT_URL, valid_cdp_url, valid_chat_url
 from douyin4u.humanize import parse_daily_window, start_session
 from douyin4u.inbound import InboundScanMixin
 from douyin4u.ingest import Sink
-from douyin4u.loop import PageLoop
+from douyin4u.loop import PAGE_READY, PageLoop
 from douyin4u.outbound import (
     REASON_CANCELLED,
     REASON_EMPTY,
@@ -239,6 +239,18 @@ class SendQueue:
     def empty(self) -> bool:
         with self._lock:
             return not self._items
+
+
+class _RosterReadWaiter:
+    """One caller waiting for the page thread to run a read-only roster read."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.ok = False
+
+    def resolve(self, ok: bool) -> None:
+        self.ok = ok
+        self.done.set()
 
 
 class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
@@ -417,6 +429,8 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # per-fan progress is the host's, by server-assigned sequence (ingest.py).
         self._sink = sink
         self._commands = SendQueue()
+        self._roster_req_lock = threading.Lock()
+        self._roster_waiters: List[_RosterReadWaiter] = []
         self._sent_listeners: List[SentListener] = []
 
     @property
@@ -574,6 +588,30 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         else:
             self._commands.put(handle)
         return handle
+
+    def refresh_roster(self, timeout_s: float = 2.0) -> bool:
+        """Ask the page thread for one immediate read-only roster read (and
+        read-only inbound sync, with no clicks) and wait up to *timeout_s* for
+        it to finish. Safe from any thread; never touches the page on the
+        caller's thread.
+
+        True once the page thread read a ready page's roster and the sink
+        accepted it; False if the client is not running, the page is not ready,
+        the read or sink failed, or *timeout_s* elapsed first.
+        """
+        if not self._running or self._page_state not in (None, PAGE_READY):
+            return False
+        waiter = _RosterReadWaiter()
+        with self._roster_req_lock:
+            if not self._running or self._page_state not in (None, PAGE_READY):
+                return False
+            self._roster_waiters.append(waiter)
+        if not waiter.done.wait(timeout_s):
+            with self._roster_req_lock:
+                if waiter in self._roster_waiters:
+                    self._roster_waiters.remove(waiter)
+            return waiter.ok if waiter.done.is_set() else False
+        return waiter.ok
 
     def cleanup(self, wait_seconds: Optional[float] = None) -> bool:
         """Ask the page thread to stop, and stop the Chrome this client started.
