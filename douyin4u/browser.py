@@ -107,6 +107,12 @@ _LAUNCHER_FLAGS = ("--user-data-dir", "--remote-debugging-port")
 
 # Chrome's profile lock on Linux and macOS: a symlink to "<host>-<pid>".
 _PROFILE_LOCK = "SingletonLock"
+# Chrome's own sentinel that first-run setup is complete. Ensuring it exists in
+# the profile directory before launch stops Chrome (notably Chrome for Testing
+# on macOS when DOUYIN4U_CHROME_FLAGS_FILE is unset) from opening
+# chrome://intro/welcome instead of the chat URL, without adding any flag to
+# Chrome's argv.
+_FIRST_RUN_SENTINEL = "First Run"
 
 # How much of Chrome's stderr is kept, and how much of it a failure quotes.
 # Chrome logs freely, so the pipe is drained all the time and only the last
@@ -290,6 +296,19 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _ensure_first_run_sentinel(profile_dir: str) -> None:
+    """Create Chrome's empty ``First Run`` sentinel in *profile_dir* if absent.
+
+    Leaves an existing sentinel untouched (``O_CREAT | O_EXCL`` via ``"xb"``).
+    """
+    sentinel = os.path.join(profile_dir, _FIRST_RUN_SENTINEL)
+    try:
+        with open(sentinel, "xb"):
+            pass
+    except FileExistsError:
+        pass
+
+
 def _wall_ms() -> int:
     return int(time.time() * 1000)
 
@@ -347,8 +366,9 @@ class ChromeProcess:
             return f"could not start Chrome: {problem}"
         try:
             os.makedirs(profile, exist_ok=True)
+            _ensure_first_run_sentinel(profile)
         except OSError as e:
-            return f"could not create the browser profile directory {profile}: {e}"
+            return f"could not prepare the browser profile directory {profile}: {e}"
         logger.info(f"[Douyin4u] starting {os.path.basename(exe)} on port {self.port} with profile {profile}")
         try:
             proc = subprocess.Popen(
