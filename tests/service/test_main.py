@@ -349,3 +349,116 @@ def test_main_closes_the_index_once_serving_ends(env, monkeypatch):
     assert code == 0 and served.service is not None
     with pytest.raises(sqlite3.ProgrammingError):
         served.service.store._conn.execute("SELECT 1")
+
+
+def _cdp_pages(port: int) -> list:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as resp:
+        return [t for t in json.loads(resp.read().decode("utf-8")) if t.get("type") == "page"]
+
+
+def _cdp_eval_chat(port: int, expression: str):
+    """Run *expression* in the open ``/chat`` tab over raw CDP WebSocket, with no Playwright event loop."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("douyin4u_fingerprint_tool",
+                                                  os.path.join(ROOT, "tools", "fingerprint.py"))
+    fp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fp)
+
+    pages = _cdp_pages(port)
+    target = next(p for p in pages if "/chat" in p.get("url", ""))
+    cdp = fp.Cdp(target["webSocketDebuggerUrl"])
+    try:
+        return cdp.evaluate(None, expression)
+    finally:
+        cdp.close()
+
+
+def _mcp_call(service_port: int, tool: str, arguments=None) -> dict:
+    import asyncio
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    from conftest import envelope_of
+
+    async def go():
+        headers = {"Authorization": f"Bearer {TOKEN}"}
+        async with httpx2.AsyncClient(headers=headers, timeout=30.0) as hc, \
+                Client(streamable_http_client(f"http://127.0.0.1:{service_port}/mcp", http_client=hc)) as client:
+            return envelope_of(await client.call_tool(tool, arguments or {}))
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("use_docker_flags", [False, True], ids=["without_flags_file", "with_docker_flags"])
+def test_native_service_reaches_ready_without_welcome_tab_and_reports_no_display_on_screenshot(
+        chrome_path, fake_site, tmp_path, use_docker_flags):
+    """ROADMAP 11e: ``python -m douyin4u.service`` with Chrome for Testing on a
+    fresh profile reaches ``ready`` on the fake chat page with conversations,
+    opens no ``chrome://intro/welcome`` tab (whether or not
+    ``DOUYIN4U_CHROME_FLAGS_FILE`` is set), and returns ``RUNTIME_UNAVAILABLE``
+    for ``douyin_get_screenshot`` when ``DOUYIN4U_DISPLAY`` is unset."""
+    if sys.platform != "darwin" and not os.environ.get("DISPLAY"):
+        pytest.skip("headed Chrome requires macOS or an X $DISPLAY")
+
+    service_port, cdp_port = _free_port(), _free_port()
+    assert 9222 not in (service_port, cdp_port)
+    chat_url = f"{fake_site}/chat?isPopup=1"
+    process_env = {k: v for k, v in os.environ.items() if not k.startswith("DOUYIN4U_")}
+    process_env.update({
+        "DOUYIN4U_MCP_TOKEN": TOKEN,
+        "DOUYIN4U_DATA_DIR": str(tmp_path / "data"),
+        "DOUYIN4U_PROFILE_DIR": str(tmp_path / "profile"),
+        "DOUYIN4U_CHROME": chrome_path,
+        "DOUYIN4U_CDP_PORT": str(cdp_port),
+        "DOUYIN4U_PORT": str(service_port),
+        "DOUYIN4U_CHAT_URL": chat_url,
+        "DOUYIN4U_ACTIVE_HOURS": "00:00-23:59",
+        "PYTHONPATH": ROOT,
+    })
+    if use_docker_flags:
+        process_env["DOUYIN4U_CHROME_FLAGS_FILE"] = os.path.join(ROOT, "docker", "chrome-flags")
+
+    proc = subprocess.Popen([sys.executable, "-m", "douyin4u.service"], cwd=str(tmp_path), env=process_env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        _until(lambda: _healthz(service_port) or proc.poll() is not None, 60, "the service to answer /healthz")
+        assert proc.poll() is None, proc.stdout.read().decode(errors="replace")
+
+        pages = _until(lambda: _cdp_pages(cdp_port), 20, "Chrome to expose its page tab")
+        urls = [p.get("url", "") for p in pages]
+        assert not any(url.startswith("chrome://intro") for url in urls), urls
+        assert urls == [chat_url], urls
+
+        _until(lambda: _cdp_eval_chat(cdp_port, "typeof window.__fake") == "object", 20, "the fake page to load")
+        scenario = {"conversations": [{"secUid": "MS4wLjABAAAA-native-fan", "nickname": "原生粉丝",
+                                       "shortId": "7201", "messages": [{"text": "你好"}]}], "active": None}
+        _cdp_eval_chat(cdp_port, f"(() => {{ window.__fake.load({json.dumps(scenario)}); return true; }})()")
+
+        status = _until(
+            lambda: (lambda env: env["data"] if env["ok"] and env["data"]["state"] == "ready" else None)(
+                _mcp_call(service_port, "douyin_account_status")),
+            30, "douyin_account_status to reach ready",
+        )
+        assert status["runtime"]["display"] == "down"
+        assert status["readiness"]["inspect"] == {"ready": False, "reason_code": "RUNTIME_UNAVAILABLE"}
+        assert status["readiness"]["receive"] == {"ready": True, "reason_code": None}
+
+        shot = _mcp_call(service_port, "douyin_get_screenshot")
+        assert shot["ok"] is False
+        assert shot["error"]["code"] == "RUNTIME_UNAVAILABLE"
+        assert shot["error"]["details"]["component"] == "display"
+
+        assert _mcp_call(service_port, "douyin_account_status")["data"]["state"] == "ready"
+        urls_after = [p.get("url", "") for p in _cdp_pages(cdp_port)]
+        assert not any(url.startswith("chrome://intro") for url in urls_after), urls_after
+        assert urls_after == [chat_url], urls_after
+
+        proc.send_signal(signal.SIGTERM)
+        code = proc.wait(30)
+        assert code in (0, -signal.SIGTERM), code
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)

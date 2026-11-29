@@ -398,3 +398,72 @@ def test_chrome_runs_in_a_session_of_its_own(chromes, chrome, tmp_path):
 
     kwargs = chromes.last.kwargs
     assert kwargs.get("creationflags") or kwargs.get("start_new_session")
+
+
+def test_starting_chrome_marks_first_run_done_in_the_profile_without_changing_argv(chromes, chrome, tmp_path):
+    """Creating Chrome's empty ``First Run`` sentinel stops Chrome from opening
+    ``chrome://intro/welcome`` on a fresh profile even when the caller passes no
+    ``--no-first-run`` flag, while keeping ``argv`` strictly to caller flags +
+    profile + port + first URL."""
+    profile = tmp_path / "profile"
+
+    assert _chrome_process(chrome, profile, flags=[]).start() == ""
+
+    assert (profile / "First Run").is_file()
+    assert chromes.last.args == [chrome, f"--user-data-dir={profile}", "--remote-debugging-port=38917", FAKE_CHAT]
+
+
+def test_starting_chrome_leaves_an_existing_first_run_sentinel_untouched(chromes, chrome, tmp_path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    sentinel = profile / "First Run"
+    sentinel.write_bytes(b"existing")
+
+    assert _chrome_process(chrome, profile, flags=[]).start() == ""
+
+    assert sentinel.read_bytes() == b"existing"
+
+
+def test_a_refused_launch_creates_no_first_run_sentinel(chromes, chrome, tmp_path):
+    profile = tmp_path / "profile"
+
+    reason = _chrome_process(chrome, profile, flags=["--no-sandbox"]).start()
+
+    assert reason and chromes.procs == []
+    assert not (profile / "First Run").exists()
+
+
+def test_real_chrome_opens_only_the_first_url_and_no_welcome_tab(chrome_path, fake_site, tmp_path):
+    """Chromium-backed: launching a real Chrome on a fresh profile with no
+    caller flags opens only the chat URL, never ``chrome://intro/welcome``."""
+    import json
+    import socket
+    import sys
+    import time
+    import urllib.request
+
+    if sys.platform != "darwin" and not os.environ.get("DISPLAY"):
+        pytest.skip("headed Chrome requires macOS or an X $DISPLAY")
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert port != 9222
+
+    chat_url = f"{fake_site}/chat?isPopup=1"
+    proc = browser.ChromeProcess(chrome_path, (), str(tmp_path / "profile"), port, chat_url)
+    assert proc.start() == ""
+    try:
+        assert proc.wait_for_port(20) == ""
+        # Give Chrome time to open or redirect any first-run welcome tab.
+        deadline = time.monotonic() + 3.0
+        pages = []
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as resp:
+                targets = json.loads(resp.read().decode("utf-8"))
+            pages = [t.get("url", "") for t in targets if t.get("type") == "page"]
+            assert not any(url.startswith("chrome://intro") for url in pages), pages
+            time.sleep(0.3)
+        assert pages == [chat_url], pages
+    finally:
+        proc.stop()

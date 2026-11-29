@@ -206,6 +206,36 @@ def test_screenshot_over_mcp(service):
     assert env["ok"] is True and result.content[1].type == "image"
 
 
+def test_screenshot_over_mcp_without_display_returns_runtime_unavailable(tmp_path, channel, grabber):
+    """Native runs without an X display (DOUYIN4U_DISPLAY unset): screenshot
+    returns RUNTIME_UNAVAILABLE cleanly while the account stays ready."""
+    from conftest import TOKEN
+
+    svc = Service(Settings(token=TOKEN, data_dir=str(tmp_path / "d")), channel, grab=grabber)
+    app = create_app(svc)
+
+    async def scenario():
+        async with running(app), mcp_client(app) as client:
+            shot = await client.call_tool("douyin_get_screenshot", {})
+            status = await client.call_tool("douyin_account_status", {})
+            return shot, status
+
+    try:
+        shot, status = asyncio.run(scenario())
+    finally:
+        svc.store.close()
+    shot_env = envelope_of(shot)
+    assert shot_env["ok"] is False
+    assert shot_env["error"]["code"] == "RUNTIME_UNAVAILABLE"
+    assert shot_env["error"]["details"]["component"] == "display"
+    assert grabber.displays == []
+    status_env = envelope_of(status)
+    assert status_env["ok"] is True
+    assert status_env["data"]["state"] == "ready"
+    assert status_env["data"]["runtime"]["display"] == "down"
+    assert status_env["data"]["readiness"]["inspect"] == {"ready": False, "reason_code": "RUNTIME_UNAVAILABLE"}
+
+
 def test_hung_grabs_never_starve_a_media_fetch(tmp_path, channel, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
