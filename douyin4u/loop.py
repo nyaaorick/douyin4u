@@ -87,11 +87,11 @@ _RECHECK_MAX_SECONDS = 2.0
 # log every few seconds.
 _FAILED_PASSES_UNREADABLE = 3
 
-# How often the idle wait between ticks looks for a queued send; it also
-# looks once before its first wait. The scan's own cadence stays jittered and
-# untouched (see _next_tick_ms); this only decides how long a send already
-# asked for sits before anything picks it up: under 0.1 s.
-_COMMAND_POLL_MS = 50
+# How often the idle wait between ticks looks for a queued send or an
+# on-demand roster read; it also looks once before its first wait. The scan's
+# own cadence stays jittered and untouched (see _next_tick_ms); this only
+# bounds how long a send already asked for sits before anything picks it up.
+_COMMAND_POLL_MS = 20
 
 # How often the idle wait checks the page (read-only) for inbound changes:
 # the open conversation and every other conversation the roster alone can
@@ -131,7 +131,7 @@ _SELECTOR_RECHECK_MS = 1500
 # that conversation, for this long at most. Click-to-panel on the live page is
 # not measured; a fixed 0.6 s used to stand in for it, and a slower panel
 # failed the open.
-_OPEN_POLL_MS = 100
+_OPEN_POLL_MS = 25
 _OPEN_BUDGET_MS = 3000
 
 
@@ -188,6 +188,7 @@ class PageLoop:
                 self._note_lost(f"the attached tab is gone ({e})")
                 continue
             self._pass_held()
+        self._fail_pending_roster_reads()
         self._fail_pending_sends()
         self._teardown()
 
@@ -223,11 +224,17 @@ class PageLoop:
         worth re-checking every half second, so the wait stays a single sleep.
         """
         if self._page_state != PAGE_READY:
+            self._fail_pending_roster_reads()
             self._chat.wait(total_ms)
             return
         deadline = time.monotonic() + total_ms / 1000.0
         next_read = time.monotonic() + _FAST_READ_MS / 1000.0
         while self._running:
+            if self._has_roster_waiters():
+                self._service_roster_reads()
+                next_read = time.monotonic() + _FAST_READ_MS / 1000.0
+                if self._page_state != PAGE_READY:
+                    return
             if not self._commands.empty():
                 try:
                     self._run_sends()
@@ -244,13 +251,44 @@ class PageLoop:
             if remaining_ms <= 0:
                 return
             self._chat.wait(min(_COMMAND_POLL_MS, remaining_ms))
-            if self._running and time.monotonic() >= next_read:
+            if (self._running and not self._has_roster_waiters() and self._commands.empty()
+                    and time.monotonic() >= next_read):
                 next_read = time.monotonic() + _FAST_READ_MS / 1000.0
                 try:
                     self.catch_up_inbound()
                 except Exception as e:
                     # Same reasoning: a failed read is not "the tab is gone".
                     logger.error(f"[Douyin4u] between-tick read failed: {e}")
+
+    def _has_roster_waiters(self) -> bool:
+        with self._roster_req_lock:
+            return bool(self._roster_waiters)
+
+    def _take_roster_waiters(self) -> list:
+        with self._roster_req_lock:
+            waiters = self._roster_waiters
+            self._roster_waiters = []
+            return waiters
+
+    def _fail_pending_roster_reads(self) -> None:
+        """Answer every caller waiting on an on-demand roster read: none will run."""
+        for waiter in self._take_roster_waiters():
+            waiter.resolve(False)
+
+    def _service_roster_reads(self) -> None:
+        """Run one read-only roster read for any caller waiting on ``refresh_roster``."""
+        waiters = self._take_roster_waiters()
+        if not waiters:
+            return
+        ok = False
+        try:
+            if not self._guard():
+                ok = self.read_roster_now()
+        except Exception as e:
+            logger.error(f"[Douyin4u] on-demand roster read failed: {e}")
+        finally:
+            for waiter in waiters:
+                waiter.resolve(ok)
 
     def _tick(self):
         """One pass: classify the page, repair what the owner's rule lets it
@@ -276,6 +314,10 @@ class PageLoop:
             self._check_selectors()
         if state == PAGE_READY:
             self._close_dialog_left_open()
+            if self._has_roster_waiters():
+                self._service_roster_reads()
+                if self._page_state != PAGE_READY:
+                    return
             # A send's guard can find a challenge or a logout: nothing more is
             # touched in this tick (a scan clicks conversations and 转文字).
             if self._run_sends():
@@ -660,6 +702,8 @@ class PageLoop:
         if state == PAGE_WRONG_PAGE:
             self._wrong_page_since = time.time()
         self._page_state = state
+        if state != PAGE_READY:
+            self._fail_pending_roster_reads()
         prefix = f"[Douyin4u] page state {state}:"
         detail = self._page_detail
         if state == PAGE_READY:

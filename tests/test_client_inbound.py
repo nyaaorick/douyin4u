@@ -1048,3 +1048,103 @@ def test_seen_at_ms_keeps_first_read_across_gap_wait():
     out, trusted = drain(dy)         # delivered on 3rd read
     assert trusted is True
     assert [(m.id, m.gap_before, m.seen_at_ms) for m in out] == [("gap-10", 8, 4000)]
+
+
+# ---------------------------------------------- dedicated roster read (11c)
+def test_read_roster_now_always_reports_roster_and_syncs_read_only(client):
+    """D4U-11c: read_roster_now() always calls on_roster even when unchanged
+    (so the host's freshness gate advances), syncs the open panel and single
+    unopened messages, and never clicks open another conversation."""
+    client._sink.positions["fan1"] = 60
+    client._sink.positions["fan2"] = 10
+    _hours_open(client)
+    client._page = FakePage(
+        roster=[
+            row("fan1", index=0, is_active=True, last_seq="60"),
+            row("fan2", index=1, is_active=False, last_seq="10", last_text="旧的"),
+        ],
+        panel=panel(msg_rows(60, "旧消息")),
+    )
+    client._open_conversation = lambda index, sec_uid: pytest.fail("must not click on dedicated roster read")
+
+    assert client.read_roster_now() is True
+    assert client.read_roster_now() is True
+    assert len(client._sink.rosters) == 2  # always reported, even when unchanged
+
+    # A single new message on an unopened fan (e.g. creator's phone reply) is delivered read-only.
+    client._page.roster[1] = row("fan2", index=1, is_active=False, last_seq="11", last_is_me=True, last_text="手机回的")
+    assert client.read_roster_now() is True
+    assert len(client._sink.rosters) == 3
+    (msg,) = drained(client)
+    assert (msg.id, msg.is_self, msg.content) == ("fan2-11", True, "手机回的")
+
+
+def test_refresh_roster_is_serviced_during_idle_and_unblocks_on_not_ready_or_stop(client):
+    """Douyin.refresh_roster() runs on the page thread during _idle() within
+    _COMMAND_POLL_MS without waiting for a scan tick, returns False when the
+    page is not ready, and unblocks immediately if the loop stops."""
+    import threading
+
+    client._page_state = "ready"
+    client._running = True
+    client._sink.positions["fan1"] = 60
+    client._page = FakePage(
+        roster=[row("fan1", index=0, is_active=True, last_seq="60")],
+        panel=panel(msg_rows(60, "在吗")),
+    )
+    client._scan_inbound = lambda: pytest.fail("must not run full scan tick")
+
+    results = []
+    worker = threading.Thread(target=lambda: results.append(client.refresh_roster(timeout_s=2.0)), daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 2.0
+    while not client._has_roster_waiters() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert client._has_roster_waiters()
+
+    started = time.monotonic()
+    client._idle(60)
+    worker.join(2.0)
+    assert results == [True]
+    assert len(client._sink.rosters) == 1
+    assert time.monotonic() - started < 0.5
+
+    # When the page turns challenge, _service_roster_reads reports False and exits _idle.
+    client._page = FakePage(state={"challenge": True, "logged_out": False, "chat_ready": False,
+                                   "ready_state": "complete"})
+    results.clear()
+    worker = threading.Thread(target=lambda: results.append(client.refresh_roster(timeout_s=2.0)), daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 2.0
+    while not client._has_roster_waiters() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    client._idle(60)
+    worker.join(2.0)
+    assert results == [False]
+    assert client._page_state == "challenge"
+
+    # Stopping the loop unblocks any waiting caller immediately with False.
+    client._page_state = "ready"
+    results.clear()
+    worker = threading.Thread(target=lambda: results.append(client.refresh_roster(timeout_s=5.0)), daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 2.0
+    while not client._has_roster_waiters() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    t0 = time.monotonic()
+    client._fail_pending_roster_reads()
+    worker.join(2.0)
+    assert results == [False] and time.monotonic() - t0 < 0.5
+
+    # Leaving ready via _note_page_state also unblocks any waiting caller immediately.
+    client._page_state = "ready"
+    results.clear()
+    worker = threading.Thread(target=lambda: results.append(client.refresh_roster(timeout_s=5.0)), daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 2.0
+    while not client._has_roster_waiters() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    t0 = time.monotonic()
+    client._note_page_state("logged_out")
+    worker.join(2.0)
+    assert results == [False] and time.monotonic() - t0 < 0.5

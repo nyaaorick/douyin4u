@@ -79,6 +79,10 @@ class FakeChannel:
         # Called with each new handle, on the submitting thread; None leaves
         # the send pending for the test to play.
         self.on_submit = None
+        # Called on each dedicated roster refresh request before a hand-over;
+        # None accepts without pushing on_roster so tests control on_roster timing.
+        self.roster_refreshes = 0
+        self.on_refresh_roster = None
 
     # -------------------------------------------------------------- the port
     def start(self, sink) -> None:
@@ -92,6 +96,12 @@ class FakeChannel:
         if self.heartbeat and self.status.thread_running:
             return dataclasses.replace(self.status, checked_at_ms=now_ms())
         return self.status
+
+    def refresh_roster(self, timeout_s: float = 2.0) -> bool:
+        self.roster_refreshes += 1
+        if self.on_refresh_roster is not None:
+            return bool(self.on_refresh_roster(timeout_s))
+        return True
 
     def submit_text(self, conversation_id, lines):
         return self._queue(FakeHandle(conversation_id, lines))

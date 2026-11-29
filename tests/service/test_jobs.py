@@ -1193,3 +1193,71 @@ def test_cancelled_and_legacy_null_timings_jobs(service, channel):
         ],
         "ended_at": None,
     }
+
+
+# ========================================== dedicated roster refresh (11c)
+def test_handover_refreshes_roster_and_catches_unread_and_answered_elsewhere(service, channel):
+    """D4U-11c: before handing a queued job to the page thread, the executor
+    requests a dedicated roster read so unread_messages and answered_elsewhere
+    always run on fresh page state without waiting for the next scan tick."""
+    read_to(service, 61, 61)
+
+    def push_burst(_timeout_s):
+        service.sink.on_roster([RosterRow(FAN, "Fan One", last_seq=63)])
+        return True
+
+    channel.on_refresh_roster = push_burst
+    job1 = submit(service, "先别发")["job"]
+    failed1 = wait_for(service, job1["job_id"], "failed")
+    assert channel.submitted == []
+    assert failed1["error"]["details"] == {"conversation_id": FAN, "reason": "unread_messages"}
+
+    # Bring index up to date, then have the dedicated read deliver a phone reply.
+    read_to(service, 63, 63)
+
+    def push_phone_answer(_timeout_s):
+        service.sink.on_roster([RosterRow(FAN, "Fan One", last_seq=64)])
+        service.sink.on_messages(FAN, [own("phone-64", "我来回", seq=64)], position=64)
+        return True
+
+    channel.on_refresh_roster = push_phone_answer
+    job2 = submit(service, "也别发")["job"]
+    failed2 = wait_for(service, job2["job_id"], "failed")
+    assert channel.submitted == []
+    assert failed2["error"]["details"] == {"conversation_id": FAN, "reason": "answered_elsewhere"}
+
+
+def test_refresh_roster_runs_outside_lock_so_cancel_and_sink_never_deadlock(service, channel):
+    """refresh_roster() must never hold Jobs._lock: cancel() and sink callbacks
+    must proceed freely while the executor waits for the page thread's read."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_refresh(_timeout_s):
+        entered.set()
+        release.wait(5.0)
+        return True
+
+    channel.on_refresh_roster = slow_refresh
+    job = submit(service, "取消我")["job"]
+    assert entered.wait(2.0)
+
+    cancelled = call(cancel_job, CancelJobInput, service, job_id=job["job_id"], reason="stop")["job"]
+    assert cancelled["state"] == "cancelled"
+    release.set()
+    time.sleep(0.1)
+    assert channel.submitted == []
+
+
+def test_failed_refresh_roster_keeps_job_queued_without_a_hot_loop(service, channel):
+    channel.on_refresh_roster = lambda _timeout_s: False
+    job = submit(service, "等读取")["job"]
+    time.sleep(0.5)
+    assert service.store.job(job["job_id"])["state"] == "queued"
+    assert channel.submitted == []
+    assert 1 <= channel.roster_refreshes <= 6
+
+    play_with(channel, lines_outcome(1, ("sent",)))
+    channel.on_refresh_roster = lambda _timeout_s: True
+    service.sink.on_roster([RosterRow(FAN, "Fan One")])  # wakes executor immediately
+    wait_for(service, job["job_id"], "locally_confirmed")

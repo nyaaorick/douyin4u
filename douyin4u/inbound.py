@@ -281,6 +281,30 @@ class InboundScanMixin:
         return newest is not None and newest > position
 
     # ------------------------------------------------------- between ticks
+    def _read_only_sync(self, *, always_report_roster: bool):
+        """``(ok, progressed)``: read the roster once, hand it to the sink
+        (always, or only on change), and sync what the page already shows with
+        no clicks: the open conversation if it moved (never clicking 转文字,
+        never scrolling, never waiting on a first-sight recheck) and every
+        other conversation the roster alone can read. ``ok`` is False when the
+        roster could not be read or the sink refused it or a message write."""
+        read = self._chat.read_roster()
+        if not read.ok or not read.value.rows:
+            return False, False
+        roster = read.value.rows
+        contacts = self._one_to_one_rows(roster)
+        if not self._report_roster(contacts, always=always_report_roster):
+            return False, False
+
+        self._note_roster_seen(roster)
+        active = _active_row(roster)
+        active_sec_uid = active["sec_uid"] if active else None
+        progressed = False
+        if active is not None and self._changed(active_sec_uid, active):
+            progressed = self._drain_open_panel(active_sec_uid, roster, read_only=True)
+        roster_ok, roster_progressed = self._read_roster_rows(roster, skip_sec_uid=active_sec_uid)
+        return roster_ok, (progressed or roster_progressed) and roster_ok
+
     def catch_up_inbound(self) -> bool:
         """Read what the page already shows between ticks, with no clicks.
 
@@ -299,22 +323,17 @@ class InboundScanMixin:
         a second. Returns True when the open conversation was drained up to
         date or the roster indexed or updated another conversation.
         """
-        read = self._chat.read_roster()
-        if not read.ok or not read.value.rows:
-            return False
-        roster = read.value.rows
-        contacts = self._one_to_one_rows(roster)
-        if not self._report_roster(contacts, always=False):
-            return False
+        _ok, progressed = self._read_only_sync(always_report_roster=False)
+        return progressed
 
-        self._note_roster_seen(roster)
-        active = _active_row(roster)
-        active_sec_uid = active["sec_uid"] if active else None
-        progressed = False
-        if active is not None and self._changed(active_sec_uid, active):
-            progressed = self._drain_open_panel(active_sec_uid, roster, read_only=True)
-        roster_ok, roster_progressed = self._read_roster_rows(roster, skip_sec_uid=active_sec_uid)
-        return (progressed or roster_progressed) and roster_ok
+    def read_roster_now(self) -> bool:
+        """One dedicated read-only roster read made for a queued send's
+        hand-over (contract, Latency 2026-11-29). Always hands the roster to
+        the sink so the host's freshness gate sees this read even when nothing
+        changed, and syncs what can be read without clicking. True once the
+        roster and any single-message updates were accepted by the sink."""
+        ok, _progressed = self._read_only_sync(always_report_roster=True)
+        return ok
 
     # ----------------------------------------------------------------- drain
     def _drain_open_panel(self, sec_uid: str, roster: list, *, read_only: bool = False) -> bool:
@@ -379,8 +398,8 @@ class InboundScanMixin:
             # A start taken short of the real newest message -- from an
             # older window, or before a row without ids -- would later replay
             # everything between the two as new. First sight waits for a
-            # read outside a send: it pauses to read twice.
-            position = self._first_sight(sec_uid, read.messages) if up_to_date and not sending else None
+            # full tick outside a send: it pauses to read twice.
+            position = self._first_sight(sec_uid, read.messages) if up_to_date and interactive else None
             if position is None:
                 return False
             if position == read.messages[-1].seq:

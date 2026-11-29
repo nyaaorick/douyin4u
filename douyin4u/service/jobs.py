@@ -57,7 +57,9 @@ IMAGE_TEXT = "[image]"  # an image's line in the ledger, and its own message's
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
 MAX_ATTEMPTS = 1  # a failed step is reported, not retried behind the caller's back
-_POLL_S = 0.1
+_POLL_S = 0.05
+# How long a hand-over waits for the page thread's dedicated roster read.
+ROSTER_REFRESH_TIMEOUT_S = 2.0
 # A started send whose page thread is gone (stopped, or hung past the
 # heartbeat limit) for this long will never report: it ends unknown.
 PAGE_GONE_GRACE_MS = 10_000
@@ -455,9 +457,14 @@ class Jobs:
             "recent": [job_out(j, account_id) for j in self._store.recent_jobs(limit)],
         }
 
+    def wake(self) -> None:
+        """Wake the executor loop immediately (e.g. after a roster read or page-state change)."""
+        self._wake.set()
+
     # ======================================================== the executor
     def _loop(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()
             try:
                 busy = self._tick()
             except Exception:
@@ -466,9 +473,8 @@ class Jobs:
                 logger.exception("[douyin4u.jobs] executor tick failed")
                 self._stop.wait(HAND_BACK_PAUSE_S)
                 continue
-            if not busy:
+            if not busy and not self._stop.is_set():
                 self._wake.wait(0.2)
-                self._wake.clear()
 
     def _tick(self) -> bool:
         now = self._clock()
@@ -486,6 +492,22 @@ class Jobs:
             if not changed and now - self._suspended_ms < SUSPEND_PAUSE_MS:
                 return False
             self._suspended_ms = None
+        # Dedicated read-only roster read made for this hand-over (contract,
+        # Latency 2026-11-29): outside self._lock so we never block the page
+        # thread or cancel(), ensuring answered_elsewhere and unread_messages
+        # inspect the latest roster without waiting for the next scan tick.
+        if not self._service.channel.refresh_roster(timeout_s=ROSTER_REFRESH_TIMEOUT_S):
+            derived = self._service.evaluate()[1]
+            if derived.state != "ready":
+                self._block_all(derived)
+            return False
+        if self._stop.is_set():
+            return False
+        self._expire(self._clock())
+        derived = self._service.evaluate()[1]
+        if derived.state != "ready":
+            self._block_all(derived)
+            return False
         if not self._roster_fresh():
             return False
         self._run(head[0]["job_id"])

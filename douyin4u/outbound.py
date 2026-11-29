@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 # 2.7 s budget the old fixed 1.5 s + 1.2 s added up to). A bubble that has not
 # shown by then is far more likely a send that did not happen than a slow
 # paint. Enter-to-bubble on the live page is not measured yet.
-_CONFIRM_POLL_MS = 100
+_CONFIRM_POLL_MS = 25
 _CONFIRM_BUDGET_MS = 2700
 # An image's bubble is polled the same way after the click, but for this long
 # (douyin-mcp.md, ruled 2026-11-17): the bubble waits on an upload, not a paint.
@@ -54,7 +54,7 @@ _IMAGE_CONFIRM_BUDGET_MS = 30_000
 
 # An image's send-file dialog, polled for after the file is set, this often and
 # for this long at most.
-_DIALOG_POLL_MS = 100
+_DIALOG_POLL_MS = 25
 _DIALOG_BUDGET_MS = 3000
 # How long a click on one of the dialog's buttons is given to land.
 _DIALOG_CLICK_MS = 3000
