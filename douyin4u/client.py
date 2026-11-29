@@ -397,6 +397,10 @@ class Douyin(BrowserSupervisor, PageLoop, InboundScanMixin):
         # First-seen epoch ms (the client's clock) per message server id,
         # oldest first (see inbound._note_seen).
         self._seen_at = {}
+        # The one-to-one roster rows last accepted by the sink
+        # (inbound._report_roster), so fast between-tick reads only write
+        # the roster when it actually changed.
+        self._last_roster = None
         # A voice note held for its transcript: serverId -> (sec_uid,
         # when 转文字 was clicked). See inbound._hold_for_voice_text.
         self._voice_waits = {}

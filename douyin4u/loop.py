@@ -6,7 +6,7 @@
 what that thread runs once attached: classify the tab every tick
 (``_detect_page_state``), bring a wandered tab back, run queued sends, scan
 for inbound messages (inbound.py), and wait out the gap to the next tick
-while still taking sends and reading the open conversation. It relies on
+while still taking sends and reading inbound changes. It relies on
 what ``Douyin.__init__`` sets (``_chat``, ``_commands``, ``_running``,
 the page-state fields, ``_sent_listeners``) and on the
 supervisor's ``_teardown`` (supervisor.py).
@@ -93,12 +93,19 @@ _FAILED_PASSES_UNREADABLE = 3
 # asked for sits before anything picks it up: under 0.1 s.
 _COMMAND_POLL_MS = 50
 
-# How often the idle wait re-reads the roster to see whether the conversation
-# on screen has moved. Far shorter than a tick because a read costs nothing
-# the tick's jitter is protecting: reading runs entirely inside the browser,
-# while the click that opens another conversation is what has to look human.
-# See InboundScanMixin.catch_up_open_conversation.
-_FAST_READ_MS = 1000
+# How often the idle wait checks the page (read-only) for inbound changes:
+# the open conversation and every other conversation the roster alone can
+# index. Far shorter than a tick so a message is indexed within 1 s of
+# showing on the page (contract, Latency 2026-11-29): reading runs entirely
+# inside the browser and leaves no server-visible trace, while every click
+# stays on the jittered tick. See InboundScanMixin.catch_up_inbound.
+_FAST_READ_MS = 200
+
+# How often a send's waits check the page state (heartbeat / guard) and drain
+# the open conversation being sent to (contract, Latency: once per second of
+# waiting on the page during a send). Kept separate from _FAST_READ_MS so
+# faster idle reads do not change the send heartbeat cadence.
+_SEND_BEAT_MS = 1000
 
 # How long a tab may sit off the chat page before it is navigated back: the
 # return happens on the first check past it -- the operator shares this
@@ -237,10 +244,10 @@ class PageLoop:
             if remaining_ms <= 0:
                 return
             self._chat.wait(min(_COMMAND_POLL_MS, remaining_ms))
-            if time.monotonic() >= next_read:
+            if self._running and time.monotonic() >= next_read:
                 next_read = time.monotonic() + _FAST_READ_MS / 1000.0
                 try:
-                    self.catch_up_open_conversation()
+                    self.catch_up_inbound()
                 except Exception as e:
                     # Same reasoning: a failed read is not "the tab is gone".
                     logger.error(f"[Douyin4u] between-tick read failed: {e}")
@@ -399,7 +406,7 @@ class PageLoop:
         """A wait inside a send: the heartbeat goes on, and the conversation
         being sent to is read in it.
 
-        Once per ``_FAST_READ_MS`` of waiting on the page during the send --
+        Once per ``_SEND_BEAT_MS`` of waiting on the page during the send --
         its pauses, a key's dwell, a pointer's path (ChatPage.waited_ms) --
         the tab is classified, as every tick classifies it, so
         ``status().checked_at_ms``
@@ -432,7 +439,7 @@ class PageLoop:
             # Every wait on the page counts, the send's pauses and the page's
             # own -- a key held down, a pointer on its way (ChatPage.waited_ms).
             waited = self._chat.waited_ms - self._send_beat_at
-            if sending and waited >= _FAST_READ_MS:
+            if sending and waited >= _SEND_BEAT_MS:
                 self._send_beat_at = self._chat.waited_ms
                 started = time.monotonic()
                 stop = self._beat_while_sending(self._send_target)
@@ -440,7 +447,7 @@ class PageLoop:
                     raise SendStopped(stop)
                 remaining -= int((time.monotonic() - started) * 1000)
                 continue
-            step = min(remaining, _FAST_READ_MS - waited) if sending else remaining
+            step = min(remaining, _SEND_BEAT_MS - waited) if sending else remaining
             self._chat.wait(step)
             remaining -= step
 
