@@ -56,27 +56,28 @@ _MINUTES_PER_DAY = 24 * 60
 # Each wait below is ``(mean, sigma, floor, cap)`` in ms, as ``_wait`` reads them: nothing is faster than the
 # floor, the rest of the wait is a log-normal excess over it whose mean makes the wait's own, with *sigma* the
 # excess's spread (log scale), and the cap only trims a tail that has run off (S28; review 2026-11-16, F34). The
-# means are what the clamped Gaussians averaged to before, so a typist is as fast as ever (the session's speed and
-# the hesitations add a few percent on average), and the shapes are not: most waits are shorter than their mean
-# and a few are much longer.
+# typing parameters below target a top typist's pace (contract Latency ruling 2026-11-29 / D4U-11d: median ~0.30 s
+# per Han character and ~0.09 s per ASCII character) while keeping S28's distribution shapes intact: most waits
+# are shorter than their mean and a few are much longer.
 
-# The gap from one key's release to the next key's press. With a key's own dwell (below) a press follows the last
-# one by about 205 ms on average, a typist of about 60 words a minute (keystroke studies put the mean near
-# 240 ms); the floor is deliberately well above the old fixed 25ms, which is faster than a human sustains.
-_KEYSTROKE_MEAN_MS = 110.0
-_KEYSTROKE_SIGMA = 0.58
-_KEYSTROKE_MIN_MS = 30
-_KEYSTROKE_MAX_MS = 900
+# The gap from one key's release to the next key's press. With a key's own dwell (below, floor 32 ms, mean 45 ms)
+# a press follows the last one by about 79 ms on average (plus occasional thinking pauses -> ~90 ms median per
+# ASCII character, ~300 ms median per Han character through pinyin compositions), and the press-to-press floor
+# (44 ms nominal) stays well above the old fixed 25ms.
+_KEYSTROKE_MEAN_MS = 34.0
+_KEYSTROKE_SIGMA = 0.68
+_KEYSTROKE_MIN_MS = 12
+_KEYSTROKE_MAX_MS = 350
 
 # Occasional longer "thinking" gap. People pause far more often after a
 # clause ends than mid-word, so the chance is conditioned on the character
 # just typed -- a uniform sprinkle of pauses is its own unnatural signature.
 _PAUSE_AFTER_PUNCTUATION_CHANCE = 0.35
 _PAUSE_MID_TEXT_CHANCE = 0.05
-_PAUSE_MEAN_MS = 520.0
+_PAUSE_MEAN_MS = 180.0
 _PAUSE_SIGMA = 0.6
-_PAUSE_MIN_MS = 180
-_PAUSE_MAX_MS = 1800
+_PAUSE_MIN_MS = 70
+_PAUSE_MAX_MS = 900
 _PUNCTUATION = "。，、；：！？…—.,;:!?"
 
 # Rarely, a hesitation of several seconds on top: after a word (a Han chunk's commit, a space, a clause's
@@ -122,28 +123,28 @@ _SPEED_RANGE = (0.85, 1.2)
 
 
 # How long a key is held down, and a mouse button (S27; review 2026-11-16, M1): a key press and its release in the
-# same millisecond is no hand's. People hold a key for about a tenth of a second (keystroke studies put the mean
-# near 115 ms); a click is held a little longer.
-_KEY_DWELL_MEAN_MS = 95.0
-_KEY_DWELL_SIGMA = 0.47
-_KEY_DWELL_MIN_MS = 40
-_KEY_DWELL_MAX_MS = 300
+# same millisecond is no hand's. At a top typist's pace a key is held about 45 ms on average with a 32 ms floor;
+# mouse clicks are unchanged (held about a tenth of a second).
+_KEY_DWELL_MEAN_MS = 45.0
+_KEY_DWELL_SIGMA = 0.62
+_KEY_DWELL_MIN_MS = 32
+_KEY_DWELL_MAX_MS = 180
 _CLICK_DWELL_MEAN_MS = 105.0
 _CLICK_DWELL_SIGMA = 0.54
 _CLICK_DWELL_MIN_MS = 50
 _CLICK_DWELL_MAX_MS = 350
 
 # Shift goes down a beat before the key it modifies and comes up a beat after it.
-_MODIFIER_MEAN_MS = 65.0
+_MODIFIER_MEAN_MS = 28.0
 _MODIFIER_SIGMA = 0.54
-_MODIFIER_MIN_MS = 20
-_MODIFIER_MAX_MS = 300
+_MODIFIER_MIN_MS = 12
+_MODIFIER_MAX_MS = 150
 
 # After the last pinyin letter of a chunk, before the key that commits it: reading the IME's candidates.
-_CANDIDATES_MEAN_MS = 330.0
+_CANDIDATES_MEAN_MS = 64.0
 _CANDIDATES_SIGMA = 0.58
-_CANDIDATES_MIN_MS = 120
-_CANDIDATES_MAX_MS = 1500
+_CANDIDATES_MIN_MS = 30
+_CANDIDATES_MAX_MS = 400
 
 # From the click into the composer to the first key: nobody types the instant the click lands.
 _CLICK_TO_TYPE_MEAN_MS = 450.0

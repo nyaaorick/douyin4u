@@ -75,35 +75,41 @@ def _skew(values):
     return sum((v - mean) ** 3 for v in values) / len(values) / spread ** 3
 
 
-def _typing_ms_per_char(text, runs, rng):
-    """What typing *text* takes per character, keys held and spaced as a send waits them out."""
+def _typing_ms_per_char_samples(text, runs, rng):
+    """Per-line typing time divided by character count, each line in its own session (keys held and spaced as a
+    send waits them out)."""
     from douyin4u import ime
     from douyin4u.humanize import time_keys
 
-    total = 0
+    per_char = []
     for _ in range(runs):
+        humanize.start_session(rng)
         keys, _mode = ime.plan_line(text, ime.MODE_ZH, rng)
-        total += sum(k.lead + k.dwell + k.lag + k.after for k in time_keys(keys, rng))
-    return total / (runs * len(text))
+        total = sum(k.lead + k.dwell + k.lag + k.after for k in time_keys(keys, rng))
+        per_char.append(total / len(text))
+    return per_char
 
 
-def test_typing_takes_about_as_long_per_character_as_it_did_before_the_reshaping():
-    """The contract's latency numbers are written from these: ~0.84 s a Han character, ~0.23 s an ASCII one."""
+def test_typing_median_over_3000_lines_matches_top_typist_pace(session):
+    """Contract Latency ruling 2026-11-29 (D4U-11d): 0.30 s median per Han character and 0.09 s per ASCII
+    character, within ±5% over 3,000 sampled lines."""
+    import statistics
+
     rng = random.Random(41)
 
-    han = _typing_ms_per_char("今天下午三点到记得带上东西" * 4, 400, rng)
-    ascii_ = _typing_ms_per_char("hello world see you at three ok" * 2, 400, rng)
+    han = statistics.median(_typing_ms_per_char_samples("今天下午三点到记得带上东西" * 4, 3000, rng))
+    ascii_ = statistics.median(_typing_ms_per_char_samples("hello world see you at three ok" * 2, 3000, rng))
 
-    assert 0.9 * 840 <= han <= 1.1 * 840
-    assert 0.9 * 230 <= ascii_ <= 1.1 * 230
+    assert 0.95 * 300 <= han <= 1.05 * 300
+    assert 0.95 * 90 <= ascii_ <= 1.05 * 90
 
 
 @pytest.mark.parametrize("lines, opens, closed_s, open_s", [
-    (["今天下午三点到！"], False, 8.4, 10.2),
-    (["今天下午三点到，记得带上东西。"] * 3, False, 41, 43.5),
-    (["今天下午三点到，记得带上东西。"] * 10, False, 137, 141),
+    (["今天下午三点到！"], False, 4.1, 5.9),
+    (["今天下午三点到，记得带上东西。"] * 3, False, 18.5, 21.0),
+    (["今天下午三点到，记得带上东西。"] * 10, False, 62.4, 67.1),
 ])
-def test_a_sends_median_stays_within_ten_percent_of_the_numbers_the_contract_quotes(
+def test_a_sends_median_matches_top_typist_pace_with_unchanged_non_typing_gaps(
         lines, opens, closed_s, open_s, session):
     import statistics
 
@@ -210,7 +216,7 @@ def test_a_session_belongs_to_the_thread_that_started_it(session):
 def test_keystroke_delays_stay_inside_their_clamp():
     rng = random.Random(7)
     samples = [sample_keystroke_ms(rng) for _ in range(2000)]
-    assert all(30 <= value <= 900 for value in samples)
+    assert all(12 <= value <= 350 for value in samples)
 
 
 def test_keystroke_delays_actually_vary():
@@ -223,8 +229,9 @@ def test_keystroke_delays_actually_vary():
 
 
 def test_keystroke_delays_are_never_as_fast_as_the_old_fixed_value():
+    """Press-to-press (dwell + inter-key gap) always stays well above the old fixed 25ms."""
     rng = random.Random(11)
-    assert min(sample_keystroke_ms(rng) for _ in range(2000)) > 25
+    assert min(humanize.sample_key_dwell_ms(rng) + sample_keystroke_ms(rng) for _ in range(2000)) > 25
 
 
 # --------------------------------------------------------------- thinking gaps
@@ -242,7 +249,7 @@ def test_a_pause_is_much_likelier_after_punctuation_than_mid_text():
 def test_a_thinking_pause_is_either_zero_or_a_real_pause():
     rng = random.Random(5)
     samples = [sample_thinking_pause_ms("，", rng) for _ in range(2000)]
-    assert all(value == 0 or 180 <= value <= 1800 + 12000 for value in samples)
+    assert all(value == 0 or 70 <= value <= 900 + 12000 for value in samples)
 
 
 def test_an_empty_previous_character_still_samples_without_raising():
@@ -266,7 +273,7 @@ def test_a_key_or_a_button_is_held_down_for_a_sampled_dwell():
     keys = [sample_key_dwell_ms(rng) for _ in range(2000)]
     buttons = [sample_click_dwell_ms(rng) for _ in range(2000)]
 
-    assert all(40 <= ms <= 300 for ms in keys) and len(set(keys)) > 50
+    assert all(32 <= ms <= 180 for ms in keys) and len(set(keys)) > 50
     assert all(50 <= ms <= 350 for ms in buttons) and len(set(buttons)) > 50
 
 
@@ -323,11 +330,11 @@ def test_planned_keys_are_timed_a_letter_before_its_commit_with_a_look_at_the_ca
         if key.kind == ime.INSERT:
             assert key.dwell == 0
             continue
-        assert 40 <= key.dwell <= 300
+        assert 32 <= key.dwell <= 180
         if key.kind == ime.LETTER and nxt is not None and nxt.kind == ime.COMMIT:
-            assert key.after >= 120  # the candidates are read before the commit
+            assert key.after >= 30  # the candidates are read before the commit
         elif key.kind == ime.LETTER:
-            assert 30 <= key.after <= 900
+            assert 12 <= key.after <= 350
         assert (key.lead > 0 and key.lag > 0) == key.shift
 
 
