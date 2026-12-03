@@ -3,7 +3,7 @@
 """ROADMAP row 10g's real-Chrome repair clauses against ``compose.yaml`` + ``compose.fake.yaml``.
 
     A killed Chrome is restarted and re-attached, and a closed chat tab is reopened, each bringing
-    ``douyin_account_status`` back to ``ready`` (contracts/douyin-mcp.md, douyin_account_status, Repair).
+    ``douyin_account_status`` back to ``ready`` (spec/contracts/douyin-mcp.md, douyin_account_status, Repair).
 
 The project is compose.yaml with compose.fake.yaml: the real image and service, Google Chrome driving the fake chat
 page served by the sidecar, and the MCP Streamable HTTP endpoint ``/mcp`` on the published loopback port.
