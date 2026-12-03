@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize("name", [".env", "mcp_token", "mcp_token.txt", "vnc_password", "tunnel.token"])
 def test_git_ignores_a_file_a_key_could_be_kept_in(name):
     """``compose.yaml`` suggests a ``.env`` beside it, and its secrets are files: none of them may be committed by a
-    stray ``git add -A`` (CLAUDE.md, DONT 2)."""
+    stray ``git add -A`` (spec/CLAUDE.md, DONT 2)."""
     run = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--", name])
     assert run.returncode == 0, f"{name} is not ignored by git"
 
@@ -41,7 +41,7 @@ def test_the_build_context_denies_the_secret_files_after_its_allow_list(pattern)
 
 
 def test_no_file_points_at_the_notes_that_are_gone():
-    """docs/RPA_NOTES.md was removed (what it taught that still holds is in the spec repo's ROADMAP)."""
+    """docs/RPA_NOTES.md was removed (what it taught that still holds is in spec/ROADMAP.md)."""
     found = []
     for path in [ROOT / "README.md", ROOT / "pyproject.toml", *(ROOT / "douyin4u").rglob("*.py"),
                  *(ROOT / "tools").glob("*.py")]:

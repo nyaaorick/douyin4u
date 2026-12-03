@@ -3,7 +3,7 @@
 Douyin private messages as an MCP server. It reads and sends them by driving
 Douyin's own web chat page (`www.douyin.com/chat`) in a headed Google Chrome,
 on an X display inside a container, and exposes the result as the tools of
-`contracts/douyin-mcp.md` in the sibling `spec` repo. That contract is the
+`spec/contracts/douyin-mcp.md`. That contract is the
 authority on every tool's input, output, errors, states and timing. This
 README says how to run the service and how to work on it.
 
@@ -356,8 +356,8 @@ service would see, without clicking, typing or sending.
 | `tests/` | The suite; `tests/fake_douyin/` is the fake chat page, `tests/container/` the container tests |
 | `tools/` | `fingerprint.py` (what a page can read, run in the container) and `smoke_test.py` |
 
-Design notes, decisions and open work are not kept here. They are in the
-`spec` repo: `ROADMAP.md` and `contracts/douyin-mcp.md`.
+Rules, decisions and open work are in `spec/`: `CLAUDE.md`, `ROADMAP.md` and
+`contracts/douyin-mcp.md`.
 
 ## License
 
